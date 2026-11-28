@@ -64,8 +64,10 @@ type LayoutProp = "offsetLeft" | "offsetWidth" | "clientWidth" | "scrollWidth";
 
 /** Give elements layout boxes jsdom doesn't compute; returns the undo. */
 function stubLayout(props: Record<LayoutProp, (el: HTMLElement) => number>): () => void {
+  // Only HTMLElement.prototype's OWN descriptors: clientWidth / scrollWidth
+  // live on Element.prototype, and the undo must not copy them down.
   const saved = (Object.keys(props) as LayoutProp[]).map(
-    (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name) ?? Object.getOwnPropertyDescriptor(Element.prototype, name)] as const
+    (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const
   );
   for (const [name, get] of Object.entries(props) as [LayoutProp, (el: HTMLElement) => number][]) {
     Object.defineProperty(HTMLElement.prototype, name, {
@@ -144,7 +146,7 @@ describe("BurstReview", () => {
 
   test("the strip keeps the still on the stage in its middle as the keys step", async () => {
     // jsdom has no layout: give the strip and its thumbs the boxes a
-    // 300 px wide strip of 132 px thumbs, 8 px apart, 20 px padding has.
+    // 320 px wide strip of 132 px thumbs, 8 px apart, 20 px padding has.
     const box = (el: HTMLElement) => {
       const pos = $$("burst-thumb").indexOf(el);
       return { left: 20 + pos * 140, width: 132 };
@@ -152,7 +154,7 @@ describe("BurstReview", () => {
     const restore = stubLayout({
       offsetLeft: (el) => (el.dataset.testid === "burst-thumb" ? box(el).left : 0),
       offsetWidth: (el) => (el.dataset.testid === "burst-thumb" ? box(el).width : 0),
-      clientWidth: (el) => (el.dataset.testid === "burst-strip" ? 300 : 0),
+      clientWidth: (el) => (el.dataset.testid === "burst-strip" ? 320 : 0),
       scrollWidth: (el) => (el.dataset.testid === "burst-strip" ? 20 + 5 * 140 - 8 + 20 : 0)
     });
     try {
@@ -161,20 +163,37 @@ describe("BurstReview", () => {
       const strip = $("burst-strip")!;
       // Opens on the newest still: the strip is at its right end.
       expect(current()).toBe(14);
-      expect(strip.scrollLeft).toBe(432);
+      expect(strip.scrollLeft).toBe(412);
       await press("ArrowLeft");
       await press("ArrowLeft");
-      // Still 12 (3rd of 5) is centred: 20 + 2·140 + 66 − 150.
+      // Still 12 (3rd of 5) is centred: 20 + 2·140 + 66 − 160.
       expect(current()).toBe(12);
-      expect(strip.scrollLeft).toBe(216);
+      expect(strip.scrollLeft).toBe(206);
       await press("Home");
       expect(strip.scrollLeft).toBe(0);
-      // A click on a thumb puts it on the stage, and the strip follows.
+      // A click on a still already in view puts it on the stage but leaves
+      // the strip still, so the next click lands where the user aims.
       await act(async () => {
-        $$("burst-thumb")[3]!.click();
+        $$("burst-thumb")[1]!.click();
       });
+      expect(current()).toBe(11);
+      expect(strip.scrollLeft).toBe(0);
+      await act(async () => {
+        $$("burst-thumb-check")[1]!.click();
+      });
+      expect(chosen()).toEqual([11]);
+      expect(strip.scrollLeft).toBe(0);
+      // A click on a still half out of view scrolls just enough to show it
+      // (20 px margin): 20 + 2·140 + 132 + 20 − 320.
+      await act(async () => {
+        $$("burst-thumb")[2]!.click();
+      });
+      expect(current()).toBe(12);
+      expect(strip.scrollLeft).toBe(132);
+      // The keys centre again: still 13 is 20 + 3·140 + 66 − 160.
+      await press("ArrowRight");
       expect(current()).toBe(13);
-      expect(strip.scrollLeft).toBe(356);
+      expect(strip.scrollLeft).toBe(346);
     } finally {
       restore();
     }

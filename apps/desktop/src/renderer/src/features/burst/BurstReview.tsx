@@ -27,6 +27,7 @@ import {
   formatGap,
   formatOffset,
   reconcileSelection,
+  revealScrollLeft,
   selectRange,
   stampPreview,
   stillGaps,
@@ -80,6 +81,12 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   // The first centring (on open, at the newest still) jumps; later ones
   // glide with the strip's own `scroll-behavior`.
   const stripCentred = useRef(false);
+  // How the strip follows the next stage change: the keys centre the still;
+  // a click only brings it fully into view, so the strip never slides out
+  // from under the pointer between two clicks.
+  const follow = useRef<"center" | "reveal">("center");
+  // Re-runs the follow when the window (and so the strip) changes width.
+  const [stripWidth, setStripWidth] = useState(0);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (burstId === null) return;
@@ -121,14 +128,20 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     return first?.offsetMs ?? null;
   }, [frames, chosenSet]);
 
-  // Keep the still on the stage in the middle of the strip. Layout boxes
-  // only (offsetLeft is in the strip's scroll coordinates: the strip is the
-  // thumbs' offsetParent), never a transformed rect.
+  // Keep the still on the stage in the middle of the strip (or, after a
+  // click, just in view). Layout boxes only (offsetLeft is in the strip's
+  // scroll coordinates: the strip is the thumbs' offsetParent), never a
+  // transformed rect.
   useEffect(() => {
     const strip = stripRef.current;
     const thumb = focusIndex === null ? undefined : thumbRefs.current.get(focusIndex);
     if (strip === null || thumb === undefined) return;
-    const left = centeredScrollLeft(thumb.offsetLeft, thumb.offsetWidth, strip.clientWidth, strip.scrollWidth);
+    const mode = follow.current;
+    follow.current = "center";
+    const left =
+      mode === "reveal"
+        ? revealScrollLeft(thumb.offsetLeft, thumb.offsetWidth, strip.scrollLeft, strip.clientWidth, strip.scrollWidth, 20)
+        : centeredScrollLeft(thumb.offsetLeft, thumb.offsetWidth, strip.clientWidth, strip.scrollWidth);
     if (stripCentred.current) {
       strip.scrollLeft = left;
       return;
@@ -137,12 +150,22 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     strip.style.scrollBehavior = "auto";
     strip.scrollLeft = left;
     strip.style.scrollBehavior = "";
-  }, [focusIndex, view]);
+  }, [focusIndex, view, stripWidth]);
+
+  const hasView = view !== null;
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!hasView || strip === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setStripWidth(strip.clientWidth));
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [hasView]);
 
   const moveFocus = useCallback(
     (toPos: number, extend: boolean) => {
       const target = frames[Math.max(0, Math.min(frames.length - 1, toPos))];
       if (target === undefined) return;
+      follow.current = "center";
       setFocusIndex(target.index);
       if (extend) {
         const from = anchor ?? focusIndex ?? target.index;
@@ -239,6 +262,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   }, [frames, focusPos, focused, kept, keep, moveFocus]);
 
   const onThumbClick = (frame: BurstFrame, shift: boolean): void => {
+    follow.current = "reveal";
     setFocusIndex(frame.index);
     if (shift) {
       const from = anchor ?? focusIndex ?? frame.index;
@@ -255,6 +279,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
       setSelection((prev) => toggleFrame(prev, frame.index, kept));
       setAnchor(frame.index);
     }
+    follow.current = "reveal";
     setFocusIndex(frame.index);
   };
 
@@ -402,6 +427,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                         data-testid="burst-thumb-check"
                         tabIndex={-1}
                         aria-label={isKept ? "Already kept" : chosen ? "Don’t keep" : "Keep"}
+                        data-tip={isKept ? "Already kept" : chosen ? "Don’t keep this still" : "Keep this still"}
                         disabled={isKept}
                         onClick={(e) => {
                           e.stopPropagation();

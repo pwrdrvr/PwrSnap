@@ -13,6 +13,7 @@ import {
   centeredScrollLeft,
   formatOffset,
   reconcileSelection,
+  revealScrollLeft,
   selectRange,
   stampPreview,
   stillGaps,
@@ -147,6 +148,31 @@ describe("strip follows the stage", () => {
         const centred = left + w / 2 - v / 2;
         if (centred >= 0 && centred <= max) expect(got + v / 2).toBeCloseTo(left + w / 2, 9);
         else expect(got).toBe(centred < 0 ? 0 : max);
+      }),
+      { numRuns: 500 }
+    );
+  });
+
+  test("a clicked still is brought into view with the least scroll, and one in view stays put", () => {
+    fc.assert(
+      fc.property(layout, fc.double({ min: 0, max: 1, noNaN: true }), ([{ n, w, g, p, v }, i], at) => {
+        const content = 2 * p + n * w + (n - 1) * g;
+        const max = Math.max(0, content - v);
+        const scroll = at * max;
+        const left = p + i * (w + g);
+        const margin = Math.min(p, 20);
+        const got = revealScrollLeft(left, w, scroll, v, content, margin);
+        expect(got).toBeGreaterThanOrEqual(0);
+        expect(got).toBeLessThanOrEqual(max);
+        const inView = left - margin >= scroll && left + w + margin <= scroll + v;
+        if (inView) expect(got).toBe(scroll);
+        if (w + 2 * margin <= v) {
+          expect(left - margin).toBeGreaterThanOrEqual(got - 1e-9);
+          expect(left + w + margin).toBeLessThanOrEqual(got + v + 1e-9);
+          // Least scroll: it moves no further than the nearer edge needs.
+          const need = left - margin < scroll ? scroll - (left - margin) : Math.max(0, left + w + margin - (scroll + v));
+          expect(Math.abs(got - scroll)).toBeLessThanOrEqual(need + 1e-9);
+        }
       }),
       { numRuns: 500 }
     );

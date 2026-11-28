@@ -101,6 +101,27 @@ export function centeredScrollLeft(
   return Math.min(max, Math.max(0, want));
 }
 
+/**
+ * The least scroll that shows the whole still (plus `margin` either side),
+ * for a still the user just clicked: the strip must not slide out from
+ * under the pointer, so a still already in view leaves it where it is.
+ * Same coordinates as `centeredScrollLeft`, plus the strip's scrollLeft now.
+ */
+export function revealScrollLeft(
+  itemLeft: number,
+  itemWidth: number,
+  scrollLeft: number,
+  viewportWidth: number,
+  contentWidth: number,
+  margin = 0
+): number {
+  const max = Math.max(0, contentWidth - viewportWidth);
+  let next = scrollLeft;
+  if (itemLeft - margin < next) next = itemLeft - margin;
+  else if (itemLeft + itemWidth + margin > next + viewportWidth) next = itemLeft + itemWidth + margin - viewportWidth;
+  return Math.min(max, Math.max(0, next));
+}
+
 /** `12:03:04.512` in the viewer's local time. */
 export function formatClock(iso: string): string {
   const d = new Date(iso);

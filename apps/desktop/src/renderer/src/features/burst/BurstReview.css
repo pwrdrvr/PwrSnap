@@ -51,6 +51,10 @@
   min-height: 0;
   object-fit: contain;
 }
+/* Space visibly lands on the stage too, not only in the strip. */
+.ps-burst__stage-frame[data-chosen="true"] {
+  outline: 2px solid var(--accent);
+}
 .ps-burst__pointer {
   position: absolute;
   max-width: none;
@@ -122,88 +126,138 @@
   outline-offset: 2px;
 }
 
-/* --- Filmstrip ------------------------------------------------------ */
+/* --- Filmstrip ------------------------------------------------------
+   Two signals, painted where the picture can't cover them:
+   - on the stage: a ring OUTSIDE the tile (box-shadow on the picture box)
+     and the time under it as an inverted pill;
+   - chosen: a tangerine ring ABOVE the image (`::after`) and a solid check.
+   An inset shadow on the box itself would sit UNDER the <img> and vanish,
+   which is how the stage still went unmarked. */
 .ps-burst__strip {
+  /* The thumbs' offsetParent, so their offsetLeft is a scroll coordinate. */
+  position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 10px 20px 12px;
-  /* scrollIntoView on the focused still keeps it clear of the padding. */
-  scroll-padding-inline: 20px;
+  padding: 12px 20px 10px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ps-burst__strip {
+    scroll-behavior: auto;
+  }
 }
 .ps-burst__cell {
   display: flex;
-  align-items: stretch;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
   flex: none;
 }
 .ps-burst__thumb {
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   flex: none;
+  width: 132px;
+  cursor: pointer;
+}
+.ps-burst__pic {
+  position: relative;
   width: 132px;
   height: 84px;
   border-radius: var(--radius-md);
-  overflow: hidden;
   background: var(--bg-panel);
-  box-shadow: inset 0 0 0 1px var(--border-default);
-  cursor: pointer;
 }
-.ps-burst__thumb img {
+.ps-burst__pic img {
   display: block;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   object-fit: contain;
   pointer-events: none;
+  opacity: 0.7;
+  transition: opacity var(--dur-fast) ease;
 }
-.ps-burst__thumb[aria-current="true"] {
-  box-shadow:
-    inset 0 0 0 2px var(--text-primary),
-    0 0 0 1px var(--bg-app);
-}
-.ps-burst__thumb[data-chosen="true"] {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-.ps-burst__thumb[data-chosen="true"][aria-current="true"] {
-  box-shadow:
-    inset 0 0 0 2px var(--accent),
-    0 0 0 2px var(--text-primary);
+.ps-burst__thumb:hover img,
+.ps-burst__thumb[aria-current="true"] img,
+.ps-burst__thumb[data-chosen="true"] img {
+  opacity: 1;
 }
 .ps-burst__thumb[data-kept="true"] img {
-  opacity: 0.45;
+  opacity: 0.35;
+}
+.ps-burst__pic::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  pointer-events: none;
+}
+.ps-burst__thumb[data-chosen="true"] .ps-burst__pic::after {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.ps-burst__thumb[aria-current="true"] .ps-burst__pic {
+  box-shadow:
+    0 0 0 2px var(--bg-sidebar),
+    0 0 0 4px var(--text-primary);
 }
 .ps-burst__check {
   position: absolute;
   top: 5px;
-  left: 5px;
+  right: 5px;
+  z-index: 1;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.62);
-  color: #f7f3eb;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.6);
+  box-shadow: inset 0 0 0 1.5px rgba(247, 243, 235, 0.85);
+  color: var(--button-text-on-accent);
   cursor: pointer;
+  opacity: 0.5;
+  transition: opacity var(--dur-fast) ease;
 }
-.ps-burst__thumb[data-chosen="true"] .ps-burst__check,
+.ps-burst__thumb:hover .ps-burst__check,
+.ps-burst__thumb[aria-current="true"] .ps-burst__check {
+  opacity: 1;
+}
+.ps-burst__thumb[data-chosen="true"] .ps-burst__check {
+  opacity: 1;
+  background: var(--accent);
+  box-shadow: none;
+}
 .ps-burst__thumb[data-kept="true"] .ps-burst__check {
-  color: var(--accent);
+  opacity: 1;
+  background: var(--text-muted);
+  box-shadow: none;
+  color: var(--bg-app);
+  cursor: default;
 }
 .ps-burst__offset {
-  position: absolute;
-  right: 5px;
-  bottom: 5px;
-  padding: 3px 5px;
+  padding: 3px 6px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.66);
-  color: #f7f3eb;
-  font: 500 10px/1 var(--font-mono);
+  color: var(--text-muted);
+  font: 500 10.5px/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ps-burst__thumb[data-chosen="true"] .ps-burst__offset {
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+.ps-burst__thumb[aria-current="true"] .ps-burst__offset {
+  background: var(--text-primary);
+  color: var(--bg-app);
+  font-weight: 600;
 }
 /* "Nothing changed for 0.8 s": the recorder only writes a still when the
    screen moved, so a long spacing is a still screen, not a lost frame. */
@@ -212,6 +266,7 @@
   place-items: center;
   flex: none;
   width: 34px;
+  height: 84px;
   border-radius: var(--radius-sm);
   background: repeating-linear-gradient(
     -45deg,

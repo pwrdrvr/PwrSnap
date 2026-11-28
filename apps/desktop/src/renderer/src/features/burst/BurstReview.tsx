@@ -22,6 +22,7 @@ import { paintsOwnCaptionButtons, rendererPlatform } from "../../lib/window-chro
 import { PwrSnapMark, PwrSnapWordmark } from "../shared/BrandMark";
 import { WindowControls } from "../shared/WindowControls";
 import {
+  centeredScrollLeft,
   formatClock,
   formatGap,
   formatOffset,
@@ -75,6 +76,10 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   const [discardArmed, setDiscardArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const thumbRefs = useRef(new Map<number, HTMLElement>());
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  // The first centring (on open, at the newest still) jumps; later ones
+  // glide with the strip's own `scroll-behavior`.
+  const stripCentred = useRef(false);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (burstId === null) return;
@@ -116,10 +121,23 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     return first?.offsetMs ?? null;
   }, [frames, chosenSet]);
 
+  // Keep the still on the stage in the middle of the strip. Layout boxes
+  // only (offsetLeft is in the strip's scroll coordinates: the strip is the
+  // thumbs' offsetParent), never a transformed rect.
   useEffect(() => {
-    if (focusIndex === null) return;
-    thumbRefs.current.get(focusIndex)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [focusIndex]);
+    const strip = stripRef.current;
+    const thumb = focusIndex === null ? undefined : thumbRefs.current.get(focusIndex);
+    if (strip === null || thumb === undefined) return;
+    const left = centeredScrollLeft(thumb.offsetLeft, thumb.offsetWidth, strip.clientWidth, strip.scrollWidth);
+    if (stripCentred.current) {
+      strip.scrollLeft = left;
+      return;
+    }
+    stripCentred.current = true;
+    strip.style.scrollBehavior = "auto";
+    strip.scrollLeft = left;
+    strip.style.scrollBehavior = "";
+  }, [focusIndex, view]);
 
   const moveFocus = useCallback(
     (toPos: number, extend: boolean) => {
@@ -281,6 +299,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                 <div className="ps-burst__stage-box">
                   <div
                     className="ps-burst__stage-frame"
+                    data-chosen={focusedChosen}
                     style={{ "--ps-burst-ar": focused.widthPx / focused.heightPx } as CSSProperties}
                   >
                     <img
@@ -346,6 +365,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
           </section>
 
           <div
+            ref={stripRef}
             className="ps-burst__strip"
             role="listbox"
             aria-label="Burst stills"
@@ -374,21 +394,23 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                     data-kept={isKept}
                     onClick={(e) => onThumbClick(frame, e.shiftKey)}
                   >
-                    <img src={frame.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} />
-                    <button
-                      type="button"
-                      className="ps-burst__check"
-                      data-testid="burst-thumb-check"
-                      tabIndex={-1}
-                      aria-label={isKept ? "Already kept" : chosen ? "Don’t keep" : "Keep"}
-                      disabled={isKept}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onCheckClick(frame, e.shiftKey);
-                      }}
-                    >
-                      <CheckGlyph on={chosen || isKept} />
-                    </button>
+                    <div className="ps-burst__pic">
+                      <img src={frame.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+                      <button
+                        type="button"
+                        className="ps-burst__check"
+                        data-testid="burst-thumb-check"
+                        tabIndex={-1}
+                        aria-label={isKept ? "Already kept" : chosen ? "Don’t keep" : "Keep"}
+                        disabled={isKept}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCheckClick(frame, e.shiftKey);
+                        }}
+                      >
+                        {chosen || isKept ? <TickGlyph /> : null}
+                      </button>
+                    </div>
                     <span className="ps-burst__offset">{isKept ? "Kept" : formatOffset(frame.offsetMs)}</span>
                   </div>
                   {gap !== undefined && (
@@ -487,6 +509,15 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
         </main>
       )}
     </div>
+  );
+}
+
+/** The tick inside a chosen thumb's check; the button itself is the box. */
+function TickGlyph(): ReactElement {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3.4 8.4l3 3 6.2-6.6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

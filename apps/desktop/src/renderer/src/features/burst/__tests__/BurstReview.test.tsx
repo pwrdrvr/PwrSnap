@@ -60,6 +60,29 @@ const $$ = (testId: string) => [...container.querySelectorAll<HTMLElement>(`[dat
 const chosen = () => $$("burst-thumb").filter((t) => t.dataset.chosen === "true").map((t) => Number(t.dataset.index));
 const current = () => Number(container.querySelector<HTMLElement>('[aria-current="true"]')?.dataset.index);
 
+type LayoutProp = "offsetLeft" | "offsetWidth" | "clientWidth" | "scrollWidth";
+
+/** Give elements layout boxes jsdom doesn't compute; returns the undo. */
+function stubLayout(props: Record<LayoutProp, (el: HTMLElement) => number>): () => void {
+  const saved = (Object.keys(props) as LayoutProp[]).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name) ?? Object.getOwnPropertyDescriptor(Element.prototype, name)] as const
+  );
+  for (const [name, get] of Object.entries(props) as [LayoutProp, (el: HTMLElement) => number][]) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return get(this);
+      }
+    });
+  }
+  return () => {
+    for (const [name, descriptor] of saved) {
+      if (descriptor === undefined) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+      else Object.defineProperty(HTMLElement.prototype, name, descriptor);
+    }
+  };
+}
+
 beforeEach(() => {
   mocks.dispatch.mockReset();
   container = document.createElement("div");
@@ -117,6 +140,44 @@ describe("BurstReview", () => {
       stampTime: true,
       pointer: true
     });
+  });
+
+  test("the strip keeps the still on the stage in its middle as the keys step", async () => {
+    // jsdom has no layout: give the strip and its thumbs the boxes a
+    // 300 px wide strip of 132 px thumbs, 8 px apart, 20 px padding has.
+    const box = (el: HTMLElement) => {
+      const pos = $$("burst-thumb").indexOf(el);
+      return { left: 20 + pos * 140, width: 132 };
+    };
+    const restore = stubLayout({
+      offsetLeft: (el) => (el.dataset.testid === "burst-thumb" ? box(el).left : 0),
+      offsetWidth: (el) => (el.dataset.testid === "burst-thumb" ? box(el).width : 0),
+      clientWidth: (el) => (el.dataset.testid === "burst-strip" ? 300 : 0),
+      scrollWidth: (el) => (el.dataset.testid === "burst-strip" ? 20 + 5 * 140 - 8 + 20 : 0)
+    });
+    try {
+      mocks.dispatch.mockResolvedValue({ ok: true, value: view() });
+      await mount();
+      const strip = $("burst-strip")!;
+      // Opens on the newest still: the strip is at its right end.
+      expect(current()).toBe(14);
+      expect(strip.scrollLeft).toBe(432);
+      await press("ArrowLeft");
+      await press("ArrowLeft");
+      // Still 12 (3rd of 5) is centred: 20 + 2·140 + 66 − 150.
+      expect(current()).toBe(12);
+      expect(strip.scrollLeft).toBe(216);
+      await press("Home");
+      expect(strip.scrollLeft).toBe(0);
+      // A click on a thumb puts it on the stage, and the strip follows.
+      await act(async () => {
+        $$("burst-thumb")[3]!.click();
+      });
+      expect(current()).toBe(13);
+      expect(strip.scrollLeft).toBe(356);
+    } finally {
+      restore();
+    }
   });
 
   test("A chooses everything keepable, then nothing", async () => {

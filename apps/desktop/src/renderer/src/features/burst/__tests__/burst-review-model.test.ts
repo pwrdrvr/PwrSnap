@@ -10,6 +10,7 @@
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import {
+  centeredScrollLeft,
   formatOffset,
   reconcileSelection,
   selectRange,
@@ -110,6 +111,54 @@ describe("still gaps", () => {
           if (step > 150) expected.set(i, step);
         });
         expect(gaps).toEqual(expected);
+      })
+    );
+  });
+});
+
+describe("strip follows the stage", () => {
+  // Oracle: a strip of n equal thumbs (width w, gap g, padding p) seen
+  // through a viewport v wide. Stepping to thumb i must leave it in the
+  // middle when the strip can scroll that far, at the nearest end when it
+  // can't, and always wholly on screen when it fits.
+  const layout = fc
+    .record({
+      n: fc.integer({ min: 1, max: 120 }),
+      w: fc.integer({ min: 40, max: 240 }),
+      g: fc.integer({ min: 0, max: 16 }),
+      p: fc.integer({ min: 0, max: 40 }),
+      v: fc.integer({ min: 120, max: 3000 })
+    })
+    .chain((l) => fc.tuple(fc.constant(l), fc.nat(l.n - 1), fc.nat(l.n - 1)));
+
+  test("centres the current still, clamped to the scroll range, never off screen", () => {
+    fc.assert(
+      fc.property(layout, ([{ n, w, g, p, v }, i]) => {
+        const content = 2 * p + n * w + (n - 1) * g;
+        const left = p + i * (w + g);
+        const max = Math.max(0, content - v);
+        const got = centeredScrollLeft(left, w, v, content);
+        expect(got).toBeGreaterThanOrEqual(0);
+        expect(got).toBeLessThanOrEqual(max);
+        if (w <= v) {
+          expect(left).toBeGreaterThanOrEqual(got);
+          expect(left + w).toBeLessThanOrEqual(got + v);
+        }
+        const centred = left + w / 2 - v / 2;
+        if (centred >= 0 && centred <= max) expect(got + v / 2).toBeCloseTo(left + w / 2, 9);
+        else expect(got).toBe(centred < 0 ? 0 : max);
+      }),
+      { numRuns: 500 }
+    );
+  });
+
+  test("a later still never scrolls the strip further left", () => {
+    fc.assert(
+      fc.property(layout, ([{ n, w, g, p, v }, a, b]) => {
+        const content = 2 * p + n * w + (n - 1) * g;
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        const at = (k: number) => centeredScrollLeft(p + k * (w + g), w, v, content);
+        expect(at(lo)).toBeLessThanOrEqual(at(hi));
       })
     );
   });

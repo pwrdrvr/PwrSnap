@@ -83,6 +83,24 @@ export function stillGaps(
   return gaps;
 }
 
+/**
+ * Where the strip scrolls so the still on the stage sits in its middle.
+ * All four numbers are layout measures in the strip's scroll coordinates
+ * (offsetLeft / offsetWidth of the thumb, clientWidth / scrollWidth of the
+ * strip). The result is clamped to the strip's scroll range, so the first
+ * and last stills sit at the ends instead of pulling empty space in.
+ */
+export function centeredScrollLeft(
+  itemLeft: number,
+  itemWidth: number,
+  viewportWidth: number,
+  contentWidth: number
+): number {
+  const max = Math.max(0, contentWidth - viewportWidth);
+  const want = itemLeft + itemWidth / 2 - viewportWidth / 2;
+  return Math.min(max, Math.max(0, want));
+}
+
 /** `12:03:04.512` in the viewer's local time. */
 export function formatClock(iso: string): string {
   const d = new Date(iso);

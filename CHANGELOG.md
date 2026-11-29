@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4.5 - 2026-11-29
+
+- Cart Exports - Added Copy All to put multiple snaps on the clipboard as
+  separate image files. You can also drag them out together, export a ZIP,
+  or make a single contact sheet with a configurable layout and background.
+- Burst Review - Improved the filmstrip so the current snap and the snaps
+  you’ve chosen to keep are easier to tell apart. The strip follows keyboard
+  navigation and keeps clicked thumbnails in view.
+
 ## v1.4.4 - 2026-11-24
 
 - Performance Diagnostics - Fixed Chromium trace redaction running on the

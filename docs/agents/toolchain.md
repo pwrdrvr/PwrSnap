@@ -22,19 +22,26 @@ AGENTS.md or one of the other files in `docs/agents/`.
 ## Node / native module ABI hygiene
 
 PwrAgent puts the Node version pinned in `.nvmrc` on `PATH` when a thread
-starts. From the repo root, compare `node --version` with `.nvmrc` once at
-thread start. If they match, run `node` and `pnpm` directly for the rest of
-the thread.
+starts. From the repo root, compare `node --version` with `.nvmrc` and run
+`node scripts/check-node-version.mjs` once at thread start. The script also
+checks the active executable's location on macOS and Linux outside CI when
+the nvm directory exists. A Node executable outside that directory can fail
+the check even when its version matches. If the version matches and the
+script passes, run `node` and `pnpm` directly for the rest of the thread.
 
-If the versions differ on macOS or Linux, prepend the installed nvm bin
-directory to `PATH` for the command. For example, from the repo root:
+On macOS or Linux, if the versions differ or the script rejects the
+executable's location, prepend the pinned Node bin directory to `PATH`.
+Use the configured `NVM_DIR` when it is nonempty, or `$HOME/.nvm` by default.
+For example, from the repo root:
 
 ```bash
-PATH="$HOME/.nvm/versions/node/$(cat .nvmrc)/bin:$PATH" pnpm install
+PATH="${NVM_DIR:-$HOME/.nvm}/versions/node/$(cat .nvmrc)/bin:$PATH" pnpm install
 ```
 
 For several commands in the same shell, export that `PATH` once from the
-repo root before changing directories.
+repo root before changing directories. If the nvm directory is reached
+through a symlink, set `NVM_DIR` to its physical path (`pwd -P` in that
+directory) before retrying so it matches Node's resolved executable path.
 
 If the versions differ on Windows, select the installed Node directory in
 the current PowerShell session. If the pinned Node is missing, nvm-windows
@@ -59,9 +66,8 @@ Node ABI.
 
 The root [preinstall script](../../scripts/check-node-version.mjs) applies
 the same caret range, which accepts the pinned version and later versions
-of the same major. On local POSIX machines with `~/.nvm`, preinstall also
-checks that the active Node binary comes from nvm. Do not bypass this check.
-The range lets CI use a compatible cached Node release.
+of the same major. The range lets CI use a compatible cached Node release.
+Do not bypass the preinstall check.
 
 PwrSnap's native addons (better-sqlite3 and sharp) are N-API, so one prebuilt
 binary loads in system Node and in Electron alike, and there is no

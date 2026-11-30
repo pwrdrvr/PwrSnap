@@ -187,9 +187,8 @@ playback the stage does not re-render at all.
 
 ## Re-running the bench
 
-Check Node from the repo root using the
-[toolchain guide](../agents/toolchain.md#node--native-module-abi-hygiene).
-Apply the `PATH` workaround only if the version differs from `.nvmrc`.
+Follow the [toolchain guide](../agents/toolchain.md#node--native-module-abi-hygiene)
+for the one-time Node check and conditional `PATH` recovery.
 
 ```bash
 npx playwright install chromium          # once

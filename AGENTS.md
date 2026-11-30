@@ -376,9 +376,10 @@ warnings fail the process and clean runs pass.
 Before building or running PwrSnap for testing, including asking the operator to test it, run `pnpm build:native` at least once in that checkout and again after native sources change. Otherwise PwrSnap starts without its MCP relay and native helpers.
 
 PwrAgent puts the Node version pinned in `.nvmrc` on `PATH` when a thread
-starts. From the repo root, compare `node --version` with `.nvmrc` once at
-thread start. If they match, run `node` and `pnpm` directly for the rest of
-the thread. On a mismatch, use the recovery steps in the
+starts. From the repo root, compare `node --version` with `.nvmrc` and run
+`node scripts/check-node-version.mjs` once at thread start. If the version
+matches and the script passes, run `node` and `pnpm` directly for the rest
+of the thread. If either check fails, use the recovery steps in the
 [toolchain guide](docs/agents/toolchain.md#node--native-module-abi-hygiene).
 
 Run `pnpm install` from the repo root once per checkout/worktree.

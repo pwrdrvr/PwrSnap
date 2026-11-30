@@ -21,33 +21,47 @@ AGENTS.md or one of the other files in `docs/agents/`.
 
 ## Node / native module ABI hygiene
 
-Always enter the repo with nvm before installing dependencies:
+PwrAgent puts the Node version pinned in `.nvmrc` on `PATH` when a thread
+starts. From the repo root, compare `node --version` with `.nvmrc` once at
+thread start. If they match, run `node` and `pnpm` directly for the rest of
+the thread.
+
+If the versions differ on macOS or Linux, prepend the installed nvm bin
+directory to `PATH` for the command. For example, from the repo root:
 
 ```bash
-source ~/.nvm/nvm.sh
-nvm use
-pnpm install
+PATH="$HOME/.nvm/versions/node/$(cat .nvmrc)/bin:$PATH" pnpm install
 ```
 
-On Windows, nvm-windows requires an explicit version from `.nvmrc`. Select its
-installed Node directory in the current PowerShell session; `nvm use` changes
-a shared junction and can require elevation. Corepack and pnpm use `.cmd` shims:
+For several commands in the same shell, export that `PATH` once from the
+repo root before changing directories.
+
+If the versions differ on Windows, select the installed Node directory in
+the current PowerShell session. If the pinned Node is missing, nvm-windows
+requires the explicit version from `.nvmrc` to install it. The `nvm use`
+command changes a shared junction and can require elevation. Corepack and
+pnpm use `.cmd` shims:
 
 ```powershell
 $nodeVersion = (Get-Content -LiteralPath .nvmrc -Raw).Trim().TrimStart('v')
-nvm install $nodeVersion
+nvm install $nodeVersion # Only if the pinned Node is missing
 $nodeDir = Join-Path $env:NVM_HOME "v$nodeVersion"
 $env:Path = "$nodeDir;$env:Path"
 corepack.cmd enable
 pnpm.cmd install
 ```
 
-The root `preinstall` script ([check-node-version.mjs](../../scripts/check-node-version.mjs))
-checks that `node` satisfies `^<.nvmrc>`: the same major, and no older than
-the pin. `pnpm dev` applies the same rule. On local POSIX machines with
-`~/.nvm`, it also checks that the active Node binary comes from nvm. Do not
-bypass this check. It required an exact match until every native addon was
-N-API; do not tighten it back, or a runner's cached Node fails every install.
+The [dev script](../../apps/desktop/scripts/dev.mjs) exits before launching
+Electron when `process.version` fails the `^<.nvmrc>` check. Homebrew Node 26
+can also break jsdom tests that access `localStorage`. Using the wrong Node
+version can cause ABI mismatches in native modules built for a specific
+Node ABI.
+
+The root [preinstall script](../../scripts/check-node-version.mjs) applies
+the same caret range, which accepts the pinned version and later versions
+of the same major. On local POSIX machines with `~/.nvm`, preinstall also
+checks that the active Node binary comes from nvm. Do not bypass this check.
+The range lets CI use a compatible cached Node release.
 
 PwrSnap's native addons (better-sqlite3 and sharp) are N-API, so one prebuilt
 binary loads in system Node and in Electron alike, and there is no

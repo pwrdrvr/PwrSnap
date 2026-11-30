@@ -7,14 +7,15 @@ default is 1,024 px.
 
 ## Reproduce the batch
 
-Use the repository's Node version and build the native helpers in this
-checkout. The recorded batch used macOS arm64, Codex 0.169.0, GPT-6-Luna and
-Medium reasoning. The fixtures rasterize Verdana and Andale Mono via sharp.
-Use those fonts to reproduce the recorded image hashes.
+Check Node from the repo root using the
+[toolchain guide](../../../../../../../docs/agents/toolchain.md#node--native-module-abi-hygiene).
+Apply the `PATH` workaround only if the version differs from `.nvmrc`.
+Build the native helpers in this checkout. The recorded batch used macOS
+arm64, Codex 0.169.0, GPT-6-Luna and Medium reasoning. The fixtures rasterize
+Verdana and Andale Mono via sharp. Use those fonts to reproduce the recorded
+image hashes.
 
 ```sh
-source ~/.nvm/nvm.sh
-nvm use
 pnpm install --frozen-lockfile
 pnpm build:native
 

@@ -187,8 +187,10 @@ playback the stage does not re-render at all.
 
 ## Re-running the bench
 
+Follow the [toolchain guide](../agents/toolchain.md#node--native-module-abi-hygiene)
+for the one-time Node check and conditional `PATH` recovery.
+
 ```bash
-source ~/.nvm/nvm.sh && nvm use
 npx playwright install chromium          # once
 cd apps/desktop
 npx vite build --config perf-bench/vite.config.ts

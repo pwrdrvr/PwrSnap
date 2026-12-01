@@ -281,6 +281,36 @@ describe("CameraLane", () => {
     act(() => root!.render(createElement(CameraLane, { lane: lane({ style: { ...style, visible: false } }), durationSec: 20, width: 800 })));
     expect(el.textContent).toContain("Camera · hidden");
   });
+
+  test("keeps unclamped viewport-relative geometry and moves visibly during sync drag when zoomed", () => {
+    const model = lane({ track: { ...camera, offsetSec: 0, durationSec: 20 } });
+    // Zoomed into [5, 10] (5 s visible out of 20 s): span runs -100% to +300% (right: -200%).
+    const el = mount(
+      createElement(CameraLane, {
+        lane: model,
+        durationSec: 20,
+        width: 800,
+        viewStartSec: 5,
+        viewEndSec: 10
+      })
+    );
+    const span = el.querySelector<HTMLElement>("[data-testid=video-timeline-camera-span]")!;
+    expect(span.style.left).toBe("-100%");
+    expect(span.style.right).toBe("-200%");
+
+    // Drag right by 80 px (= +0.5 s at 160 px/s): span shifts right while ghost stays anchored.
+    pointer(span, "pointerdown", 300, 10);
+    pointer(span, "pointermove", 380, 10);
+    expect(span.style.left).toBe("-90%");
+    expect(span.style.right).toBe("-210%");
+    const ghost = el.querySelector<HTMLElement>(".vtl__camera-ghost")!;
+    expect(ghost.style.left).toBe("-100%");
+    expect(ghost.style.right).toBe("-200%");
+    const tip = el.querySelector<HTMLElement>(".vtl__camera-tip")!;
+    expect(tip.style.left).toBe("50%");
+    pointer(span, "pointerup", 380, 10);
+    expect(model.onSyncChange).toHaveBeenCalledWith(0.5);
+  });
 });
 
 describe("ScenePresenterField", () => {

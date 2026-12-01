@@ -41,6 +41,14 @@ describe("transportIntentForKey", () => {
   test("S splits and X cuts at the playhead; ⌘Z / ⌘X stay the app's", () => {
     expect(transportIntentForKey({ key: "s" })).toEqual({ type: "split" });
     expect(transportIntentForKey({ key: "x" })).toEqual({ type: "toggleCut" });
+    expect(transportIntentForKey({ key: "c" })).toEqual({ type: "markCut" });
+    expect(transportIntentForKey({ key: "p" })).toEqual({ type: "auditionJoin" });
+    expect(transportIntentForKey({ key: "[" })).toEqual({ type: "jumpEdit", direction: -1 });
+    expect(transportIntentForKey({ key: "]" })).toEqual({ type: "jumpEdit", direction: 1 });
+    expect(transportIntentForKey({ key: "=" })).toEqual({ type: "zoomTimeline", direction: 1 });
+    expect(transportIntentForKey({ key: "+", shiftKey: true })).toEqual({ type: "zoomTimeline", direction: 1 });
+    expect(transportIntentForKey({ key: "-" })).toEqual({ type: "zoomTimeline", direction: -1 });
+    expect(transportIntentForKey({ key: "0" })).toEqual({ type: "zoomTimeline", direction: 0 });
     // Undo goes through the edit-menu bridge, and ⌘X is the menu's Cut.
     expect(transportIntentForKey({ key: "z", metaKey: true })).toBeNull();
     expect(transportIntentForKey({ key: "x", metaKey: true })).toBeNull();

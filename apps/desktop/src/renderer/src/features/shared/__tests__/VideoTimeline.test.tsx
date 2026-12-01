@@ -9,7 +9,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import type { VideoRange } from "@pwrsnap/shared";
+import { acceleratorToDisplayKeys, type VideoRange } from "@pwrsnap/shared";
+import { rendererShortcutPlatform } from "../../../lib/shortcut-platform";
 import { createPlayheadSource } from "../playhead";
 import { VideoTimeline, type VideoTimelineProps } from "../VideoTimeline";
 
@@ -95,10 +96,10 @@ function restoreDpr(descriptor: PropertyDescriptor | undefined): void {
   Object.defineProperty(window, "devicePixelRatio", descriptor);
 }
 
-function pointer(el: Element, type: string, clientX: number): void {
+function pointer(el: Element, type: string, clientX: number, init: MouseEventInit = {}): void {
   act(() => {
     el.dispatchEvent(
-      new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 10, button: 0 })
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 10, button: 0, ...init })
     );
   });
 }
@@ -682,7 +683,10 @@ describe("VideoTimeline — splits and cuts", () => {
     expect(q(el, "video-timeline-piece-chip")).toBeNull();
     pointer(strip, "pointermove", 20);
     expect(q(el, "video-timeline-piece-chip")).toBeNull();
-    expect(q(el, "video-timeline-hint")!.textContent).toBe("S split · X cut");
+    const shift = acceleratorToDisplayKeys("Shift", rendererShortcutPlatform())[0] ?? "Shift";
+    expect(q(el, "video-timeline-hint")!.textContent).toBe(
+      `C mark cut · ${shift}-drag cut · S split`
+    );
   });
 
   test("a split moves only when dragged, and double-click removes it", () => {
@@ -843,7 +847,211 @@ describe("VideoTimeline — splits and cuts", () => {
     expect(q(el, "video-timeline-cut")).not.toBeNull();
     expect(q(el, "video-timeline-cut-in")).toBeNull();
     expect(q(el, "video-timeline-hint")).toBeNull();
+    expect(q(el, "video-timeline-zoom")).toBeNull();
     pointer(el.querySelector(".vtl__strip")!, "pointermove", 100);
     expect(q(el, "video-timeline-piece-chip")).toBeNull();
+  });
+
+  test("zoom controls expand a 5-minute clip around the playhead and reveal the overview minimap", () => {
+    const { el } = editable(
+      [
+        { start: 0, end: 60 },
+        { start: 60.5, end: 300 }
+      ],
+      { durationSec: 300, currentTime: 60 }
+    );
+    expect(q(el, "video-timeline-overview")).toBeNull();
+    expect(q(el, "video-timeline-zoom-reset")!.textContent).toBe("Fit");
+
+    const zoomInBtn = q(el, "video-timeline-zoom-in") as HTMLButtonElement;
+    // Zoom to 2× → 4× → 8× → 16×
+    for (let i = 0; i < 4; i += 1) {
+      act(() => zoomInBtn.click());
+    }
+    expect(q(el, "video-timeline-zoom-reset")!.textContent).toBe("16×");
+    expect(q(el, "video-timeline-overview")).not.toBeNull();
+
+    // At 16× on 300 s / 800 px (42.67 px/s), the 0.5 s cut widens from 1.33 px to ~21.3 px.
+    const cutEl = q(el, "video-timeline-cut")!;
+    expect(Number(cutEl.style.width.replace("px", ""))).toBeCloseTo(21.33, 1);
+
+    // Reset returns to Fit and hides the overview.
+    act(() => (q(el, "video-timeline-zoom-reset") as HTMLButtonElement).click());
+    expect(q(el, "video-timeline-zoom-reset")!.textContent).toBe("Fit");
+    expect(q(el, "video-timeline-overview")).toBeNull();
+  });
+
+  test("Shift-drag directly cuts a short range in one atomic commit, and Escape cancels cleanly", () => {
+    const { el, changes, seeks } = editable([{ start: 0, end: 16 }]);
+    const strip = el.querySelector(".vtl__strip")!;
+
+    // 800 px / 16 s = 50 px/s → 200 px = 4.0 s, 250 px = 5.0 s.
+    pointer(strip, "pointerdown", 200, { shiftKey: true });
+    pointer(strip, "pointermove", 250, { shiftKey: true });
+    expect(q(el, "video-timeline-cut-selection")).not.toBeNull();
+    expect(q(el, "video-timeline-tip")!.textContent).toContain("CUT 0:04.0 – 0:05.0");
+
+    // Release commits one atomic cut and parks the playhead at 4.0 s.
+    pointer(strip, "pointerup", 250, { shiftKey: true });
+    expect(changes).toEqual([
+      { segments: [{ start: 0, end: 4 }, { start: 5, end: 16 }], commit: true }
+    ]);
+    expect(seeks.at(-1)).toBe(4);
+
+    // Escape mid Shift-drag cancels without committing.
+    pointer(strip, "pointerdown", 300, { shiftKey: true });
+    pointer(strip, "pointermove", 360, { shiftKey: true });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(changes).toHaveLength(1);
+    expect(q(el, "video-timeline-cut-selection")).toBeNull();
+  });
+
+  test("widening a short 0.5 s cut on a 5-minute clip never snaps it shut", () => {
+    const { el, changes } = editable(
+      [
+        { start: 0, end: 42.2 },
+        { start: 42.7, end: 300 }
+      ],
+      { durationSec: 300 }
+    );
+    const strip = el.querySelector(".vtl__strip")!;
+    const cutIn = q(el, "video-timeline-cut-in")!;
+    // 800 px / 300 s → 42.2 s is ~112.53 px. Drag 1 px left (~41.8 s) to widen the cut.
+    pointer(cutIn, "pointerdown", 112.5);
+    pointer(strip, "pointermove", 111.5);
+    pointer(strip, "pointerup", 111.5);
+    expect(changes.at(-1)!.commit).toBe(true);
+    expect(changes.at(-1)!.segments).toHaveLength(2);
+    expect(changes.at(-1)!.segments[0]!.end).toBeLessThan(42.2);
+  });
+
+  test("focused cut-edge and split handles nudge via arrow keys and Delete removes a split", () => {
+    const { el, changes, seeks } = editable([
+      { start: 0, end: 4 },
+      { start: 6, end: 10 },
+      { start: 10, end: 16 }
+    ]);
+    const cutIn = q(el, "video-timeline-cut-in")!;
+    act(() => {
+      cutIn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    });
+    expect(changes.at(-1)).toEqual({
+      segments: [
+        { start: 0, end: 3.95 },
+        { start: 6, end: 10 },
+        { start: 10, end: 16 }
+      ],
+      commit: true
+    });
+    expect(seeks.at(-1)).toBe(3.95);
+
+    const split = q(el, "video-timeline-split")!;
+    act(() => {
+      split.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    });
+    expect(changes.at(-1)).toEqual({
+      segments: [
+        { start: 0, end: 4 },
+        { start: 6, end: 16 }
+      ],
+      commit: true
+    });
+  });
+
+  test("renders cutMarkSec pin and pending range hint", () => {
+    const { el } = editable([{ start: 0, end: 16 }], { cutMarkSec: 4, currentTime: 6 });
+    expect(q(el, "video-timeline-cut-mark")).not.toBeNull();
+    expect(q(el, "video-timeline-cut-mark-hint")!.textContent).toContain("CUT FROM 0:04.0");
+  });
+
+  test("culls interior cut handles individually in pixels when zoomed", () => {
+    // Wide interior cut [50, 90] on a 300 s clip, zoomed into [45, 65] (only the left edge 50 is on screen).
+    const { el } = editable(
+      [
+        { start: 0, end: 50 },
+        { start: 90, end: 300 }
+      ],
+      {
+        durationSec: 300,
+        viewport: { zoom: 15, startSec: 45, endSec: 65 }
+      }
+    );
+    expect(q(el, "video-timeline-cut-in")).not.toBeNull();
+    expect(q(el, "video-timeline-cut-out")).toBeNull();
+  });
+
+  test("reveals zoomed viewport when nudging a focused boundary handle past the margin", () => {
+    const viewports: Array<{ zoom: number; startSec: number; endSec: number }> = [];
+    const { el } = editable(
+      [
+        { start: 0, end: 45.2 },
+        { start: 45.2, end: 300 }
+      ],
+      {
+        durationSec: 300,
+        viewport: { zoom: 15, startSec: 45, endSec: 65 },
+        onViewportChange: (vp) => viewports.push(vp)
+      }
+    );
+    const split = q(el, "video-timeline-split")!;
+    act(() => {
+      split.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(viewports.length).toBeGreaterThan(0);
+    expect(viewports.at(-1)!.startSec).toBeLessThan(44.95);
+  });
+
+  test("hides zoom controls when maxZoom cannot advance past 1x", () => {
+    // 8 s on 800 px → maxZoom = 1.2 (within 0.25 of 1×): nextTimelineZoom(1, 1, 1.2) === 1.
+    const { el } = editable([{ start: 0, end: 8 }], { durationSec: 8 });
+    expect(q(el, "video-timeline-zoom")).toBeNull();
+  });
+
+  test("disables + whenever nextTimelineZoom cannot advance from the current step", () => {
+    // 108 s on 800 px → maxZoom = 16.2: at 16×, nextTimelineZoom(16, 1, 16.2) === 16.
+    const { el } = editable([{ start: 0, end: 108 }], {
+      durationSec: 108,
+      viewport: { zoom: 16, startSec: 0, endSec: 108 / 16 }
+    });
+    expect((q(el, "video-timeline-zoom-in") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("overview playhead uses cached translateX without writing style.left on every publish", () => {
+    const source = createPlayheadSource(60);
+    const { el } = editable(
+      [
+        { start: 0, end: 60 },
+        { start: 60.5, end: 300 }
+      ],
+      {
+        durationSec: 300,
+        currentTime: 60,
+        playhead: source,
+        viewport: { zoom: 16, startSec: 50, endSec: 50 + 300 / 16 }
+      }
+    );
+    const ovHead = el.querySelector<HTMLElement>(".vtl__overview-head")!;
+    expect(ovHead.style.left).toBe("");
+    expect(ovHead.style.transform).toBe("translateX(160px)");
+
+    const writes: string[] = [];
+    const proxy = new Proxy(ovHead.style, {
+      set(target, prop, value: string) {
+        if (prop === "transform" || prop === "left") writes.push(`${String(prop)}:${value}`);
+        return Reflect.set(target, prop, value);
+      }
+    });
+    Object.defineProperty(ovHead, "style", { configurable: true, value: proxy });
+
+    // Sub-pixel change on 800 px / 300 s (1 px = 0.375 s) skips the write.
+    source.set(60.05);
+    expect(writes).toEqual([]);
+    // Moving 1.5 s (4 px) writes a single cached translateX, never style.left.
+    source.set(61.5);
+    expect(writes).toEqual(["transform:translateX(164px)"]);
   });
 });

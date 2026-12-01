@@ -9,8 +9,12 @@
 //   ← / →        step one frame (1/fps; 1/30 s fallback)
 //   ⇧← / ⇧→      step one second
 //   I / O        set trim in / out at the playhead
+//   C            mark cut start, then press C (or X) at end to cut range
 //   S            split at the playhead
 //   X            cut the part under the playhead (or keep a cut again)
+//   P            audition the active / nearest cut join (1.5 s pre/post-roll)
+//   [ / ]        jump to previous / next cut or split
+//   + / - / 0    zoom timeline in / out / fit (⌘+ / ⌘− / ⌘0 also work)
 //   Home / End   seek to start / end
 //
 // ⌘Z / ⇧⌘Z are NOT here: undo goes through the window's edit-menu
@@ -37,8 +41,12 @@ export type TransportIntent =
   | { type: "seekBy"; seconds: number }
   | { type: "setIn" }
   | { type: "setOut" }
+  | { type: "markCut" }
   | { type: "split" }
   | { type: "toggleCut" }
+  | { type: "auditionJoin" }
+  | { type: "jumpEdit"; direction: -1 | 1 }
+  | { type: "zoomTimeline"; direction: -1 | 0 | 1 }
   | { type: "seekStart" }
   | { type: "seekEnd" };
 
@@ -82,6 +90,9 @@ export function transportIntentForKey(event: KeyLike): TransportIntent | null {
       return { type: "seekStart" };
     case "End":
       return { type: "seekEnd" };
+    case "+":
+    case "=":
+      return { type: "zoomTimeline", direction: 1 };
     default:
       break;
   }
@@ -97,10 +108,22 @@ export function transportIntentForKey(event: KeyLike): TransportIntent | null {
       return { type: "setIn" };
     case "o":
       return { type: "setOut" };
+    case "c":
+      return { type: "markCut" };
     case "s":
       return { type: "split" };
     case "x":
       return { type: "toggleCut" };
+    case "p":
+      return { type: "auditionJoin" };
+    case "[":
+      return { type: "jumpEdit", direction: -1 };
+    case "]":
+      return { type: "jumpEdit", direction: 1 };
+    case "-":
+      return { type: "zoomTimeline", direction: -1 };
+    case "0":
+      return { type: "zoomTimeline", direction: 0 };
     default:
       return null;
   }
@@ -127,7 +150,9 @@ export function videoTransportKeyHints(platform: ShortcutPlatform) {
     play: "Play / pause (space) · J shuttle back · K pause · L shuttle forward",
     step: `← / → step one frame · ${shift}← / ${shift}→ step one second · Home / End`,
     trim: "I set in · O set out at the playhead",
+    markCut: `Mark cut range (C) · press C or X again to cut · ${shift}-drag on timeline cuts directly · Esc cancels`,
     split: "Split at the playhead (S) · X cuts the part under the playhead",
+    audition: "Preview cut join (P) · plays 1.5 s before and after · [ / ] jump cuts",
     loop: "Loop the edit · off plays it once",
     mute: "Mute / unmute",
     fullscreen: "Fullscreen"

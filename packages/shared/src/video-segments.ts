@@ -417,6 +417,219 @@ export function nextPlayableVideoTime(segments: readonly VideoRange[], t: number
   return null;
 }
 
+/**
+ * Walk `deltaKeptSec` seconds of KEPT footage forward (> 0) or backward
+ * (< 0) from `fromSec`, skipping over any interior cuts. Used for
+ * pre-roll / post-roll join auditioning so closely spaced cuts still
+ * deliver a full audible lead-in and lead-out.
+ */
+export function walkKeptVideoTime(
+  spans: readonly VideoRange[],
+  fromSec: number,
+  deltaKeptSec: number
+): number {
+  const first = spans[0];
+  const last = spans[spans.length - 1];
+  if (first === undefined || last === undefined) return fromSec;
+  if (deltaKeptSec === 0) {
+    return nextPlayableVideoTime(spans, fromSec) ?? last.end;
+  }
+  if (deltaKeptSec < 0) {
+    let remaining = -deltaKeptSec;
+    for (let i = spans.length - 1; i >= 0; i -= 1) {
+      const span = spans[i]!;
+      if (span.start >= fromSec) continue;
+      const hi = Math.min(fromSec, span.end);
+      const avail = Math.max(0, hi - span.start);
+      if (remaining <= avail + 1e-9) return Math.max(span.start, hi - remaining);
+      remaining -= avail;
+    }
+    return first.start;
+  }
+  let remaining = deltaKeptSec;
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    if (span.end <= fromSec) continue;
+    const lo = Math.max(fromSec, span.start);
+    const avail = Math.max(0, span.end - lo);
+    if (remaining <= avail + 1e-9) return Math.min(span.end, lo + remaining);
+    remaining -= avail;
+  }
+  return last.end;
+}
+
+/** One interior edit boundary along the timeline: a split (touching
+ *  spans, `time === end`) or an interior cut (`time < end`). */
+export type VideoEditPoint = {
+  kind: "cut" | "split";
+  time: number;
+  end: number;
+};
+
+/** Every interior split and cut in ascending source-time order. */
+export function videoEditPoints(segments: readonly VideoRange[]): VideoEditPoint[] {
+  const out: VideoEditPoint[] = [];
+  for (let i = 1; i < segments.length; i += 1) {
+    const prev = segments[i - 1]!;
+    const cur = segments[i]!;
+    if (prev.end === cur.start) {
+      out.push({ kind: "split", time: cur.start, end: cur.start });
+    } else if (cur.start > prev.end) {
+      out.push({ kind: "cut", time: prev.end, end: cur.start });
+    }
+  }
+  return out;
+}
+
+const EDIT_POINT_NAV_EPS_SEC = 0.01;
+
+/** Previous (`-1`) or next (`1`) interior cut or split relative to
+ *  `currentSec`, skipping any cut the playhead is currently inside or
+ *  parked on so repeated navigation always advances. */
+export function adjacentVideoEditPoint(
+  segments: readonly VideoRange[],
+  currentSec: number,
+  direction: -1 | 1
+): VideoEditPoint | null {
+  const points = videoEditPoints(segments);
+  if (points.length === 0) return null;
+  if (direction === 1) {
+    for (const pt of points) {
+      const insideOrOn =
+        currentSec >= pt.time - EDIT_POINT_NAV_EPS_SEC &&
+        currentSec <= pt.end + EDIT_POINT_NAV_EPS_SEC;
+      if (insideOrOn) continue;
+      if (pt.time > currentSec + EDIT_POINT_NAV_EPS_SEC) return pt;
+    }
+    return null;
+  }
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const pt = points[i]!;
+    const insideOrOn =
+      currentSec >= pt.time - EDIT_POINT_NAV_EPS_SEC &&
+      currentSec <= pt.end + EDIT_POINT_NAV_EPS_SEC;
+    if (insideOrOn) continue;
+    if (pt.time < currentSec - EDIT_POINT_NAV_EPS_SEC) return pt;
+  }
+  return null;
+}
+
+/** Pick the interior cut to audition from playhead position `atSec`:
+ *  the cut the head is inside or touching, otherwise the nearest one. */
+export function videoJoinForAudition(
+  segments: readonly VideoRange[],
+  durationSec: number,
+  atSec: number
+): VideoRange | null {
+  const cuts = videoCuts(segments, durationSec, { outer: false });
+  if (cuts.length === 0) return null;
+  let best = cuts[0]!;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const cut of cuts) {
+    if (atSec >= cut.start - VIDEO_SEGMENT_EPS_SEC * 2 && atSec <= cut.end + VIDEO_SEGMENT_EPS_SEC * 2) {
+      return cut;
+    }
+    const dist = atSec < cut.start ? cut.start - atSec : atSec - cut.end;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = cut;
+    }
+  }
+  return best;
+}
+
+export type VideoAuditionWindow = {
+  startSec: number;
+  stopSec: number;
+  joinStartSec: number;
+  joinEndSec: number;
+};
+
+/** Pre-roll and post-roll source times around `cut`, measured in KEPT
+ *  footage so closely spaced cuts still give full audible context. */
+export function auditionWindowForVideoCut(
+  segments: readonly VideoRange[],
+  cut: VideoRange,
+  options: { preRollSec?: number; postRollSec?: number } = {}
+): VideoAuditionWindow | null {
+  const spans = videoExportSpans(segments);
+  if (spans.length === 0) return null;
+  const preRollSec = Math.max(0, options.preRollSec ?? 1.5);
+  const postRollSec = Math.max(0, options.postRollSec ?? 1.5);
+  return {
+    startSec: walkKeptVideoTime(spans, cut.start, -preRollSec),
+    stopSec: walkKeptVideoTime(spans, cut.end, postRollSec),
+    joinStartSec: cut.start,
+    joinEndSec: cut.end
+  };
+}
+
+export type VideoSegmentBoundary =
+  | { kind: "split"; index: number }
+  | { kind: "edge"; index: number; side: "start" | "end" };
+
+/**
+ * Move one split or interior cut edge to `targetSec`, clamping so no
+ * kept span drops below `minSpanSec`.
+ *
+ * Closing snap is DIRECTIONAL: an edge only snaps onto its opposite
+ * edge (closing the cut) when dragged TOWARD that edge, never when
+ * dragged outward to widen a short cut. On a 5-minute clip, an
+ * undirected pixel snap was ~1.5 s wide and deleted every short speech
+ * filler cut the user tried to tweak.
+ */
+export function moveVideoSegmentBoundary(
+  base: readonly VideoRange[],
+  boundary: VideoSegmentBoundary,
+  targetSec: number,
+  options: { snapSec?: number; minSpanSec?: number; closeOnSnap?: boolean } = {}
+): { segments: VideoRange[]; at: number; closed: boolean } | null {
+  const minSpanSec = options.minSpanSec ?? VIDEO_SEGMENT_MIN_SEC;
+  const snapSec = Math.max(0, options.snapSec ?? 0);
+  const next = base.map((s) => ({ start: s.start, end: s.end }));
+
+  if (boundary.kind === "split") {
+    const prev = next[boundary.index - 1];
+    const cur = next[boundary.index];
+    if (prev === undefined || cur === undefined) return null;
+    const at = Math.min(Math.max(targetSec, prev.start + minSpanSec), cur.end - minSpanSec);
+    prev.end = at;
+    cur.start = at;
+    return { segments: next, at, closed: false };
+  }
+
+  const cur = next[boundary.index];
+  if (cur === undefined) return null;
+
+  if (boundary.side === "end") {
+    const after = next[boundary.index + 1];
+    if (after === undefined) return null;
+    const orig = cur.end;
+    let at = Math.min(Math.max(targetSec, cur.start + minSpanSec), after.start);
+    const movingTowardClose = targetSec > orig + VIDEO_SEGMENT_EPS_SEC;
+    if ((movingTowardClose && after.start - at <= snapSec) || at >= after.start - VIDEO_SEGMENT_EPS_SEC) {
+      at = after.start;
+    }
+    cur.end = at;
+    const closed = at === after.start;
+    const segments = options.closeOnSnap === true && closed ? joinVideoSegmentsAt(next, at) : next;
+    return { segments, at, closed };
+  }
+
+  const before = next[boundary.index - 1];
+  if (before === undefined) return null;
+  const orig = cur.start;
+  let at = Math.max(Math.min(targetSec, cur.end - minSpanSec), before.end);
+  const movingTowardClose = targetSec < orig - VIDEO_SEGMENT_EPS_SEC;
+  if ((movingTowardClose && at - before.end <= snapSec) || at <= before.end + VIDEO_SEGMENT_EPS_SEC) {
+    at = before.end;
+  }
+  cur.start = at;
+  const closed = at === before.end;
+  const segments = options.closeOnSnap === true && closed ? joinVideoSegmentsAt(next, at) : next;
+  return { segments, at, closed };
+}
+
 // ── playback ────────────────────────────────────────────────────────
 
 /** What a player showing an edit should do with its video element now. */

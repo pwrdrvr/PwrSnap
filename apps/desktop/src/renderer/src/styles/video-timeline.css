@@ -250,6 +250,11 @@
   white-space: nowrap;
 }
 
+.vtl__tick.is-end i {
+  left: auto;
+  right: 3px;
+}
+
 /* Holds the strip and the drag tooltip as siblings, so the tip escapes
    `.vtl__strip`'s `overflow: hidden` — which exists to keep the
    filmstrip and the handles inside the strip's border-radius, and which
@@ -288,6 +293,13 @@
   );
 }
 
+.vtl__film-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+}
+
 .vtl__film-img {
   display: block;
   width: 100%;
@@ -298,7 +310,7 @@
 
 /* Subtle 1px separators between cells, painted over the strip. The
    cell count comes from the strip descriptor via `--vtl-cells`. */
-.vtl__film::after {
+.vtl__film-track::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -384,6 +396,11 @@
   opacity: 0.9;
 }
 
+.vtl__wave-canvas {
+  display: block;
+  pointer-events: none;
+}
+
 .vtl__wave-empty {
   position: absolute;
   left: 0;
@@ -434,6 +451,35 @@
   z-index: 2;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* Pending cut range (Shift-drag or keyboard `C` mark-cut). */
+.vtl__cut-selection {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 3;
+  background:
+    repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--accent) 34%, transparent) 0 2px,
+      transparent 2px 8px
+    ),
+    color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 85%, transparent);
+}
+
+.vtl__cut-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  pointer-events: none;
+  z-index: 4;
+  background: var(--accent-bright);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg-app) 65%, transparent);
 }
 
 /* A split: both sides kept, one boundary the user placed. A 10px hit
@@ -648,7 +694,52 @@
   box-shadow: 0 8px 20px color-mix(in srgb, var(--shadow-base) 45%, transparent);
 }
 
-/* Foot: TRIM eyebrow + Full clip chip. */
+/* Overview minimap (shown only while zoomed). */
+.vtl__overview {
+  position: relative;
+  height: 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-app) 65%, var(--bg-panel));
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.vtl__overview:active {
+  cursor: grabbing;
+}
+
+.vtl__overview-cut {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: none;
+}
+
+.vtl__overview-lens {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text-primary) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 45%, transparent);
+  pointer-events: none;
+}
+
+.vtl__overview-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--accent-bright);
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Foot: TRIM eyebrow + zoom + Full clip chip. */
 .vtl__foot {
   display: flex;
   align-items: center;
@@ -677,6 +768,64 @@
   text-transform: uppercase;
   color: var(--text-subtle);
   white-space: nowrap;
+}
+
+.vtl__hint.is-accent {
+  color: var(--accent-bright);
+}
+
+.vtl__zoom {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.vtl__zoom-btn,
+.vtl__zoom-readout {
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 600 9px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vtl__zoom-readout {
+  min-width: 28px;
+  border-inline: 1px solid var(--border-subtle);
+  text-transform: uppercase;
+}
+
+.vtl__zoom-readout.is-active {
+  color: var(--accent-bright);
+}
+
+.vtl__zoom-btn:hover:not(:disabled),
+.vtl__zoom-readout:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-panel-hover);
+}
+
+.vtl__zoom-btn:disabled,
+.vtl__zoom-readout:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.vtl__zoom-btn:focus-visible,
+.vtl__zoom-readout:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .vtl__chip {

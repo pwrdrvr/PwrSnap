@@ -965,4 +965,141 @@ describe("VideoStage cuts", () => {
       { start: 2.5, end: 10 }
     ]);
   });
+
+  test("C marks cut start and C again cuts the marked range in one commit; Escape cancels without bubbling", async () => {
+    let escapedOut = 0;
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") escapedOut += 1;
+    };
+    window.addEventListener("keydown", onEsc);
+    try {
+      const { stage, commits } = await mountEditStage([{ start: 0, end: 10 }]);
+      const clock = clockOn(stage.querySelector("video")!);
+
+      // Arm cut mark at 3.2 s, then cancel with Escape — Focus must stay open.
+      clock.t = 3.2;
+      press(stage, "c");
+      expect(stage.querySelector('[data-testid="video-timeline-cut-mark"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(stage.querySelector('[data-testid="video-timeline-cut-mark"]')).toBeNull();
+      expect(escapedOut).toBe(0);
+      expect(commits).toEqual([]);
+
+      // Mark 3.2 s → move to 3.7 s → press C again → single atomic cut, playhead parked at 3.2 s.
+      clock.t = 3.2;
+      press(stage, "c");
+      clock.t = 3.7;
+      press(stage, "c");
+      expect(commits).toEqual([
+        [
+          { start: 0, end: 3.2 },
+          { start: 3.7, end: 10 }
+        ]
+      ]);
+      expect(clock.t).toBe(3.2);
+    } finally {
+      window.removeEventListener("keydown", onEsc);
+    }
+  });
+
+  test("S -> S -> X cuts the freshly bracketed filler instead of the rest of the recording", async () => {
+    const { stage, commits } = await mountEditStage([{ start: 0, end: 10 }]);
+    const clock = clockOn(stage.querySelector("video")!);
+    clock.t = 2.2;
+    press(stage, "s");
+    clock.t = 2.7;
+    press(stage, "s");
+    // Playhead is still sitting right on the 2nd split (2.7).
+    press(stage, "x");
+    expect(commits.at(-1)).toEqual([
+      { start: 0, end: 2.2 },
+      { start: 2.7, end: 10 }
+    ]);
+    // Playhead moved to 2.2 so pressing X again restores the cut.
+    expect(clock.t).toBe(2.2);
+  });
+
+  test("P auditions a cut join with 1.5 s kept pre/post-roll across closely spaced cuts and auto-pauses", async () => {
+    const step = rafStepper();
+    // Closely spaced cuts: 3.0..3.4 and 4.1..4.4 (only 0.7 s kept between them).
+    const { stage } = await mountEditStage([
+      { start: 0, end: 3.0 },
+      { start: 3.4, end: 4.1 },
+      { start: 4.4, end: 10.0 }
+    ]);
+    const el = stage.querySelector("video")!;
+    const clock = clockOn(el);
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+
+    // Sitting on the second cut (4.1..4.4), press P to audition its join.
+    clock.t = 4.1;
+    press(stage, "p");
+    // Pre-roll 1.5 s of kept audio: 0.7 s in [3.4, 4.1] + 0.8 s in [0, 3.0] → 2.2 s!
+    expect(clock.t).toBeCloseTo(2.2, 3);
+    act(() => el.dispatchEvent(new Event("play")));
+
+    // Playback skips cut 1 (3.0..3.4) and cut 2 (4.1..4.4), then auto-pauses at 4.4 + 1.5 = 5.9 s
+    // even though loopInRange is ON.
+    clock.t = 3.05;
+    step();
+    expect(clock.t).toBe(3.4);
+    clock.t = 4.15;
+    step();
+    expect(clock.t).toBe(4.4);
+    pause.mockClear();
+    clock.t = 5.9;
+    step();
+    expect(pause).toHaveBeenCalledTimes(1);
+
+    // Pressing P immediately again replays the same join from 2.2 s.
+    press(stage, "p");
+    expect(clock.t).toBeCloseTo(2.2, 3);
+  });
+
+  test("audition hitting ended under wall-clock duration drift stops instead of wrapping when loop is enabled", async () => {
+    const { stage } = await mountEditStage([
+      { start: 0, end: 8.5 },
+      { start: 9.0, end: 10.0 }
+    ]);
+    const el = stage.querySelector("video")!;
+    const clock = clockOn(el);
+    // Encoded media ends at 9.7 s while persisted durationSec is 10 s.
+    Object.defineProperty(el, "duration", { value: 9.7, configurable: true });
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+
+    clock.t = 8.5;
+    press(stage, "p");
+    expect(clock.t).toBeCloseTo(7.0, 3);
+    act(() => el.dispatchEvent(new Event("play")));
+    play.mockClear();
+
+    // Media reaches EOF before auditionStop (10.0) — must stop, not wrap to 0.
+    clock.t = 9.7;
+    act(() => el.dispatchEvent(new Event("ended")));
+    expect(play).not.toHaveBeenCalled();
+    expect(clock.t).toBe(9.7);
+  });
+
+  test("[ and ] jump between interior cuts and splits", async () => {
+    const { stage } = await mountEditStage([
+      { start: 0, end: 2.0 },
+      { start: 2.5, end: 5.0 },
+      { start: 5.0, end: 7.0 },
+      { start: 7.4, end: 10.0 }
+    ]);
+    const clock = clockOn(stage.querySelector("video")!);
+    clock.t = 0;
+    press(stage, "]");
+    expect(clock.t).toBe(2.0);
+    press(stage, "]");
+    expect(clock.t).toBe(5.0);
+    press(stage, "]");
+    expect(clock.t).toBe(7.0);
+    press(stage, "[");
+    expect(clock.t).toBe(5.0);
+    press(stage, "[");
+    expect(clock.t).toBe(2.0);
+  });
 });

@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { portableRendererSpecs } from "../../apps/desktop/playwright.config.ts";
 import { classify, scopeEvent } from "./change-scope.mjs";
 import { expectedSlices } from "./flake-report.mjs";
 
@@ -41,7 +42,8 @@ it("narrows only reviewed PR inputs and keeps deleted paths and unknown helpers 
   const plan = (path, status = "M", pullRequest = true) => classify([{ path, status }], { pullRequest });
   expect(plan(renderer)).toMatchObject({ related: [renderer], e2e_selection: "renderer", ffmpeg: false });
   expect(plan(renderer, "M", false)).toMatchObject({ related: [], e2e_selection: "full" });
-  expect(plan(spec).e2e_selection).toEqual(["editor-crop-clip.spec.ts"]);
+  expect(plan(spec).e2e_selection).toEqual(["editor-crop-clip.spec.ts", "smoke.spec.ts"]);
+  expect(plan("apps/desktop/e2e/smoke.spec.ts").e2e_selection).toBe("full");
   expect(plan(spec, "D").e2e_selection).toBe("full");
   expect(plan(visual).linux_e2e).toBe(false);
   for (const source of [renderer, "apps/desktop/src/main/recording/recording-exporter.ts",
@@ -88,5 +90,49 @@ it("compares actual Git trees, including both ends of a rename, with full covera
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("schedules the union of runnable spec platforms and preserves a runnable fallback", () => {
+  const owners = [
+    ["library-window-state", ["windows"]],
+    ["window-picker-windows", ["windows"]],
+    ["library-window-sizing", ["macos"]],
+    ["clipboard-paste", ["macos"]],
+    ["visual-regression", ["macos"]],
+    ["sizzle-mcp", ["macos"]],
+    ["thumbnail-extension-cli", ["macos"]],
+    ["region-capture", ["windows"]],
+    ["float-over-visibility", ["macos", "windows"]],
+    ["new-spec-with-runtime-skips", ["linux", "macos", "windows"]],
+  ];
+  for (const [a, aHosts] of owners) for (const [b, bHosts] of owners) {
+    const names = [...new Set([a, b])].map((name) => name + ".spec.ts");
+    const entries = names.map((name) => ({ path: "apps/desktop/e2e/" + name, status: "M" }));
+    const plan = classify(entries, { pullRequest: true });
+    for (const os of ["linux", "macos", "windows"]) {
+      expect(plan[os + "_e2e"], names.join(",") + " on " + os).toBe([...aHosts, ...bHosts].includes(os));
+    }
+    expect(plan.e2e_selection).toEqual(expect.arrayContaining(names));
+    const needsSmoke = [a, b].some((name) => ["sizzle-mcp", "thumbnail-extension-cli", "new-spec-with-runtime-skips"].includes(name));
+    expect(plan.e2e_selection.includes("smoke.spec.ts")).toBe(needsSmoke);
+  }
+});
+
+it("validates every shipped sizzle resource, including additions and removals", () => {
+  const root = ".agents/skills/pwrsnap-sizzle-reels/";
+  for (const path of ["SKILL.md", "agents/openai.yaml", "references/timeline.md", "new/resource.json"]) {
+    for (const status of ["A", "M", "D"]) for (const pullRequest of [true, false]) {
+      expect(classify([{ path: root + path, status }], { pullRequest })).toMatchObject({
+        code: true, windows: true, related: [], transport: false,
+      });
+    }
+  }
+});
+
+it("keeps system clipboard and native keyboard modifier cases on their host platforms", () => {
+  for (const name of portableRendererSpecs) {
+    const source = readFileSync("apps/desktop/e2e/" + name + ".spec.ts", "utf8");
+    expect(source, name).not.toMatch(/\bclipboard\.|ControlOrMeta\+|Meta\+|\baccel\(\)/);
   }
 });

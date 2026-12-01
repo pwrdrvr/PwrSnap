@@ -17,15 +17,14 @@ const skipLinuxVisualRegression =
 // clipboard, hotkey, capture and visual checks on their native hosts. New
 // specs default to all platforms until their portable coverage is reviewed.
 export const portableRendererSpecs = [
-  "editor-crop-clip", "editor-crop-drag", "editor-crop-hide", "editor-drag-undo",
-  "editor-history-crop-roundtrip", "editor-shape-tool", "editor-source-hide",
-  "editor-sticky-tool", "editor-text-outline", "editor-v2-capture-open",
+  "editor-crop-clip", "editor-crop-hide", "editor-shape-tool", "editor-sticky-tool",
   "library-day-header-overlap", "library-layers-panel", "library-right-rail",
   "library-seeded-thumbnails", "library-select-all-chrome"
 ];
 const selection = process.env.PWRSNAP_E2E_SELECTION ?? "full";
 const testIgnore = skipLinuxVisualRegression ? ["**/visual-regression.spec.ts"] : [];
-if (selection === "renderer" && process.platform !== "linux") {
+const filterPortableSpecs = selection === "renderer" && process.platform !== "linux";
+if (filterPortableSpecs) {
   testIgnore.push(...portableRendererSpecs.map((name) => "**/" + name + ".spec.ts"));
 }
 const selectedSpecs: string[] | undefined = selection === "full" || selection === "renderer"
@@ -37,6 +36,7 @@ if (selectedSpecs && (!Array.isArray(selectedSpecs) || !selectedSpecs.length ||
 
 export default defineConfig({
   testDir: "./e2e",
+  metadata: { ciSelection: selectedSpecs ? "specs" : filterPortableSpecs ? "renderer" : "full" },
   testIgnore,
   ...(selectedSpecs ? { testMatch: selectedSpecs.map((name) => "**/" + name) } : {}),
   fullyParallel: false,

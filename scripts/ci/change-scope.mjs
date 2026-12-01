@@ -11,7 +11,7 @@ const full = {
 const distributionContract = (path) => /^(?:docs\/(?:windows\/|ffmpeg-build-reference\.md$|desktop-release-runbook\.md$)|README\.md$)/.test(path);
 
 function documentation(path) {
-  if (distributionContract(path)) return false;
+  if (distributionContract(path) || path.startsWith(".agents/skills/pwrsnap-sizzle-reels/")) return false;
   return path.startsWith("docs/") || path.startsWith(".agents/skills/") ||
     (/\.md$/i.test(path) && (!/(^|\/)src\//.test(path) || /\/__tests__\/.*README\.md$/i.test(path)));
 }
@@ -21,6 +21,33 @@ const unitSource = (path) => renderer(path) ||
   /^(?:apps\/desktop\/src\/(?:main|preload)\/|packages\/shared\/src\/).*\.ts$/.test(path);
 const unitTest = (path) => /^(?:apps\/desktop\/src\/(?:main|preload|renderer)\/|packages\/shared\/src\/).*\.test\.tsx?$/.test(path);
 const spec = /^apps\/desktop\/e2e\/([\w-]+\.spec\.ts)$/;
+// File-wide platform gates in the E2E specs, including the hosted runners'
+// visual-regression and screen-recording restrictions. Unlisted specs go to all hosts.
+const allPlatforms = ["linux", "macos", "windows"];
+const specGroups = [
+  { platforms: ["macos"], names: ["captures-location-fallback", "clipboard-copy", "clipboard-paste", "dock-lifecycle",
+    "library-focus-scroll", "library-window-sizing", "recording-flow", "region-selector-menubar",
+    "render-cache-clear-recovery", "sizzle-mcp", "sizzle-timeline", "thumbnail-extension-cli",
+    "tray-instant-dismiss", "visual-regression"] },
+  { platforms: ["windows"], names: ["library-window-state", "region-capture", "window-picker-windows"] },
+  { platforms: ["macos", "windows"], names: ["float-over-visibility", "tray-first-paint", "tray-sizing"] },
+];
+
+function specPlan(paths) {
+  const files = paths.map((path) => path.match(spec)[1]);
+  const hosts = new Set();
+  let needsSmoke = false;
+  for (const file of files) {
+    const name = file.slice(0, -".spec.ts".length);
+    const group = specGroups.find(({ names }) => names.includes(name));
+    for (const platform of group?.platforms ?? allPlatforms) hosts.add(platform);
+    // These specs can skip even on macOS when a local executable is unavailable.
+    if (!group || name === "sizzle-mcp" || name === "thumbnail-extension-cli") needsSmoke = true;
+  }
+  // Use independent coverage when the smoke tests themselves are under review.
+  const selection = files.includes("smoke.spec.ts") ? "full" : needsSmoke ? [...files, "smoke.spec.ts"] : files;
+  return { hosts, selection };
+}
 // New helper families default to every OS until their build targets are known.
 const mac = /^apps\/desktop\/native\/(?:apple-caption|pasteboard-writer|preview-extension|recorder|thumbnail-extension|window-list)\//;
 const windows = /^apps\/desktop\/native\/(?:screen-snapshot-win|verified-file-win|window-list-win)\//;
@@ -38,21 +65,20 @@ export function classify(entries, { pullRequest = false } = {}) {
   const testsOnly = changed.length > 0 && runtime.length === 0;
   const related = selectable && paths.length <= 100 && paths.every(unitSource)
     ? paths : [];
-  const linuxE2e = runtime.some((path) => !mac.test(path) && !windows.test(path));
+  const specs = specOnly ? specPlan(runtime) : undefined;
   return {
     code: paths.length > 0,
     windows: paths.some((path) => !mac.test(path)),
-    linux_e2e: linuxE2e && !(specOnly && runtime.every((path) => path.endsWith("/visual-regression.spec.ts"))),
-    macos_e2e: runtime.some((path) => !windows.test(path)),
-    windows_e2e: runtime.some((path) => !mac.test(path)),
+    linux_e2e: specs?.hosts.has("linux") ?? runtime.some((path) => !mac.test(path) && !windows.test(path)),
+    macos_e2e: specs?.hosts.has("macos") ?? runtime.some((path) => !windows.test(path)),
+    windows_e2e: specs?.hosts.has("windows") ?? runtime.some((path) => !mac.test(path)),
     // Cargo reads the crate, ancestor config, manifests and toolchain, and the
     // workflow itself. Unknown top-level inputs conservatively run the matrix.
-    transport: runtime.some((path) => !/^(?:apps\/|packages\/|design\/|docs\/|scripts\/(?!ci\/change-scope\.mjs$|lib\/cli-entrypoint\.mjs$))/.test(path)),
+    transport: runtime.some((path) => !/^(?:apps\/|packages\/|design\/|docs\/|\.agents\/skills\/|scripts\/(?!ci\/change-scope\.mjs$|lib\/cli-entrypoint\.mjs$))/.test(path)),
     ffmpeg: (paths.length > 0 && !(rendererOnly || specOnly || testsOnly)) ||
       paths.some((path) => path.endsWith("/recording-exporter-audio-ffmpeg.test.ts")),
     related,
-    e2e_selection: specOnly ? runtime.map((path) => path.match(spec)[1])
-      : selectable && rendererOnly ? "renderer" : "full",
+    e2e_selection: specs?.selection ?? (selectable && rendererOnly ? "renderer" : "full"),
   };
 }
 

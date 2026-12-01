@@ -46,7 +46,8 @@ export function createSlice({ kind, platform, lane, sample = 1, attempt, workspa
   });
   return {
     ...slice, ...(attempt === undefined || attempt === "" ? {} : { attempt: Number(attempt) }),
-    slice: kind === "unit" && platform === "windows" && Number(lane) === 2 ? "native-clipboard-smoke" : "full", key: keyOf(slice), jobStatus, firstOutcome, retryOutcome,
+    slice: first?.selection?.mode ?? "unknown", selection: first?.selection ?? { mode: "unknown" },
+    key: keyOf(slice), jobStatus, firstOutcome, retryOutcome,
     first: { available: !!first, complete: first?.complete === true, status: first?.reason ?? first?.status ?? null,
       tests: first ? firstTests.length : null, errors: first ? (kind === "unit" ? first.unhandledErrors + (first.suites ?? []).reduce((n, suite) => n + (suite.errors ?? 0), 0) : first.errors) : null,
       ...(kind === "unit" && first?.completion ? { completion: first.completion } : {}) },

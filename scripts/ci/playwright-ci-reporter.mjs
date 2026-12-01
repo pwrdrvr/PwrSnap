@@ -5,9 +5,12 @@ import { sameTestIds } from "./retry-failures.mjs";
 export default class CiRetryReporter {
   errors = 0;
 
-  onBegin(_config, suite) {
+  onBegin(config, suite) {
     this.suite = suite;
-    this.selectedIds = suite.allTests().map((test) => test.id);
+    const tests = suite.allTests();
+    this.selectedIds = tests.map((test) => test.id);
+    const files = tests.map((test) => path.relative(config.rootDir, test.location.file).split(path.sep).join("/"));
+    this.selection = { mode: config.metadata?.ciSelection ?? "unknown", files: [...new Set(files)].sort() };
   }
 
   onError() {
@@ -27,6 +30,7 @@ export default class CiRetryReporter {
         && (test.outcome() !== "skipped" || test.expectedStatus === "skipped"),
     })) ?? [];
     writeFileSync(destination, JSON.stringify({
+      selection: this.selection,
       status: result.status,
       complete: result.status !== "interrupted" && tests.length > 0
         && sameTestIds(this.selectedIds, tests.map((test) => test.id))

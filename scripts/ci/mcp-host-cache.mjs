@@ -17,6 +17,11 @@ export function hostKey({ tree, compiler, cargo, image, os, arch }) {
   return "pwrsnap-host-mcp-v1-" + hash(JSON.stringify([tree, compiler, cargo, image, os, arch]));
 }
 
+function nativeEntryPoints(file) {
+  const { scripts, packageManager } = JSON.parse(readFileSync(file, "utf8"));
+  return [packageManager, scripts["prebuild:native"], scripts["build:native"], scripts["postbuild:native"]];
+}
+
 if (isCliEntrypoint(import.meta.url)) {
   const dir = "apps/desktop/build/mcp";
   const binary = join(dir, process.platform === "win32" ? "pwrsnap-mcp.exe" : "pwrsnap-mcp");
@@ -29,7 +34,9 @@ if (isCliEntrypoint(import.meta.url)) {
       console.log("Runner image version unavailable, building the Rust helper locally.");
       process.exit(0);
     }
-    const key = hostKey({ tree: run("git", ["ls-tree", "-r", "HEAD", "--", ...buildInputs]),
+    const tracked = run("git", ["ls-tree", "-r", "HEAD", "--", ...buildInputs]);
+    const tree = JSON.stringify([tracked, nativeEntryPoints("package.json"), nativeEntryPoints("apps/desktop/package.json")]);
+    const key = hostKey({ tree,
       compiler: run("rustc", ["-vV"]), cargo: run("cargo", ["-V"]), image: process.env.ImageVersion,
       os: process.env.RUNNER_OS, arch: process.env.RUNNER_ARCH });
     appendFileSync(process.env.GITHUB_OUTPUT, "key=" + key + "\n");

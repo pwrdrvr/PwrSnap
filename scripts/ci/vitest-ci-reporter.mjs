@@ -130,7 +130,15 @@ export default class CiRetryReporter {
     mkdirSync(path.dirname(destination), { recursive: true });
     const completedModules = new Set(this.finished);
     const problems = unitCompletionProblems({ reason, planned: this.planned, finished: this.finished, modules: suites, collected: this.collected });
+    const mode = process.env.PWRSNAP_WINDOWS_NATIVE_CLIPBOARD_SMOKE === "1" ? "native-clipboard-smoke"
+      : process.env.PWRSNAP_UNIT_SELECTION ?? "unknown";
+    const selection = { mode };
+    if (mode === "related" || mode === "native-clipboard-smoke") {
+      const files = this.planned.map((key) => path.relative(process.cwd(), JSON.parse(key)[1]).split(path.sep).join("/"));
+      selection.files = [...new Set(files)].sort();
+    }
     writeFileSync(destination, JSON.stringify({
+      selection,
       complete: problems.length === 0,
       reason,
       completion: {

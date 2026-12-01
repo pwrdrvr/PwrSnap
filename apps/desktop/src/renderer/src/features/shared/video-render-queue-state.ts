@@ -75,16 +75,18 @@ export type RenderQueueState = {
   readonly jobs: readonly RenderQueueJob[];
   readonly expanded: boolean;
   readonly dismissed: boolean;
-  readonly completedSeq: number;
-  readonly lastCompletedCaptureId: string | null;
+  /** Per-capture monotonic revision bumped whenever a capture's cache state
+   *  changes (a render completes ready, or a ready job is cache-invalidated).
+   *  Keyed per capture so concurrent completions across captures never clobber
+   *  each other or trigger unrelated refetches. */
+  readonly metricsRevisionByCapture: Readonly<Record<string, number>>;
 };
 
 export const INITIAL_RENDER_QUEUE_STATE: RenderQueueState = {
   jobs: [],
   expanded: false,
   dismissed: false,
-  completedSeq: 0,
-  lastCompletedCaptureId: null
+  metricsRevisionByCapture: {}
 };
 
 const MAX_RETAINED_JOBS = 20;
@@ -189,6 +191,7 @@ export type RenderQueueAction =
   | {
       readonly kind: "actionError";
       readonly jobId: string;
+      readonly runId: string;
       readonly message: string;
       readonly invalidateReady: boolean;
       readonly now: number;
@@ -196,6 +199,7 @@ export type RenderQueueAction =
   | {
       readonly kind: "setActionFeedback";
       readonly jobId: string;
+      readonly runId: string;
       readonly feedback: RenderQueueActionFeedback | null;
     }
   | { readonly kind: "setExpanded"; readonly expanded: boolean }
@@ -384,12 +388,16 @@ export function renderQueueReducer(
           updatedAt: action.now
         };
         const jobs = state.jobs.map((job, idx) => (idx === index ? updated : job));
+        const captureId = target.coords.captureId;
+        const nextCaptureRev = (state.metricsRevisionByCapture[captureId] ?? 0) + 1;
         return {
           ...state,
           jobs,
           dismissed: false,
-          completedSeq: state.completedSeq + 1,
-          lastCompletedCaptureId: target.coords.captureId
+          metricsRevisionByCapture: {
+            ...state.metricsRevisionByCapture,
+            [captureId]: nextCaptureRev
+          }
         };
       }
       if (action.outcome === "cancelled") {
@@ -452,10 +460,18 @@ export function renderQueueReducer(
 
     case "actionError": {
       let changed = false;
+      let invalidatedCaptureId: string | null = null;
       const jobs = state.jobs.map((job) => {
-        if (job.id !== action.jobId) return job;
+        if (
+          job.id !== action.jobId ||
+          job.runId !== action.runId ||
+          job.status !== "ready"
+        ) {
+          return job;
+        }
         changed = true;
         if (action.invalidateReady) {
+          invalidatedCaptureId = job.coords.captureId;
           return {
             ...job,
             status: "failed" as const,
@@ -474,13 +490,31 @@ export function renderQueueReducer(
           updatedAt: action.now
         };
       });
-      return changed ? { ...state, jobs } : state;
+      if (!changed) return state;
+      if (invalidatedCaptureId !== null) {
+        const nextRev = (state.metricsRevisionByCapture[invalidatedCaptureId] ?? 0) + 1;
+        return {
+          ...state,
+          jobs,
+          metricsRevisionByCapture: {
+            ...state.metricsRevisionByCapture,
+            [invalidatedCaptureId]: nextRev
+          }
+        };
+      }
+      return { ...state, jobs };
     }
 
     case "setActionFeedback": {
       let changed = false;
       const jobs = state.jobs.map((job) => {
-        if (job.id !== action.jobId) return job;
+        if (
+          job.id !== action.jobId ||
+          job.runId !== action.runId ||
+          job.status !== "ready"
+        ) {
+          return job;
+        }
         changed = true;
         return { ...job, actionFeedback: action.feedback, error: action.feedback !== null ? null : job.error };
       });
@@ -600,23 +634,27 @@ export function summarizeRenderQueue(state: RenderQueueState): RenderQueueSummar
     return { visible, counts, focalJob, eyebrow, tone: "active" };
   }
 
-  if (counts.failed > 0 && counts.ready === 0) {
+  if (counts.failed > 0) {
+    const eyebrow =
+      counts.ready > 0
+        ? `${counts.failed} failed · ${counts.ready} ready`
+        : counts.failed > 1
+          ? `${counts.failed} renders failed`
+          : "Render failed";
     return {
       visible,
       counts,
       focalJob,
-      eyebrow: counts.failed > 1 ? `${counts.failed} renders failed` : "Render failed",
+      eyebrow,
       tone: "failed"
     };
   }
 
   if (counts.ready > 0) {
     const eyebrow =
-      counts.failed > 0
-        ? `${counts.ready} ready · ${counts.failed} failed`
-        : counts.ready > 1
-          ? `${counts.ready} renders ready`
-          : "Render ready";
+      counts.ready > 1
+        ? `${counts.ready} renders ready`
+        : "Render ready";
     return { visible, counts, focalJob, eyebrow, tone: "ready" };
   }
 

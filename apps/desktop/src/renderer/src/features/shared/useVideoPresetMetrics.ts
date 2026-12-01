@@ -33,6 +33,8 @@ export type VideoPresetMetricEntry = CopyButtonMetric & {
   readonly cacheKey?: string | undefined;
   readonly estimatedRenderMs?: number | undefined;
   readonly requiresExplicitRender?: boolean | undefined;
+  /** Effective MP4 audio choice resolved by main for this metrics snapshot. */
+  readonly resolvedAudio?: VideoExportAudio | undefined;
 };
 
 export type VideoPresetMetricMap = Partial<Record<VideoPresetKey, VideoPresetMetricEntry>>;
@@ -60,28 +62,30 @@ export function useVideoPresetMetrics(
   audio?: VideoExportAudio | undefined,
   /** Optional refresh version (e.g. after a quick export finishes) that
    *  re-queries cache status without clearing existing labels. */
-  refreshVersion: number = 0
+  refreshVersion: number = 0,
+  /** Presenter / avatar overlay revision (`videoPresenterRevision`).
+   *  Changing it clears stale cache/effort metrics and re-queries main. */
+  presenterRevision?: string | null | undefined
 ): VideoPresetMetricMap {
   const [metrics, setMetrics] = useState<VideoPresetMetricMap>({});
   const renderQueue = useOptionalVideoRenderQueue();
   const queueRefreshVersion =
-    renderQueue !== null &&
-    captureId !== null &&
-    renderQueue.state.lastCompletedCaptureId === captureId
-      ? renderQueue.state.completedSeq
+    renderQueue !== null && captureId !== null
+      ? (renderQueue.state.metricsRevisionByCapture[captureId] ?? 0)
       : 0;
   const rangeStart = range?.start;
   const rangeEnd = range?.end;
   const includeMicrophone = audio?.includeMicrophone;
   const includeSystemAudio = audio?.includeSystemAudio;
   const segmentsKey = videoSegmentsDepKey(segments);
+  const presenterKey = presenterRevision ?? "";
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const prevQueryKeyRef = useRef<string | null>(null);
   const queryKey =
     captureId === null
       ? null
-      : `${captureId}|${rangeStart ?? ""}|${rangeEnd ?? ""}|${segmentsKey}|${includeMicrophone ?? ""}|${includeSystemAudio ?? ""}`;
+      : `${captureId}|${rangeStart ?? ""}|${rangeEnd ?? ""}|${segmentsKey}|${includeMicrophone ?? ""}|${includeSystemAudio ?? ""}|${presenterKey}`;
 
   useEffect(() => {
     if (captureId === null || queryKey === null) {
@@ -111,7 +115,7 @@ export function useVideoPresetMetrics(
     void dispatch("video:presetMetrics", req).then((result) => {
       if (cancelled) return;
       if (!result.ok) return;
-      setMetrics(metricsByKey(result.value.metrics));
+      setMetrics(metricsByKey(result.value.metrics, result.value.mp4Audio));
     });
 
     return () => {
@@ -121,6 +125,7 @@ export function useVideoPresetMetrics(
     captureId,
     includeMicrophone,
     includeSystemAudio,
+    presenterKey,
     queryKey,
     queueRefreshVersion,
     rangeEnd,
@@ -132,7 +137,10 @@ export function useVideoPresetMetrics(
   return metrics;
 }
 
-function metricsByKey(metrics: readonly VideoPresetMetric[]): VideoPresetMetricMap {
+function metricsByKey(
+  metrics: readonly VideoPresetMetric[],
+  mp4Audio?: VideoExportAudio | undefined
+): VideoPresetMetricMap {
   const out: VideoPresetMetricMap = {};
   for (const m of metrics) {
     out[videoPresetKey(m.format, m.preset)] = {
@@ -143,7 +151,10 @@ function metricsByKey(metrics: readonly VideoPresetMetric[]): VideoPresetMetricM
       ...(m.estimatedRenderMs === undefined ? {} : { estimatedRenderMs: m.estimatedRenderMs }),
       ...(m.requiresExplicitRender === undefined
         ? {}
-        : { requiresExplicitRender: m.requiresExplicitRender })
+        : { requiresExplicitRender: m.requiresExplicitRender }),
+      ...(m.format === "mp4" && mp4Audio !== undefined
+        ? { resolvedAudio: { ...mp4Audio } }
+        : {})
     };
   }
   return out;

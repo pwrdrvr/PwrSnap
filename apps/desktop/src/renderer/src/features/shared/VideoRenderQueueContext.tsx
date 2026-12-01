@@ -13,8 +13,8 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode
 } from "react";
@@ -30,6 +30,7 @@ import {
   jobMatchesTarget,
   planEnqueueDecision,
   renderQueueReducer,
+  type RenderQueueAction,
   type RenderQueueActionFeedback,
   type RenderQueueJob,
   type RenderQueueJobCoords,
@@ -140,11 +141,28 @@ export function VideoRenderQueueProvider({
 }: {
   readonly children: ReactNode;
 }): ReactElement {
-  const [state, dispatchQueue] = useReducer(renderQueueReducer, INITIAL_RENDER_QUEUE_STATE);
-  const stateRef = useRef<RenderQueueState>(state);
-  stateRef.current = state;
+  const [state, setState] = useState<RenderQueueState>(INITIAL_RENDER_QUEUE_STATE);
+  // Authoritative synchronous mirror updated on every action before React commits,
+  // so back-to-back calls within the same tick (e.g. rapid double-click or repeat
+  // shortcut on enqueueRender/retryJob/cancelJob) never observe a stale pre-commit
+  // snapshot and launch duplicate orphaned exports.
+  const stateRef = useRef<RenderQueueState>(INITIAL_RENDER_QUEUE_STATE);
+  const dispatchQueue = useCallback((action: RenderQueueAction): void => {
+    const next = renderQueueReducer(stateRef.current, action);
+    if (next === stateRef.current) return;
+    stateRef.current = next;
+    setState(next);
+  }, []);
   const mountedRef = useRef(true);
   const feedbackTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const clearFeedbackTimer = useCallback((jobId: string): void => {
+    const existing = feedbackTimersRef.current.get(jobId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      feedbackTimersRef.current.delete(jobId);
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -168,21 +186,20 @@ export function VideoRenderQueueProvider({
       if (event === null) return;
       dispatchQueue({ kind: "progress", event, now: Date.now() });
     });
-  }, []);
+  }, [dispatchQueue]);
 
   const flashFeedback = useCallback(
-    (jobId: string, feedback: RenderQueueActionFeedback): void => {
-      const existing = feedbackTimersRef.current.get(jobId);
-      if (existing !== undefined) clearTimeout(existing);
-      dispatchQueue({ kind: "setActionFeedback", jobId, feedback });
+    (jobId: string, runId: string, feedback: RenderQueueActionFeedback): void => {
+      clearFeedbackTimer(jobId);
+      dispatchQueue({ kind: "setActionFeedback", jobId, runId, feedback });
       const timer = setTimeout(() => {
         feedbackTimersRef.current.delete(jobId);
         if (!mountedRef.current) return;
-        dispatchQueue({ kind: "setActionFeedback", jobId, feedback: null });
+        dispatchQueue({ kind: "setActionFeedback", jobId, runId, feedback: null });
       }, FEEDBACK_VISIBLE_MS);
       feedbackTimersRef.current.set(jobId, timer);
     },
-    []
+    [clearFeedbackTimer, dispatchQueue]
   );
 
   const launchExport = useCallback(
@@ -247,7 +264,7 @@ export function VideoRenderQueueProvider({
           });
         });
     },
-    []
+    [dispatchQueue]
   );
 
   const enqueueRender = useCallback(
@@ -285,42 +302,49 @@ export function VideoRenderQueueProvider({
         }
       });
       if (decision.action === "start") {
+        clearFeedbackTimer(decision.jobId);
         launchExport(decision.jobId, decision.runId, input.coords);
       }
       return decision.jobId;
     },
-    [launchExport]
+    [clearFeedbackTimer, dispatchQueue, launchExport]
   );
 
-  const cancelJob = useCallback((jobId: string): void => {
-    const job = stateRef.current.jobs.find((item) => item.id === jobId);
-    if (job === undefined || (job.status !== "queued" && job.status !== "rendering")) return;
-    if (job.cancelling) return;
-    dispatchQueue({ kind: "markCancelling", jobId, now: Date.now() });
-    void dispatch("video:cancelExport", { runId: job.runId }).catch(() => undefined);
-  }, []);
+  const cancelJob = useCallback(
+    (jobId: string): void => {
+      const job = stateRef.current.jobs.find((item) => item.id === jobId);
+      if (job === undefined || (job.status !== "queued" && job.status !== "rendering")) return;
+      if (job.cancelling) return;
+      dispatchQueue({ kind: "markCancelling", jobId, now: Date.now() });
+      void dispatch("video:cancelExport", { runId: job.runId }).catch(() => undefined);
+    },
+    [dispatchQueue]
+  );
 
   const retryJob = useCallback(
     (jobId: string): void => {
       const job = stateRef.current.jobs.find((item) => item.id === jobId);
       if (job === undefined || job.status === "queued" || job.status === "rendering") return;
       const nextRunId = newId();
+      clearFeedbackTimer(jobId);
       dispatchQueue({ kind: "retry", jobId, runId: nextRunId, now: Date.now() });
       launchExport(job.id, nextRunId, job.coords);
     },
-    [launchExport]
+    [clearFeedbackTimer, dispatchQueue, launchExport]
   );
 
   const saveJob = useCallback(
     async (jobId: string): Promise<void> => {
       const job = stateRef.current.jobs.find((item) => item.id === jobId);
       if (job === undefined || job.status !== "ready" || job.result === null) return;
+      const expectedRunId = job.runId;
       const res = await dispatch("video:saveExport", buildVerifiedCacheCoords(job));
       if (!mountedRef.current) return;
       if (!res.ok) {
         dispatchQueue({
           kind: "actionError",
           jobId,
+          runId: expectedRunId,
           message: res.error.message,
           invalidateReady: isCacheInvalidationCode(res.error.code),
           now: Date.now()
@@ -328,52 +352,56 @@ export function VideoRenderQueueProvider({
         return;
       }
       if (res.value.path !== null) {
-        flashFeedback(jobId, { kind: "saved", label: "Saved" });
+        flashFeedback(jobId, expectedRunId, { kind: "saved", label: "Saved" });
       }
     },
-    [flashFeedback]
+    [dispatchQueue, flashFeedback]
   );
 
   const revealJob = useCallback(
     async (jobId: string): Promise<void> => {
       const job = stateRef.current.jobs.find((item) => item.id === jobId);
       if (job === undefined || job.status !== "ready" || job.result === null) return;
+      const expectedRunId = job.runId;
       const res = await dispatch("video:revealExport", buildVerifiedCacheCoords(job));
       if (!mountedRef.current) return;
       if (!res.ok) {
         dispatchQueue({
           kind: "actionError",
           jobId,
+          runId: expectedRunId,
           message: res.error.message,
           invalidateReady: isCacheInvalidationCode(res.error.code),
           now: Date.now()
         });
         return;
       }
-      flashFeedback(jobId, { kind: "revealed", label: "Revealed" });
+      flashFeedback(jobId, expectedRunId, { kind: "revealed", label: "Revealed" });
     },
-    [flashFeedback]
+    [dispatchQueue, flashFeedback]
   );
 
   const copyJob = useCallback(
     async (jobId: string): Promise<void> => {
       const job = stateRef.current.jobs.find((item) => item.id === jobId);
       if (job === undefined || job.status !== "ready" || job.result === null) return;
+      const expectedRunId = job.runId;
       const res = await dispatch("clipboard:copyVideoFile", buildVerifiedCacheCoords(job));
       if (!mountedRef.current) return;
       if (!res.ok) {
         dispatchQueue({
           kind: "actionError",
           jobId,
+          runId: expectedRunId,
           message: res.error.message,
           invalidateReady: isCacheInvalidationCode(res.error.code),
           now: Date.now()
         });
         return;
       }
-      flashFeedback(jobId, { kind: "copied", label: "Copied" });
+      flashFeedback(jobId, expectedRunId, { kind: "copied", label: "Copied" });
     },
-    [flashFeedback]
+    [dispatchQueue, flashFeedback]
   );
 
   const dragJob = useCallback((jobId: string): void => {
@@ -394,21 +422,33 @@ export function VideoRenderQueueProvider({
     );
   }, []);
 
-  const removeJob = useCallback((jobId: string): void => {
-    dispatchQueue({ kind: "removeJob", jobId });
-  }, []);
+  const removeJob = useCallback(
+    (jobId: string): void => {
+      clearFeedbackTimer(jobId);
+      dispatchQueue({ kind: "removeJob", jobId });
+    },
+    [clearFeedbackTimer, dispatchQueue]
+  );
 
   const clearFinished = useCallback((): void => {
+    for (const job of stateRef.current.jobs) {
+      if (job.status !== "queued" && job.status !== "rendering") {
+        clearFeedbackTimer(job.id);
+      }
+    }
     dispatchQueue({ kind: "clearFinished" });
-  }, []);
+  }, [clearFeedbackTimer, dispatchQueue]);
 
-  const setExpanded = useCallback((expanded: boolean): void => {
-    dispatchQueue({ kind: "setExpanded", expanded });
-  }, []);
+  const setExpanded = useCallback(
+    (expanded: boolean): void => {
+      dispatchQueue({ kind: "setExpanded", expanded });
+    },
+    [dispatchQueue]
+  );
 
   const dismissToast = useCallback((): void => {
     dispatchQueue({ kind: "dismiss" });
-  }, []);
+  }, [dispatchQueue]);
 
   const findJob = useCallback(
     (coordKey: string, cacheKey?: string | null | undefined): RenderQueueJob | undefined => {

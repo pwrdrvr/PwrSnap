@@ -10,6 +10,7 @@ import { EVENT_CHANNELS } from "@pwrsnap/shared";
 import { VideoRenderQueueProvider } from "../../shared/VideoRenderQueueContext";
 import { VideoRenderQueueToast } from "../../shared/VideoRenderQueueToast";
 import { VideoExportPresetsPanel } from "../../shared/VideoExportPresetsPanel";
+import { resolveVideoExportCardMeta } from "../../shared/video-export-card-mode";
 
 const dispatchMock = vi.fn();
 const startVideoDragMock = vi.fn();
@@ -424,5 +425,216 @@ describe("Library video export UX", () => {
       dispatchMock.mock.calls.filter(([cmd]) => cmd === "clipboard:copyVideoFile")
     ).toHaveLength(0);
     expect(container!.querySelector('[data-testid="video-render-queue-toast"]')).not.toBeNull();
+  });
+
+  test("presenter/avatar changes invalidate and re-fetch video:presetMetrics so stale cached state flips back to Render", async () => {
+    const baseRecord = makeVideoRecord({
+      id: "cap-presenter",
+      widthPx: 1512,
+      heightPx: 982,
+      durationSec: 45
+    });
+    const withPresenterHidden: CaptureRecord = {
+      ...baseRecord,
+      video: {
+        ...baseRecord.video!,
+        camera: {
+          version: 1,
+          sha256: "cam-sha-1",
+          width: 640,
+          height: 480,
+          durationSec: 45,
+          offsetSec: 0,
+          mimeType: "video/mp4"
+        },
+        avatar: {
+          visible: false,
+          background: "original",
+          x: 0.85,
+          y: 0.85,
+          width: 0.2,
+          shape: "circle",
+          mirror: true,
+          crop: { x: 0, y: 0, width: 1, height: 1 }
+        }
+      }
+    } as CaptureRecord;
+    const withPresenterVisible: CaptureRecord = {
+      ...withPresenterHidden,
+      video: {
+        ...withPresenterHidden.video!,
+        avatar: {
+          ...withPresenterHidden.video!.avatar!,
+          visible: true
+        }
+      }
+    } as CaptureRecord;
+
+    let presenterVisible = false;
+    let metricsCalls = 0;
+    dispatchMock.mockImplementation((name: string) => {
+      if (name === "settings:read") {
+        return Promise.resolve({
+          ok: true,
+          value: { recording: { mp4IncludeMicrophone: true, mp4IncludeSystemAudio: false } }
+        });
+      }
+      if (name === "video:presetMetrics") {
+        metricsCalls += 1;
+        const cached = !presenterVisible;
+        return Promise.resolve({
+          ok: true,
+          value: {
+            mp4Audio: { includeMicrophone: true, includeSystemAudio: false },
+            metrics: [
+              {
+                format: "mp4",
+                preset: "high",
+                widthPx: 1512,
+                heightPx: 982,
+                byteSize: 8_000_000,
+                fromCache: cached,
+                cacheKey: cached ? "ck-pres-off" : "ck-pres-on",
+                estimatedRenderMs: cached ? 0 : 12_000,
+                requiresExplicitRender: !cached
+              }
+            ]
+          }
+        });
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    });
+
+    await mountPanel(withPresenterHidden);
+    const mp4Row = container!.querySelector('[data-testid="psl-copy-row-video-mp4"]')!;
+    const highCard = mp4Row.querySelectorAll(".fo__copy-card")[2]!;
+    expect(highCard.getAttribute("data-export-mode")).toBe("cached");
+    const callsBeforeEdit = metricsCalls;
+
+    // Turning presenter visible must re-fetch video:presetMetrics and flip back to render-first.
+    presenterVisible = true;
+    await mountPanel(withPresenterVisible);
+    expect(metricsCalls).toBeGreaterThan(callsBeforeEdit);
+    expect(highCard.getAttribute("data-export-mode")).toBe("render-first");
+  });
+
+  test("cache invalidation on a ready toast job triggers video:presetMetrics refresh on the card", async () => {
+    const heavy = makeVideoRecord({
+      id: "cap-inval",
+      widthPx: 1512,
+      heightPx: 982,
+      durationSec: 180
+    });
+
+    let cachePresent = false;
+    let metricsCalls = 0;
+    dispatchMock.mockImplementation((name: string) => {
+      if (name === "settings:read") {
+        return Promise.resolve({
+          ok: true,
+          value: { recording: { mp4IncludeMicrophone: true, mp4IncludeSystemAudio: false } }
+        });
+      }
+      if (name === "video:presetMetrics") {
+        metricsCalls += 1;
+        return Promise.resolve({
+          ok: true,
+          value: {
+            mp4Audio: { includeMicrophone: true, includeSystemAudio: false },
+            metrics: [
+              {
+                format: "mp4",
+                preset: "high",
+                widthPx: 1512,
+                heightPx: 982,
+                byteSize: 10_000_000,
+                fromCache: cachePresent,
+                cacheKey: "ck-inval",
+                estimatedRenderMs: cachePresent ? 0 : 20_000,
+                requiresExplicitRender: !cachePresent
+              }
+            ]
+          }
+        });
+      }
+      if (name === "video:export") {
+        cachePresent = true;
+        return Promise.resolve({
+          ok: true,
+          value: {
+            path: "/cache/inval.mp4",
+            byteSize: 10_000_000,
+            widthPx: 1512,
+            heightPx: 982,
+            durationSec: 180,
+            fromCache: false,
+            cacheKey: "ck-inval"
+          }
+        });
+      }
+      if (name === "video:saveExport") {
+        cachePresent = false;
+        return Promise.resolve({
+          ok: false,
+          error: { kind: "render", code: "video_export_not_cached", message: "Cache evicted" }
+        });
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    });
+
+    await mountPanel(heavy);
+    const mp4Row = container!.querySelector('[data-testid="psl-copy-row-video-mp4"]')!;
+    const highCard = mp4Row.querySelectorAll(".fo__copy-card")[2]!;
+    const highBtn = highCard.querySelector("button.fo__copy-btn") as HTMLButtonElement;
+
+    // Render completes → metrics refresh and card flips to cached.
+    await act(async () => {
+      highBtn.click();
+    });
+    expect(highCard.getAttribute("data-export-mode")).toBe("cached");
+    const callsAfterComplete = metricsCalls;
+
+    // Clicking Save on the ready toast hits video_export_not_cached → card must re-query and drop cached!
+    const saveBtn = Array.from(container!.querySelectorAll("button")).find(
+      (b) => b.textContent === "Save"
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    expect(metricsCalls).toBeGreaterThan(callsAfterComplete);
+    expect(highCard.getAttribute("data-export-mode")).toBe("render-first");
+  });
+
+  test("resolveVideoExportCardMeta snapshots resolvedAudio from video:presetMetrics when meta.audio is omitted", () => {
+    const resolved = resolveVideoExportCardMeta(
+      {
+        captureId: "cap-shortcut-mp4",
+        captureLabel: "Walkthrough",
+        sourceWidthPx: 1512,
+        sourceHeightPx: 982,
+        durationSec: 180,
+        range: { start: 0, end: 180 },
+        hasRecordedAudio: true,
+        hasPresenter: false
+      },
+      "mp4",
+      "high",
+      {
+        dim: "1512 × 982",
+        bytes: "~16 MB",
+        exact: false,
+        cacheKey: "ck-shortcut-mic1",
+        estimatedRenderMs: 22_000,
+        requiresExplicitRender: true,
+        resolvedAudio: { includeMicrophone: true, includeSystemAudio: false }
+      }
+    );
+
+    expect(resolved.mode).toBe("render-first");
+    expect(resolved.coords.audio).toEqual({
+      includeMicrophone: true,
+      includeSystemAudio: false
+    });
+    expect(resolved.detail).toContain("Mic");
   });
 });

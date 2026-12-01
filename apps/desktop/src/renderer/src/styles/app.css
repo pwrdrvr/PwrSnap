@@ -85,7 +85,8 @@
 .psl__action-row button[aria-disabled="true"]:focus-visible,
 .pse-chrome__act.is-disabled:focus-visible,
 .layer-context-menu__row.is-disabled:focus-visible,
-.fo__copy-btn.is-running:focus-visible {
+.fo__copy-btn.is-running:focus-visible,
+.fo__copy-file.is-queued-action:focus-visible {
   opacity: 1;
   color: var(--text-subtle);
   background: transparent;

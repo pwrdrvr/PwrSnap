@@ -288,17 +288,19 @@ export function DetailRail({
           onExportSuccess: bumpVideoMetricsRefresh
         }
   );
+  const videoPresenterRev = videoPresenterRevision(record?.kind === "video" ? record.video : null);
   // Per-(format, preset) dimensions + byte estimates for the grid
   // cards. Estimated until the user clicks a card and the cache
   // row lands; exact thereafter. Mirrors `usePresetRenderMetrics`
-  // for images. Re-fetched when the PERSISTED trim range changes so
-  // byte estimates re-derive from the range duration.
+  // for images. Re-fetched when the PERSISTED trim range, cuts, MP4 audio,
+  // or presenter state changes so cache/effort status never stays stale.
   const videoPresetMetrics = useVideoPresetMetrics(
     videoCaptureId,
     videoMetricsRange ?? undefined,
     persistedVideoSegments,
     videoExportAudio,
-    videoMetricsRefreshSeq
+    videoMetricsRefreshSeq,
+    videoPresenterRev
   );
   // If the live timeline edit (trim or cuts) diverges from the persisted
   // edit that `videoPresetMetrics` was queried against, treat cached flags
@@ -310,13 +312,14 @@ export function DetailRail({
     (Math.abs(videoRange.start - persistedVideoRange.start) > 1e-4 ||
       Math.abs(videoRange.end - persistedVideoRange.end) > 1e-4 ||
       videoSegmentsDepKey(videoSegments) !== videoSegmentsDepKey(persistedVideoSegments));
+  const enrichmentTitle = enrichment?.acceptedTitle ?? enrichment?.suggestedTitle;
   const videoExportContext = useMemo<VideoExportContextMeta | null>(() => {
     if (videoCaptureId === null || record === null || record.kind !== "video" || !record.video) {
       return null;
     }
     return {
       captureId: videoCaptureId,
-      captureLabel: videoCaptureLabel(record, enrichment?.acceptedTitle ?? enrichment?.suggestedTitle),
+      captureLabel: videoCaptureLabel(record, enrichmentTitle),
       sourceWidthPx: record.width_px,
       sourceHeightPx: record.height_px,
       durationSec: record.video.durationSec,
@@ -325,14 +328,16 @@ export function DetailRail({
       audio: videoExportAudio,
       hasRecordedAudio: record.video.hasMicrophoneAudio || record.video.hasSystemAudio,
       hasPresenter: videoHasActivePresenter(record.video),
-      presenterRevision: videoPresenterRevision(record.video),
+      presenterRevision: videoPresenterRev,
       metricsStale: videoMetricsStale
     };
   }, [
+    enrichmentTitle,
     record,
     videoCaptureId,
     videoExportAudio,
     videoMetricsStale,
+    videoPresenterRev,
     videoRange,
     videoSegments
   ]);

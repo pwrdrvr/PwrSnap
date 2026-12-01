@@ -120,10 +120,15 @@ export function resolveVideoExportCardMeta(
   const metricsFresh = meta.metricsStale !== true && metric !== undefined;
   const fromCache = metricsFresh && metric.exact === true;
 
+  const effectiveAudio: VideoExportAudio | undefined =
+    format === "mp4"
+      ? (meta.audio ?? (metricsFresh ? metric.resolvedAudio : undefined))
+      : undefined;
+
   const mp4HasAudio =
     format === "mp4" &&
-    (meta.audio !== undefined
-      ? meta.audio.includeMicrophone || meta.audio.includeSystemAudio
+    (effectiveAudio !== undefined
+      ? effectiveAudio.includeMicrophone || effectiveAudio.includeSystemAudio
       : meta.hasRecordedAudio);
 
   const dims = computeVideoPresetOutputDimensions(
@@ -177,7 +182,7 @@ export function resolveVideoExportCardMeta(
     ...(meta.segments === undefined
       ? {}
       : { segments: meta.segments.map((segment) => ({ ...segment })) }),
-    ...(meta.audio === undefined ? {} : { audio: { ...meta.audio } })
+    ...(effectiveAudio === undefined ? {} : { audio: { ...effectiveAudio } })
   };
 
   const coordKey = buildRenderCoordKey(coords, meta.presenterRevision);
@@ -187,7 +192,7 @@ export function resolveVideoExportCardMeta(
     metric !== undefined && !meta.metricsStale ? metric.dim : `${dims.widthPx} × ${dims.heightPx}`,
     formatDurationCompact(keptDurationSec),
     cutCount > 0 ? `${cutCount} ${cutCount === 1 ? "cut" : "cuts"}` : null,
-    formatAudioSnapshot(format, meta.audio, meta.hasRecordedAudio)
+    formatAudioSnapshot(format, effectiveAudio, meta.hasRecordedAudio)
   ].filter((part): part is string => part !== null && part.length > 0);
 
   return {

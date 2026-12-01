@@ -3332,7 +3332,11 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
               cacheKey?: string | undefined;
               estimatedRenderMs?: number | undefined;
               requiresExplicitRender?: boolean | undefined;
+              resolvedAudio?: { includeMicrophone: boolean; includeSystemAudio: boolean } | undefined;
             }
+          | undefined;
+        let resolvedMp4Audio:
+          | { includeMicrophone: boolean; includeSystemAudio: boolean }
           | undefined;
         try {
           const metricsRes = await dispatch("video:presetMetrics", {
@@ -3344,6 +3348,14 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           });
           if (videoShortcutGenRef.current !== gen) return;
           if (metricsRes.ok) {
+            if (shortcut.format === "mp4") {
+              resolvedMp4Audio =
+                metricsRes.value.mp4Audio !== undefined
+                  ? { ...metricsRes.value.mp4Audio }
+                  : !videoMeta.hasMicrophoneAudio && !videoMeta.hasSystemAudio
+                    ? { includeMicrophone: false, includeSystemAudio: false }
+                    : undefined;
+            }
             const hit = metricsRes.value.metrics.find(
               (m) => m.format === shortcut.format && m.preset === shortcut.preset
             );
@@ -3354,7 +3366,8 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
                 exact: hit.fromCache,
                 cacheKey: hit.cacheKey,
                 estimatedRenderMs: hit.estimatedRenderMs,
-                requiresExplicitRender: hit.requiresExplicitRender
+                requiresExplicitRender: hit.requiresExplicitRender,
+                ...(resolvedMp4Audio === undefined ? {} : { resolvedAudio: resolvedMp4Audio })
               };
             }
           }
@@ -3371,6 +3384,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             durationSec: videoMeta.durationSec,
             range: liveRange,
             segments: liveSegments,
+            ...(resolvedMp4Audio === undefined ? {} : { audio: resolvedMp4Audio }),
             hasRecordedAudio: videoMeta.hasMicrophoneAudio || videoMeta.hasSystemAudio,
             hasPresenter: videoHasActivePresenter(videoMeta),
             presenterRevision

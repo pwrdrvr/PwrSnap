@@ -316,9 +316,154 @@ describe("video-render-queue-state properties and model", () => {
               expect(job.cancelling).toBe(false);
             }
           }
+          // 5. Compact toast tone ALWAYS aligns with focalJob's status (no green card on a failed focal job).
+          if (summary.focalJob !== null) {
+            const expectedTone = isRenderJobActive(summary.focalJob)
+              ? "active"
+              : summary.focalJob.status;
+            expect(summary.tone).toBe(expectedTone);
+          }
         }
       }),
       { numRuns: 200 }
     );
+  });
+
+  test("metricsRevisionByCapture increments independently per capture and on cache invalidation", () => {
+    const coordsA: RenderQueueJobCoords = {
+      captureId: "cap-A",
+      format: "mp4",
+      preset: "high",
+      range: { start: 0, end: 60 }
+    };
+    const coordsB: RenderQueueJobCoords = {
+      captureId: "cap-B",
+      format: "mp4",
+      preset: "high",
+      range: { start: 0, end: 60 }
+    };
+    let state = renderQueueReducer(INITIAL_RENDER_QUEUE_STATE, {
+      kind: "enqueue",
+      request: {
+        id: "job-A",
+        runId: "run-A",
+        coordKey: buildRenderCoordKey(coordsA),
+        cacheKey: "ck-A",
+        coords: coordsA,
+        captureLabel: "A",
+        detail: "Detail A",
+        now: 1
+      }
+    });
+    state = renderQueueReducer(state, {
+      kind: "enqueue",
+      request: {
+        id: "job-B",
+        runId: "run-B",
+        coordKey: buildRenderCoordKey(coordsB),
+        cacheKey: "ck-B",
+        coords: coordsB,
+        captureLabel: "B",
+        detail: "Detail B",
+        now: 2
+      }
+    });
+    state = renderQueueReducer(state, {
+      kind: "complete",
+      jobId: "job-A",
+      runId: "run-A",
+      outcome: "ready",
+      result: { path: "/a.mp4", byteSize: 100, widthPx: 1280, heightPx: 720, durationSec: 60, cacheKey: "ck-A" },
+      now: 3
+    });
+    state = renderQueueReducer(state, {
+      kind: "complete",
+      jobId: "job-B",
+      runId: "run-B",
+      outcome: "ready",
+      result: { path: "/b.mp4", byteSize: 100, widthPx: 1280, heightPx: 720, durationSec: 60, cacheKey: "ck-B" },
+      now: 4
+    });
+
+    // Both captures retained independent revisions (B did not overwrite A).
+    expect(state.metricsRevisionByCapture["cap-A"]).toBe(1);
+    expect(state.metricsRevisionByCapture["cap-B"]).toBe(1);
+
+    // Cache-invalidating actionError bumps cap-A's revision without touching cap-B.
+    state = renderQueueReducer(state, {
+      kind: "actionError",
+      jobId: "job-A",
+      runId: "run-A",
+      message: "Cache missing",
+      invalidateReady: true,
+      now: 5
+    });
+    expect(state.metricsRevisionByCapture["cap-A"]).toBe(2);
+    expect(state.metricsRevisionByCapture["cap-B"]).toBe(1);
+    expect(state.jobs.find((j) => j.id === "job-A")?.status).toBe("failed");
+
+    // Mixed ready + failed queue aligns compact tone with failed focalJob.
+    const summary = summarizeRenderQueue(state);
+    expect(summary.focalJob?.id).toBe("job-A");
+    expect(summary.tone).toBe("failed");
+    expect(summary.eyebrow).toBe("1 failed · 1 ready");
+  });
+
+  test("stale runId actionError and setActionFeedback are ignored after retry", () => {
+    const coords: RenderQueueJobCoords = {
+      captureId: "cap-guard",
+      format: "mp4",
+      preset: "high",
+      range: { start: 0, end: 60 }
+    };
+    let state = renderQueueReducer(INITIAL_RENDER_QUEUE_STATE, {
+      kind: "enqueue",
+      request: {
+        id: "job-1",
+        runId: "run-1",
+        coordKey: buildRenderCoordKey(coords),
+        cacheKey: "ck-1",
+        coords,
+        captureLabel: "Guard",
+        detail: "Detail",
+        now: 1
+      }
+    });
+    state = renderQueueReducer(state, {
+      kind: "complete",
+      jobId: "job-1",
+      runId: "run-1",
+      outcome: "ready",
+      result: { path: "/g.mp4", byteSize: 100, widthPx: 1280, heightPx: 720, durationSec: 60, cacheKey: "ck-1" },
+      now: 2
+    });
+    // Retry starts a new runId ("run-2") while a prior Save dialog was still open for "run-1".
+    state = renderQueueReducer(state, {
+      kind: "retry",
+      jobId: "job-1",
+      runId: "run-2",
+      now: 3
+    });
+
+    const afterStaleError = renderQueueReducer(state, {
+      kind: "actionError",
+      jobId: "job-1",
+      runId: "run-1",
+      message: "Stale cache error",
+      invalidateReady: true,
+      now: 4
+    });
+    expect(afterStaleError).toBe(state);
+    expect(afterStaleError.jobs[0]?.status).toBe("queued");
+    expect(afterStaleError.jobs[0]?.runId).toBe("run-2");
+
+    const afterStaleFeedback = renderQueueReducer(state, {
+      kind: "setActionFeedback",
+      jobId: "job-1",
+      runId: "run-1",
+      feedback: { kind: "saved", label: "Saved" }
+    });
+    expect(afterStaleFeedback).toBe(state);
+    expect(afterStaleFeedback.jobs[0]?.actionFeedback).toBeNull();
   });
 });

@@ -1852,7 +1852,7 @@ export function registerRecordingHandlers(options?: { includeSaveExport?: boolea
         });
       }
     }
-    return ok({ metrics });
+    return ok({ metrics, mp4Audio });
   });
 
   // ── video:resolveCachedExport ─────────────────────────────────────

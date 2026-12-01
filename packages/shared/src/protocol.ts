@@ -893,6 +893,11 @@ export type VideoPresetMetric = {
 
 export type VideoPresetMetricsResult = {
   metrics: VideoPresetMetric[];
+  /** Effective MP4 audio choice (narrowed to the clip's recorded tracks) used
+   *  to compute MP4 cache keys and byte estimates. Lets shortcut-triggered
+   *  render queue jobs snapshot the exact audio tracks so later preference
+   *  toggles cannot invalidate an already-rendered MP4. */
+  mp4Audio?: VideoExportAudio | undefined;
 };
 
 /**

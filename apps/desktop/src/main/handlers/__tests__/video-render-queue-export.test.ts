@@ -182,6 +182,10 @@ describe("video render-queue main handlers and cache-only verification", () => {
     expect(mp4HighMissing?.requiresExplicitRender).toBe(true);
     expect(mp4HighMissing?.estimatedRenderMs).toBeGreaterThan(1_000);
     expect(typeof mp4HighMissing?.cacheKey).toBe("string");
+    expect(missingRes.value.mp4Audio).toEqual({
+      includeMicrophone: true,
+      includeSystemAudio: false
+    });
 
     // Existing on-disk file with current encoder token flips to exact immediate cache hit.
     const realFile = join(mocks.root, `cached.high.gop60-${AUDIO_PIPELINE_VERSION}.s0m1.mp4`);

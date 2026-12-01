@@ -94,12 +94,16 @@ export function VideoExportPresetsPanel({
         ? null
         : { captureId, range, segments, audio, onExportSuccess: bumpMetricsRefresh }
     );
+  const presenterRevision = videoPresenterRevision(
+    record?.kind === "video" ? record.video : undefined
+  );
   const metrics = useVideoPresetMetrics(
     captureId,
     range,
     segments,
     audio,
-    metricsRefreshSeq
+    metricsRefreshSeq,
+    presenterRevision
   );
   const videoContext = useMemo<VideoExportContextMeta | null>(() => {
     if (captureId === null || record === undefined || record.kind !== "video" || !record.video) {
@@ -116,9 +120,18 @@ export function VideoExportPresetsPanel({
       audio,
       hasRecordedAudio: audioTracks.microphone || audioTracks.systemAudio,
       hasPresenter: videoHasActivePresenter(record.video),
-      presenterRevision: videoPresenterRevision(record.video)
+      presenterRevision
     };
-  }, [audio, audioTracks.microphone, audioTracks.systemAudio, captureId, range, record, segments]);
+  }, [
+    audio,
+    audioTracks.microphone,
+    audioTracks.systemAudio,
+    captureId,
+    presenterRevision,
+    range,
+    record,
+    segments
+  ]);
   const { modes, queueStates, onRender, onOpenQueue } = useLibraryVideoExportBinding(
     videoContext,
     metrics

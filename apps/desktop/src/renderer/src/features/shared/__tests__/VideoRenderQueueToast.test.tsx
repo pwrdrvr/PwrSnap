@@ -395,4 +395,130 @@ describe("VideoRenderQueueToast", () => {
     expect(el.textContent).toContain("Render failed");
     expect(el.textContent).toContain("Retry");
   });
+
+  test("rapid double enqueue and double retry before commit only launch a single video:export each", async () => {
+    const exports = new Map<string, Deferred<unknown>>();
+    dispatchMock.mockImplementation((name: string, req: Record<string, unknown>) => {
+      if (name === "video:export") {
+        const d = deferred<unknown>();
+        exports.set(String(req.runId), d);
+        return d.promise;
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    });
+
+    mountToast();
+
+    let firstId = "";
+    let secondId = "";
+    act(() => {
+      firstId = queueApi!.enqueueRender({
+        coords: { captureId: "cap-dup", format: "mp4", preset: "high", range: { start: 0, end: 120 } },
+        cacheKey: "ck-dup",
+        captureLabel: "Demo",
+        detail: "1512 × 982 · 2:00"
+      });
+      secondId = queueApi!.enqueueRender({
+        coords: { captureId: "cap-dup", format: "mp4", preset: "high", range: { start: 0, end: 120 } },
+        cacheKey: "ck-dup",
+        captureLabel: "Demo",
+        detail: "1512 × 982 · 2:00"
+      });
+    });
+
+    expect(secondId).toBe(firstId);
+    expect(dispatchMock.mock.calls.filter(([cmd]) => cmd === "video:export")).toHaveLength(1);
+
+    // Fail the single run, then call retryJob twice in the same tick before commit.
+    const firstRunId = queueApi!.state.jobs[0]!.runId;
+    await act(async () => {
+      exports.get(firstRunId)!.resolve({
+        ok: false,
+        error: { kind: "render", code: "video_export_failed", message: "boom" }
+      });
+    });
+
+    act(() => {
+      queueApi!.retryJob(firstId);
+      queueApi!.retryJob(firstId);
+    });
+
+    // Only one retry export should have been launched (2 total across initial + retry).
+    expect(dispatchMock.mock.calls.filter(([cmd]) => cmd === "video:export")).toHaveLength(2);
+  });
+
+  test("a slow ready-file Save dialog settling after retry cannot clobber the active retry", async () => {
+    let exportCount = 0;
+    const secondExport = deferred<unknown>();
+    const slowSave = deferred<unknown>();
+
+    dispatchMock.mockImplementation((name: string) => {
+      if (name === "video:export") {
+        exportCount += 1;
+        if (exportCount === 1) {
+          return Promise.resolve({
+            ok: true,
+            value: {
+              path: "/cache/demo.mp4",
+              byteSize: 5_000_000,
+              widthPx: 1512,
+              heightPx: 982,
+              durationSec: 120,
+              fromCache: false,
+              cacheKey: "ck-save-race"
+            }
+          });
+        }
+        return secondExport.promise;
+      }
+      if (name === "video:saveExport") {
+        return slowSave.promise;
+      }
+      if (name === "video:revealExport") {
+        return Promise.resolve({
+          ok: false,
+          error: { kind: "render", code: "video_export_not_cached", message: "Cache evicted" }
+        });
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    });
+
+    mountToast();
+
+    let jobId = "";
+    await act(async () => {
+      jobId = queueApi!.enqueueRender({
+        coords: { captureId: "cap-race", format: "mp4", preset: "high", range: { start: 0, end: 120 } },
+        cacheKey: "ck-save-race",
+        captureLabel: "Demo",
+        detail: "1512 × 982 · 2:00"
+      });
+    });
+
+    // Start Save (awaits slow native dialog), then Reveal invalidates and user clicks Retry.
+    let savePromise!: Promise<void>;
+    await act(async () => {
+      savePromise = queueApi!.saveJob(jobId);
+      await queueApi!.revealJob(jobId);
+    });
+    expect(queueApi!.state.jobs[0]?.status).toBe("failed");
+
+    act(() => {
+      queueApi!.retryJob(jobId);
+    });
+    const retryRunId = queueApi!.state.jobs[0]!.runId;
+    expect(queueApi!.state.jobs[0]?.status).toBe("queued");
+
+    // Late failure from the superseded Save dialog must NOT overwrite the active retry!
+    await act(async () => {
+      slowSave.resolve({
+        ok: false,
+        error: { kind: "render", code: "video_export_stale", message: "Old save stale" }
+      });
+      await savePromise;
+    });
+    expect(queueApi!.state.jobs[0]?.status).toBe("queued");
+    expect(queueApi!.state.jobs[0]?.runId).toBe(retryRunId);
+    expect(queueApi!.state.jobs[0]?.error).toBeNull();
+  });
 });

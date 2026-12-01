@@ -6,14 +6,24 @@
 // When PWRSNAP_EXPORT_UX_SCREENSHOT_DIR is set, also captures 100% contrived
 // PNG screenshots for PR review evidence.
 
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { chromium } from "@playwright/test";
 import { describe, expect, test } from "vitest";
 import { EVENT_CHANNELS } from "@pwrsnap/shared";
+
+const hasChromium = (() => {
+  try {
+    const executable = chromium.executablePath();
+    return typeof executable === "string" && executable.length > 0 && existsSync(executable);
+  } catch {
+    return false;
+  }
+})();
 
 type Rect = { x: number; y: number; width: number; height: number };
 
@@ -24,14 +34,13 @@ function expectSameRect(a: Rect, b: Rect): void {
   expect(Math.abs(a.height - b.height)).toBeLessThanOrEqual(0.5);
 }
 
-describe("VideoRenderQueueToast headless Chromium layout stability", () => {
+describe.skipIf(!hasChromium)("VideoRenderQueueToast headless Chromium layout stability", () => {
   test("compact/expanded transitions and live progress ticks never shift surrounding Library layout", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pwrsnap-toast-layout-"));
     const screenshotDir = process.env.PWRSNAP_EXPORT_UX_SCREENSHOT_DIR;
     if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
 
     const { build } = await import("vite");
-    const { chromium } = await import("@playwright/test");
 
     await build({
       configFile: false,

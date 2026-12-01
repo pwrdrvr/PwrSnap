@@ -144,6 +144,8 @@ function makeRecord(
   } as CaptureRecord;
 }
 
+const mp4EncoderSupported = process.platform === "darwin" || process.platform === "win32";
+
 describe.skipIf(ffmpeg === null)("Library export UX real FFmpeg integration (CPU-limited)", () => {
   beforeAll(() => {
     state.root = mkdtempSync(join(tmpdir(), "pwrsnap-export-queue-ffmpeg-"));
@@ -172,7 +174,7 @@ describe.skipIf(ffmpeg === null)("Library export UX real FFmpeg integration (CPU
     state.cacheRows.clear();
   });
 
-  test("quick clip is immediate, encodes cleanly, and populates an exact cache hit", async () => {
+  test.skipIf(!mp4EncoderSupported)("quick clip is immediate, encodes cleanly, and populates an exact cache hit", async () => {
     const video: VideoCaptureMetadata = {
       durationSec: 2,
       containerFormat: "mp4",
@@ -225,7 +227,7 @@ describe.skipIf(ffmpeg === null)("Library export UX real FFmpeg integration (CPU
     expect(cached?.cacheKey).toBe(rendered.cacheKey);
   }, 20_000);
 
-  test("heavy 10-cut edit requires explicit render, streams progress, caches cleanly, and refuses stale edit/preset/audio", async () => {
+  test.skipIf(!mp4EncoderSupported)("heavy 10-cut edit requires explicit render, streams progress, caches cleanly, and refuses stale edit/preset/audio", async () => {
     // 10 cuts (11 kept spans) across the 12s synthetic clip.
     const spans: VideoRange[] = Array.from({ length: 11 }, (_, i) => ({
       start: Number((i * 1.05).toFixed(2)),

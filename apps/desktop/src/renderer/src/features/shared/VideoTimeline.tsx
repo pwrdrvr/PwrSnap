@@ -41,6 +41,7 @@ import {
   type ReactElement
 } from "react";
 import {
+  acceleratorToDisplayKeys,
   activityLevelOfMagnitude,
   cutVideoSegments,
   isFullClipEdit,
@@ -60,6 +61,7 @@ import {
   type VideoPiece,
   type VideoRange
 } from "@pwrsnap/shared";
+import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import { CAMERA_LANE_H, CameraLane, type CameraLaneModel } from "../camera/CameraLane";
 import type { PlayheadSource } from "./playhead";
 import { ZoomableWaveform } from "./ZoomableWaveform";
@@ -912,6 +914,8 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
     : {};
 
   const showZoomControls = !compact && maxZoom > 1.05;
+  const shiftKeyLabel =
+    acceleratorToDisplayKeys("Shift", rendererShortcutPlatform())[0] ?? "Shift";
 
   return (
     <div
@@ -1305,7 +1309,7 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
         <span className="vtl__foot-line" />
         {editable && segs.length === 1 && cutMarkSec === null && (
           <span className="vtl__hint" data-testid="video-timeline-hint">
-            C mark cut · ⇧drag cut · S split
+            C mark cut · {shiftKeyLabel}-drag cut · S split
           </span>
         )}
         {editable && cutMarkSec !== null && (

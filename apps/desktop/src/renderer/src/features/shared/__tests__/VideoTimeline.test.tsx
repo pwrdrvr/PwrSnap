@@ -9,7 +9,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import type { VideoRange } from "@pwrsnap/shared";
+import { acceleratorToDisplayKeys, type VideoRange } from "@pwrsnap/shared";
+import { rendererShortcutPlatform } from "../../../lib/shortcut-platform";
 import { createPlayheadSource } from "../playhead";
 import { VideoTimeline, type VideoTimelineProps } from "../VideoTimeline";
 
@@ -682,7 +683,10 @@ describe("VideoTimeline — splits and cuts", () => {
     expect(q(el, "video-timeline-piece-chip")).toBeNull();
     pointer(strip, "pointermove", 20);
     expect(q(el, "video-timeline-piece-chip")).toBeNull();
-    expect(q(el, "video-timeline-hint")!.textContent).toBe("C mark cut · ⇧drag cut · S split");
+    const shift = acceleratorToDisplayKeys("Shift", rendererShortcutPlatform())[0] ?? "Shift";
+    expect(q(el, "video-timeline-hint")!.textContent).toBe(
+      `C mark cut · ${shift}-drag cut · S split`
+    );
   });
 
   test("a split moves only when dragged, and double-click removes it", () => {

@@ -37,7 +37,7 @@
 
 import { open, stat } from "node:fs/promises";
 import { extname } from "node:path";
-import { Readable } from "node:stream";
+import { addAbortSignal, Readable } from "node:stream";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -115,6 +115,7 @@ function fileStream(
   fh: Awaited<ReturnType<typeof open>>,
   start: number,
   end: number,
+  signal: AbortSignal,
   observer?: FileResponseObserver
 ): ReadableStream {
   const nodeStream = fh.createReadStream({ start, end, autoClose: true });
@@ -135,9 +136,13 @@ function fileStream(
     );
   };
   nodeStream.once("end", () => finishRead("completed"));
-  nodeStream.once("error", () => finishRead("failed"));
+  nodeStream.once("error", () => finishRead(signal.aborted ? "cancelled" : "failed"));
   nodeStream.once("close", () => finishRead("cancelled"));
-  return Readable.toWeb(nodeStream) as unknown as ReadableStream;
+  // A seek can abandon a request before Chromium reads or cancels its body.
+  // Destroying the stream also closes its FileHandle, even under backpressure.
+  const body = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+  addAbortSignal(signal, nodeStream);
+  return body;
 }
 
 type FileReadOutcome = "completed" | "failed" | "cancelled";
@@ -296,7 +301,7 @@ export async function fileResponse(
       if (Number.isFinite(start) && Number.isFinite(end) && start <= end && end < total) {
         const length = end - start + 1;
         const fh = await openForResponse(filePath, length, options.observer);
-        return new Response(fileStream(fh, start, end, options.observer), {
+        return new Response(fileStream(fh, start, end, request.signal, options.observer), {
           status: 206,
           headers: {
             ...validatorHeaders,
@@ -329,7 +334,7 @@ export async function fileResponse(
     return new Response(null, { status: 200, headers: wholeFileHeaders });
   }
   const fh = await openForResponse(filePath, total, options.observer);
-  return new Response(fileStream(fh, 0, total - 1, options.observer), {
+  return new Response(fileStream(fh, 0, total - 1, request.signal, options.observer), {
     status: 200,
     headers: wholeFileHeaders
   });

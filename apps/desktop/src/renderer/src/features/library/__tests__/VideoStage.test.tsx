@@ -916,6 +916,25 @@ describe("VideoStage cuts", () => {
     expect(pause).toHaveBeenCalled();
   });
 
+  test("play retries a failed media load at the next kept frame", async () => {
+    const { stage } = await mountEditStage([{ start: 0, end: 3 }, { start: 6, end: 10 }]);
+    const el = stage.querySelector("video")!;
+    const clock = clockOn(el);
+    clock.t = 4;
+    // Chromium retains MediaError on the element until load() selects the
+    // source again. A second play() on that same resource rejects again.
+    let error: Pick<MediaError, "code"> | null = { code: 2 };
+    Object.defineProperty(el, "error", { configurable: true, get: () => error });
+    vi.spyOn(el, "load").mockImplementation(() => { error = null; clock.t = 0; });
+    const played: number[] = [];
+    vi.spyOn(el, "play").mockImplementation(async () => {
+      if (error !== null) throw new Error("media load failed");
+      played.push(clock.t);
+    });
+    press(stage, " ");
+    expect(played).toEqual([6]);
+  });
+
   test("play from inside a cut starts at the next kept part", async () => {
     const { stage } = await mountEditStage([
       { start: 0, end: 3 },

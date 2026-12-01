@@ -361,8 +361,8 @@ describe("presenter export preparation bounds", () => {
     const args = composition();
     expect(args[args.indexOf("-t") + 1]).toBe("8");
     const final = state.spawns.at(-1)!;
-    expect(final.join(" ")).toContain("trim=start=2.000:end=3.000");
-    expect(final.join(" ")).toContain("trim=start=7.000:end=8.000");
+    expect(final.join(" ")).toContain("between(n,120,179)");
+    expect(final.join(" ")).toContain("between(n,420,479)");
   });
 
   test.each([undefined, 2])("old prefix compositions and final exports are not accepted (revision %s)", async (revision) => {

@@ -138,3 +138,24 @@ export class FfmpegProgressParser {
     return record;
   }
 }
+
+/** No total job deadline. Repeated reports of the same mux timestamp do
+ * not constitute progress. A palette pass or discarded source prefix can
+ * legitimately run without emitting a packet, so budget that interval at
+ * one fifth of real-time speed in addition to the two-minute stall limit. */
+export function watchFfmpegProgress(silentWorkSec: number, onStall: (message: string) => void) {
+  const timeoutMs = Math.min(2_147_483_647, 120_000 + silentWorkSec * 5000);
+  const timer = setTimeout(() => {
+    onStall(`FFmpeg made no progress for ${Math.round(timeoutMs / 1000)} seconds.`);
+  }, timeoutMs);
+  let lastOutput = 0;
+  return {
+    report({ outTimeSec }: FfmpegProgressRecord): void {
+      if (outTimeSec !== null && outTimeSec > lastOutput) {
+        lastOutput = outTimeSec;
+        timer.refresh();
+      }
+    },
+    cancel(): void { clearTimeout(timer); }
+  };
+}

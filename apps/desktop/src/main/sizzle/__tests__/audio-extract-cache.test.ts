@@ -7,19 +7,20 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-type Child = EventEmitter & { stderr: EventEmitter; kill: ReturnType<typeof vi.fn> };
+type Child = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> };
 const state = vi.hoisted(() => ({
-  root: "", available: 2, probeError: false,
+  root: "", available: 2, probeError: false, holdProbe: false,
   calls: [] as Array<{ args: string[]; child: Child }>
 }));
 vi.mock("electron", () => ({ app: { getPath: () => state.root } }));
 vi.mock("../../recording/ffmpeg-resolver", () => ({ resolveFfmpegPath: () => "/fake/ffmpeg" }));
 vi.mock("node:child_process", () => ({ spawn: (_bin: string, args: string[]) => {
   const child = new EventEmitter() as Child;
+  child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
   child.kill = vi.fn(() => { setImmediate(() => child.emit("close", null)); return true; });
   state.calls.push({ args, child });
-  if (args.at(-1) === "-") {
+  if (args.at(-1) === "-" && !state.holdProbe) {
     setImmediate(() => {
       child.stderr.emit("data", Buffer.from("Input #0, mov, from 'fixture':\n"));
       for (let i = 0; i < state.available; i++) {
@@ -66,6 +67,7 @@ beforeEach(() => {
   state.calls.length = 0;
   state.available = 2;
   state.probeError = false;
+  state.holdProbe = false;
 });
 afterEach(() => { rmSync(state.root, { recursive: true, force: true }); });
 
@@ -105,6 +107,28 @@ describe("audio derivative cache lifecycle", () => {
     const retry = prepareVideoPlayback(outPath(), source());
     finish(await nextEncode());
     await expect(retry).resolves.toMatch(/\.mp4$/);
+  });
+
+  test.each(["probe", "remux"])("a stalled playback %s drains and the same source can retry", async phase => {
+    state.holdProbe = phase === "probe";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = prepareVideoPlayback(outPath(), source()).catch((reason: unknown) => reason);
+      const count = phase === "probe" ? 1 : 2;
+      await vi.waitFor(() => expect(state.calls.length).toBe(count));
+      const child = state.calls[count - 1]!.child;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(await pending).toMatchObject({ code: "ffmpeg_failed" });
+      expect(existsSync(outPath())).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    state.holdProbe = false;
+    state.calls.length = 0;
+    const retry = prepareVideoPlayback(outPath(), source());
+    finish(await nextEncode());
+    await expect(retry).resolves.toBe(outPath());
   });
 
   test("failed probe is surfaced instead of silently assuming no audio", async () => {

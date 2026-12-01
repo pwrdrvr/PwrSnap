@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { RecordedAudioTrackFacts, VideoRange } from "@pwrsnap/shared";
+import { FfmpegProgressParser, watchFfmpegProgress } from "./ffmpeg-progress";
 import { resolveFfmpegPath } from "./ffmpeg-resolver";
 
 // Track selection moved to `@pwrsnap/shared` so renderers can answer the
@@ -43,7 +44,7 @@ export class AudioExtractError extends Error {
 /** Shared process runner for audio probing, extraction and playback preparation. */
 export function runAudioFfmpeg(
   args: string[],
-  options: { signal?: AbortSignal | undefined; onStderr?: (chunk: string) => void } = {}
+  options: { signal?: AbortSignal | undefined; silentWorkSec?: number; onStderr?: (chunk: string) => void } = {}
 ): Promise<void> {
   options.signal?.throwIfAborted();
   const bin = resolveFfmpegPath();
@@ -54,9 +55,11 @@ export function runAudioFfmpeg(
     ));
   }
   return new Promise((resolve, reject) => {
-    const proc = spawn(bin, ["-nostdin", "-hide_banner", ...args], {
+    const stalled = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, stalled.signal]) : stalled.signal;
+    const proc = spawn(bin, ["-nostdin", "-hide_banner", "-nostats", "-progress", "pipe:1", ...args], {
       shell: false,
-      stdio: ["ignore", "ignore", "pipe"]
+      stdio: ["ignore", "pipe", "pipe"]
     });
     let tail = "";
     let settled = false;
@@ -64,8 +67,9 @@ export function runAudioFfmpeg(
     const finish = (cause?: unknown): void => {
       if (settled) return;
       settled = true;
+      watchdog.cancel();
       clearTimeout(killTimer);
-      options.signal?.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", onAbort);
       if (cause === undefined) resolve();
       else reject(cause);
     };
@@ -74,24 +78,32 @@ export function runAudioFfmpeg(
         proc.kill("SIGKILL");
         // Retain the export slot until close, with the same bounded fallback
         // as the exporter if a child fails to deliver that event.
-        killTimer = setTimeout(() => finish(options.signal?.reason), 5_000);
+        killTimer = setTimeout(() => finish(signal.reason), 5_000);
       } catch {
-        finish(options.signal?.reason);
+        finish(signal.reason);
       }
     };
+    const parser = new FfmpegProgressParser();
+    const watchdog = watchFfmpegProgress(options.silentWorkSec ?? 0, message => {
+      stalled.abort(new AudioExtractError("ffmpeg_failed", message));
+    });
+    proc.stdout.on("data", (chunk: Buffer) => {
+      if (settled || signal.aborted) return;
+      for (const record of parser.push(chunk)) watchdog.report(record);
+    });
     proc.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       tail = (tail + text).slice(-4096);
       options.onStderr?.(text);
     });
-    proc.once("error", (cause) => finish(options.signal?.aborted ? options.signal.reason : cause));
+    proc.once("error", (cause) => finish(signal.aborted ? signal.reason : cause));
     proc.once("close", (code) => {
-      if (options.signal?.aborted) finish(options.signal.reason);
+      if (signal.aborted) finish(signal.reason);
       else if (code === 0) finish();
       else finish(new AudioExtractError("ffmpeg_failed", `ffmpeg exited with code ${code}`, tail));
     });
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    if (options.signal?.aborted) onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
   });
 }
 

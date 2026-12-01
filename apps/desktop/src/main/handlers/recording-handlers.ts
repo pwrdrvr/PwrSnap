@@ -1694,9 +1694,6 @@ export function registerRecordingHandlers(): void {
     if (!resolvedSpans.ok) return resolvedSpans;
     const { range: normalized, spans } = resolvedSpans.value;
     const durationSec = videoKeptDurationSec(spans);
-    // The cache key the exporter would use for these spans — see
-    // `exportSegmentsKey` in recording-exporter.ts.
-    const segmentsKey = exportSegmentsKey({ record, spans });
     // The MP4 audio the grid is showing — or, when omitted, the same
     // preference an export with no `audio` resolves — so a cache lookup
     // lands on the row the next click would populate. Narrowed to the
@@ -1709,6 +1706,7 @@ export function registerRecordingHandlers(): void {
     const presets: readonly VideoPreset[] = ["low", "med", "high"];
     const metrics: VideoPresetMetric[] = [];
     for (const format of ["gif", "mp4"] as const) {
+      const segmentsKey = exportSegmentsKey({ record, spans, format });
       for (const preset of presets) {
         const dims = computePresetDimensions(format, preset, record.width_px, record.height_px);
         const cached = lookupExport({

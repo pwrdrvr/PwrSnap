@@ -24,7 +24,7 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
 import { fileResponse } from "../protocol-file-response";
 
@@ -142,6 +142,37 @@ describe("whole-file responses", () => {
 });
 
 describe("range responses", () => {
+  test("a seek superseded during file open delivers the cancellation to its reader", async () => {
+    const controller = new AbortController();
+    const res = await fileResponse(filePath, new Request("pwrsnap-capture://r/video", {
+      signal: controller.signal
+    }), { observer: { onOpenStarted: () => controller.abort() } });
+    await expect(res.arrayBuffer()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  test("abandoning an open media request releases the read before the next seek", async () => {
+    const path = join(dir, "large.mp4");
+    writeFileSync(path, Buffer.alloc(4 * 1024 * 1024));
+    for (const start of [0, 65_536, 131_072]) {
+      const controller = new AbortController();
+      const finished = vi.fn();
+      const res = await fileResponse(path, new Request("pwrsnap-capture://r/video", {
+        headers: { range: `bytes=${start}-` }, signal: controller.signal
+      }), { observer: { onReadFinished: finished } });
+      const reader = res.body!.getReader();
+      try {
+        await reader.read();
+        controller.abort();
+        await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(expect.objectContaining({
+          outcome: "cancelled", start
+        })));
+        expect(finished.mock.calls[0]![0].bytesRead).toBeLessThan(4 * 65_536);
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+  });
+
   test("206 slice is correct and cache-control MATCHES the 200 policy", async () => {
     const res = await fileResponse(filePath, req({ range: "bytes=4-9" }), {
       cacheControl: "private, max-age=86400, immutable"

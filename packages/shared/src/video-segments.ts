@@ -189,10 +189,16 @@ export function videoSegmentsEqual(a: readonly VideoRange[], b: readonly VideoRa
   return true;
 }
 
+/** Canonical millisecond precision for encoder boundaries and cache identity.
+ * Preserve the decimal rounding of existing stored keys, including ties. */
+export function formatVideoEditSeconds(sec: number): string {
+  return sec.toFixed(3);
+}
+
 /** Stable string for a set of export spans — the cache-key component
  *  for multi-span exports and the dependency key for React effects. */
 export function videoSpansKey(spans: readonly VideoRange[]): string {
-  return spans.map((s) => `${s.start.toFixed(3)}-${s.end.toFixed(3)}`).join(",");
+  return spans.map((s) => `${formatVideoEditSeconds(s.start)}-${formatVideoEditSeconds(s.end)}`).join(",");
 }
 
 // ── edits ───────────────────────────────────────────────────────────

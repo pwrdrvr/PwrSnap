@@ -41,7 +41,7 @@ import type {
   VideoPreset,
   VideoRange
 } from "@pwrsnap/shared";
-import { videoKeptDurationSec, videoSpansKey } from "@pwrsnap/shared";
+import { formatVideoEditSeconds, videoKeptDurationSec, videoSpansKey } from "@pwrsnap/shared";
 import { getMainLogger } from "../log";
 import { getCacheRoot } from "../persistence/paths";
 import {
@@ -173,13 +173,18 @@ function evenDimension(value: number): number {
 
 /** The spans to encode — `null` for the single-range path. */
 function multiSpans(input: ExportInput): readonly VideoRange[] | null {
-  return input.spans !== undefined && input.spans.length > 1 ? input.spans : null;
+  if (!input.spans || input.spans.length <= 1) return null;
+  if (input.format !== "mp4") return input.spans;
+  return input.spans.map(span => ({
+    start: Number(formatVideoEditSeconds(span.start)),
+    end: Number(formatVideoEditSeconds(span.end))
+  }));
 }
 
 /** Shared with preset metrics so it looks up exactly the rows exports write. */
 export function exportSegmentsKey(input: Pick<ExportInput, "record" | "spans" | "format">): string {
   const spans = input.spans;
-  const cutVersion = input.format === "mp4" ? "splice-v2:" : "";
+  const cutVersion = input.format === "mp4" ? "splice-v3:" : "";
   const cuts = spans !== undefined && spans.length > 1 ? cutVersion + videoSpansKey(spans) : "";
   // Reject older prefixes that compacted audio, missed mask lookahead or
   // ended at the last real VFR frame before the requested horizon.
@@ -670,9 +675,10 @@ async function encodeAndRecord(
       `recording-exporter: capture ${input.record.id} has no legacy_src_path`
     );
   }
-  const presenterSource = await prepareAvatarVideo(input.record, undefined, signal, undefined, input.range.end);
-
   const spans = multiSpans(input);
+  const horizon = spans?.at(-1)?.end ?? input.range.end;
+  const presenterSource = await prepareAvatarVideo(input.record, undefined, signal, undefined, horizon);
+
   const durationSec = exportDurationSec(input);
   try {
     await acquireEncodeSlot(signal);
@@ -1000,29 +1006,21 @@ export function buildSegmentedGifEncodeArgs(
   return ["-y", "-t", last.end.toFixed(3), "-i", src, "-filter_complex", graph, outPath];
 }
 
-/** Select source ticks for a single continuous output clock. For each
- * output tick, the source time is its edited time plus the duration
- * removed before its span. Integer milliseconds match the edit/cache
- * precision and avoid rounding every kept duration to a whole frame. */
-function keptTicks(spans: readonly VideoRange[], ticksPerSecond: number): TickRange[] {
-  let keptMs = 0;
-  return spans.map((span) => {
-    const startMs = Math.round(span.start * 1000);
-    const firstOutput = Math.ceil(keptMs * ticksPerSecond / 1000);
-    const removedTicks = Math.floor((startMs - keptMs) * ticksPerSecond / 1000);
-    keptMs += Math.round(span.end * 1000) - startMs;
-    return {
-      start: firstOutput + removedTicks,
-      end: Math.ceil(keptMs * ticksPerSecond / 1000) + removedTicks
-    };
-  });
+/** Integer milliseconds of kept source, in the same representation as
+ * videoSpansKey. Removing the decimal point avoids binary rounding at ties. */
+function editMs(sec: number): number {
+  return Number(formatVideoEditSeconds(sec).replace(".", ""));
 }
 
-function tickSelection(ranges: TickRange[]): string {
+function tickSelection(ranges: TickRange[], stride = 1): string {
   // FFmpeg evaluates only the chosen arm of if(). A balanced tree keeps
   // both expression depth and per-tick comparisons logarithmic.
   function condition(lo: number, hi: number): string {
-    if (hi - lo === 1) return `between(n,${ranges[lo]!.start},${ranges[lo]!.end - 1})`;
+    if (hi - lo === 1) {
+      const { start, end } = ranges[lo]!;
+      const between = `between(n,${start},${end - 1})`;
+      return stride === 1 ? between : `${between}*not(mod(n-${start},${stride}))`;
+    }
     const mid = Math.floor((lo + hi) / 2);
     return `if(lt(n,${ranges[mid]!.start}),${condition(lo, mid)},${condition(mid, hi)})`;
   }
@@ -1046,32 +1044,52 @@ export function buildSegmentedMp4EncodeArgs(input: {
 }): string[] {
   const { spans, audioStreams } = input;
   const last = spans[spans.length - 1]!;
-  const end = last.end.toFixed(3);
+  const end = formatVideoEditSeconds(last.end);
   const hasAudio = audioStreams.length > 0;
   const separateVideo = input.audioSrc !== undefined && input.audioSrc !== input.src;
   const scale = input.scale === null ? "" :
     `,scale=${input.scale.widthPx}:${input.scale.heightPx}:flags=lanczos`;
   const fps = SEGMENTED_MP4_FPS;
-  const videoTicks = keptTicks(spans, fps);
+  const audioTicks = spans.map(span => ({ start: editMs(span.start), end: editMs(span.end) }));
+  // Offsets are integral milliseconds, and output tick i is i/60 seconds.
+  // Both are exactly representable at 3000 Hz. round=up changes pictures
+  // on the first tick at or after their original PTS. FFmpeg duplicates
+  // frame references here; only selected ticks reach scaling and encoding.
+  let keptMs = 0;
+  const pieces = audioTicks.map(({ start, end }) => {
+    const removedMs = start - keptMs;
+    const first = Math.ceil(keptMs * fps / 1000);
+    keptMs += end - start;
+    return { first, limit: Math.ceil(keptMs * fps / 1000), removedMs };
+  });
+  const stride = pieces.every(p => p.removedMs * fps % 1000 === 0) ? 1 : 50;
+  const sampleRate = fps * stride;
+  const sampleRanges = pieces.map(({ first, limit, removedMs }) => ({
+    start: first * stride + removedMs * sampleRate / 1000,
+    end: limit * stride + removedMs * sampleRate / 1000
+  }));
+  const videoTicks = sampleRanges.map(({ start, end }) => ({
+    start: Math.floor(start / stride), end: Math.floor(end / stride)
+  }));
   const holds = editedHolds(videoTicks, input.holds ?? []);
   // Keep a heartbeat once a second for seeking. VFR packets retain their
   // timestamps, so a held slide still plays for exactly the same interval.
   const skipDuplicates = holds.length === 0 ? "" :
     `,select='not(${tickSelection(holds)})+not(mod(n,${fps}))'`;
   const graph = [
-    `[${separateVideo ? 1 : 0}:v]fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=-1,` +
-    `trim=end_frame=${Math.ceil(Math.round(last.end * 1000) * fps / 1000)},` +
-    `select='${tickSelection(videoTicks)}',setpts=N${skipDuplicates}${scale}[vout]`
+    `[${separateVideo ? 1 : 0}:v]fps=${sampleRate}:start_time=0:round=up,tpad=stop_mode=clone:stop=-1,` +
+    `trim=end_frame=${Math.ceil(editMs(last.end) * sampleRate / 1000)},` +
+    `select='${tickSelection(sampleRanges, stride)}',settb=1/${fps},setpts=N,fps=${fps}${skipDuplicates}${scale}[vout]`
   ];
   if (hasAudio) {
     graph.push(...buildRecordingAudioFilters(audioStreams, "audio_to_cut"));
     graph.push(`[audio_to_cut]aresample=48000,apad,atrim=end=${end},asetnsamples=n=48:p=1,` +
-      `aselect='${tickSelection(keptTicks(spans, 1000))}',asetpts=N/SR/TB,asetnsamples=n=1024:p=0[acat]`);
+      `aselect='${tickSelection(audioTicks)}',asetpts=N/SR/TB,asetnsamples=n=1024:p=0[acat]`);
   }
   return [
     "-y", "-filter_complex_threads", "2",
     "-threads", "2", "-t",
-    last.end.toFixed(3),
+    end,
     "-i",
     input.audioSrc ?? input.src,
     ...(separateVideo ? ["-threads", "2", "-t", end, "-i", input.src] : []),
@@ -1081,7 +1099,7 @@ export function buildSegmentedMp4EncodeArgs(input: {
     "[vout]",
     ...(hasAudio ? ["-map", "[acat]", "-c:a", "aac", "-b:a", "192k"] : ["-an"]),
     ...input.encoderArgs,
-    ...(holds.length ? ["-fps_mode", "vfr", "-enc_time_base:v", `1:${fps}`] : []),
+    "-fps_mode", "vfr", "-enc_time_base:v", `1:${fps}`,
     "-movflags",
     "+faststart",
     input.outPath
@@ -1274,7 +1292,7 @@ function runFfmpeg(
     const watchdog = watchFfmpegProgress(options.silentWorkSec ?? 0, message => {
       stallError = new Error(`${message} Retry the export.`);
       onAbort();
-    });
+    }, args.includes("+faststart") ? args.at(-1) : undefined);
     child.stdout?.on("data", (chunk: Buffer) => {
       if (settled || aborted) return;
       for (const record of parser.push(chunk)) {
@@ -1284,6 +1302,7 @@ function runFfmpeg(
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderrTail = `${stderrTail}${chunk.toString("utf8")}`.slice(-8_192);
+      watchdog.stderr(stderrTail);
     });
     child.once("error", (cause) => {
       // A spawn failure has no live process and can settle immediately.

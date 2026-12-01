@@ -86,7 +86,7 @@ export function runAudioFfmpeg(
     const parser = new FfmpegProgressParser();
     const watchdog = watchFfmpegProgress(options.silentWorkSec ?? 0, message => {
       stalled.abort(new AudioExtractError("ffmpeg_failed", message));
-    });
+    }, args.includes("+faststart") ? args.at(-1) : undefined);
     proc.stdout.on("data", (chunk: Buffer) => {
       if (settled || signal.aborted) return;
       for (const record of parser.push(chunk)) watchdog.report(record);
@@ -94,6 +94,7 @@ export function runAudioFfmpeg(
     proc.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       tail = (tail + text).slice(-4096);
+      watchdog.stderr(tail);
       options.onStderr?.(text);
     });
     proc.once("error", (cause) => finish(signal.aborted ? signal.reason : cause));

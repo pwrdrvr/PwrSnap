@@ -18,8 +18,8 @@
 //     document (loop wraps issue zero requests) but bypass the HTTP
 //     cache across documents regardless of headers.
 //
-//   • No per-request full-buffer copies. Bodies stream from an fs read
-//     stream (Range and whole-file alike) instead of Buffer.alloc +
+//   • No per-request full-buffer copies. Bodies read bounded chunks
+//     on demand (Range and whole-file alike) instead of Buffer.alloc +
 //     buffer.slice — the old path paid a byte-for-byte copy per
 //     request and buffered entire files (videos included, when the
 //     media stack sent no Range header) on the main thread.
@@ -37,7 +37,7 @@
 
 import { open, stat } from "node:fs/promises";
 import { extname } from "node:path";
-import { addAbortSignal, Readable } from "node:stream";
+import type { Stats } from "node:fs";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -101,48 +101,85 @@ function ifRangeMatches(headerValue: string, etag: string, lastModified: string)
   return !Number.isNaN(asDate) && asDate === Date.parse(lastModified);
 }
 
-/**
- * Stream `[start, end]` (inclusive) of the file as a web ReadableStream.
- *
- * The FileHandle is opened by the caller BEFORE the Response is
- * constructed so open-time failures (ENOENT after a trash sweep, EPERM
- * from a macOS TCC denial) still throw into the protocol handler's
- * catch block — that's where captures-access health reporting lives.
- * Mid-stream failures after a successful open abort the response;
- * `Readable.toWeb` propagates cancel → destroy → autoClose.
- */
-function fileStream(
-  fh: Awaited<ReturnType<typeof open>>,
+/** Electron may leave a native response unread without cancelling its body
+ * or its Request. Own the descriptor only while actually reading a chunk.
+ * Verify the opened file against the response validators on every reopen. */
+async function fileStream(
+  filePath: string,
+  stats: Stats,
   start: number,
   end: number,
   signal: AbortSignal,
   observer?: FileResponseObserver
-): ReadableStream {
-  const nodeStream = fh.createReadStream({ start, end, autoClose: true });
+): Promise<ReadableStream<Uint8Array>> {
   const expectedBytes = end - start + 1;
+  let position = start;
+  async function readChunk(fh: Awaited<ReturnType<typeof open>>): Promise<Uint8Array> {
+    try {
+      const current = await fh.stat();
+      if (current.dev !== stats.dev || current.ino !== stats.ino ||
+          current.size !== stats.size || current.mtimeMs !== stats.mtimeMs) {
+        throw new Error("File changed during a range request");
+      }
+      const bytes = new Uint8Array(Math.min(128 * 1024, end - position + 1));
+      const { bytesRead } = await fh.read(bytes, 0, bytes.length, position);
+      if (!bytesRead) throw new Error("Unexpected end of file during a range request");
+      position += bytesRead;
+      return bytes.subarray(0, bytesRead);
+    } finally {
+      await fh.close();
+    }
+  }
+
+  // Keep the first open inside the protocol handler's error boundary so
+  // captures-access health still sees a filesystem denial.
+  const fh = await openForResponse(filePath, expectedBytes, observer);
   observe(() => observer?.onReadStarted?.({ start, end, expectedBytes }));
-  let readFinished = false;
-  const finishRead = (outcome: FileReadOutcome): void => {
-    if (readFinished) return;
-    readFinished = true;
-    observe(() =>
-      observer?.onReadFinished?.({
-        outcome,
-        start,
-        end,
-        expectedBytes,
-        bytesRead: nodeStream.bytesRead
-      })
-    );
-  };
-  nodeStream.once("end", () => finishRead("completed"));
-  nodeStream.once("error", () => finishRead(signal.aborted ? "cancelled" : "failed"));
-  nodeStream.once("close", () => finishRead("cancelled"));
-  // A seek can abandon a request before Chromium reads or cancels its body.
-  // Destroying the stream also closes its FileHandle, even under backpressure.
-  const body = Readable.toWeb(nodeStream) as unknown as ReadableStream;
-  addAbortSignal(signal, nodeStream);
-  return body;
+  let finished = false;
+  let onAbort: (() => void) | undefined;
+  function finish(outcome: FileReadOutcome): void {
+    if (finished) return;
+    finished = true;
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    observe(() => observer?.onReadFinished?.({ outcome, start, end, expectedBytes, bytesRead: position - start }));
+  }
+  let firstChunk: Uint8Array;
+  try {
+    firstChunk = await readChunk(fh);
+  } catch (cause) {
+    finish("failed");
+    throw cause;
+  }
+  function enqueue(controller: ReadableStreamDefaultController<Uint8Array>, chunk: Uint8Array): void {
+    if (finished) return;
+    controller.enqueue(chunk);
+    if (position > end) {
+      controller.close();
+      finish("completed");
+    }
+  }
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      onAbort = () => {
+        finish("cancelled");
+        controller.error(signal.reason);
+      };
+      if (signal.aborted) onAbort();
+      else {
+        signal.addEventListener("abort", onAbort, { once: true });
+        enqueue(controller, firstChunk);
+      }
+    },
+    async pull(controller) {
+      try {
+        enqueue(controller, await readChunk(await open(filePath, "r")));
+      } catch (cause) {
+        finish("failed");
+        controller.error(cause);
+      }
+    },
+    cancel() { finish("cancelled"); }
+  }, { highWaterMark: 0 });
 }
 
 type FileReadOutcome = "completed" | "failed" | "cancelled";
@@ -300,8 +337,8 @@ export async function fileResponse(
       const end = endRaw.length > 0 ? Number.parseInt(endRaw, 10) : total - 1;
       if (Number.isFinite(start) && Number.isFinite(end) && start <= end && end < total) {
         const length = end - start + 1;
-        const fh = await openForResponse(filePath, length, options.observer);
-        return new Response(fileStream(fh, start, end, request.signal, options.observer), {
+        const body = await fileStream(filePath, stats, start, end, request.signal, options.observer);
+        return new Response(body, {
           status: 206,
           headers: {
             ...validatorHeaders,
@@ -333,8 +370,8 @@ export async function fileResponse(
   if (total === 0) {
     return new Response(null, { status: 200, headers: wholeFileHeaders });
   }
-  const fh = await openForResponse(filePath, total, options.observer);
-  return new Response(fileStream(fh, 0, total - 1, request.signal, options.observer), {
+  const body = await fileStream(filePath, stats, 0, total - 1, request.signal, options.observer);
+  return new Response(body, {
     status: 200,
     headers: wholeFileHeaders
   });

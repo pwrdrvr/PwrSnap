@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+
 export type FfmpegProgressDisposition = "continue" | "end";
 
 export type FfmpegProgressRecord = {
@@ -143,19 +145,46 @@ export class FfmpegProgressParser {
  * not constitute progress. A palette pass or discarded source prefix can
  * legitimately run without emitting a packet, so budget that interval at
  * one fifth of real-time speed in addition to the two-minute stall limit. */
-export function watchFfmpegProgress(silentWorkSec: number, onStall: (message: string) => void) {
-  const timeoutMs = Math.min(2_147_483_647, 120_000 + silentWorkSec * 5000);
-  const timer = setTimeout(() => {
-    onStall(`FFmpeg made no progress for ${Math.round(timeoutMs / 1000)} seconds.`);
-  }, timeoutMs);
+export function watchFfmpegProgress(
+  silentWorkSec: number,
+  onStall: (message: string) => void,
+  fastStartPath?: string
+) {
+  const maxDelay = 2_147_483_647;
+  const packetDeadline = Math.min(maxDelay, 120_000 + silentWorkSec * 5000);
+  let finalizing = false;
+  let cancelled = false;
+  function deadline(ms: number) {
+    return setTimeout(() => {
+      cancelled = true;
+      onStall(`FFmpeg made no progress for ${Math.round(ms / 1000)} seconds.`);
+    }, ms);
+  }
+  let timer = deadline(packetDeadline);
   let lastOutput = 0;
   return {
     report({ outTimeSec }: FfmpegProgressRecord): void {
-      if (outTimeSec !== null && outTimeSec > lastOutput) {
+      if (!finalizing && !cancelled && outTimeSec !== null && outTimeSec > lastOutput) {
         lastOutput = outTimeSec;
         timer.refresh();
       }
     },
-    cancel(): void { clearTimeout(timer); }
+    stderr(tail: string): void {
+      if (!fastStartPath || finalizing || cancelled ||
+          !tail.includes("Starting second pass: moving the moov atom to the beginning of the file")) return;
+      finalizing = true;
+      timer.refresh();
+      // The mov muxer now rewrites the staged media without emitting packets.
+      // Allow a full read and write at 1 MiB/s, plus the base stall allowance.
+      void stat(fastStartPath).then(({ size }) => {
+        if (cancelled) return;
+        clearTimeout(timer);
+        timer = deadline(Math.min(maxDelay, packetDeadline + Math.ceil(2000 * size / (1024 ** 2))));
+      }, () => { /* Keep the existing deadline if the staging file disappeared. */ });
+    },
+    cancel(): void {
+      cancelled = true;
+      clearTimeout(timer);
+    }
   };
 }

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { CaptureRecord, VideoCaptureMetadata, VideoRange } from "@pwrsnap/shared";
-import { videoExportSpans, videoStillSpans } from "@pwrsnap/shared";
+import { videoExportSpans, videoSpansKey, videoStillSpans } from "@pwrsnap/shared";
 
 const state = vi.hoisted(() => ({ root: "" }));
 vi.mock("electron", () => ({ app: {
@@ -203,7 +203,7 @@ describe.skipIf(ffmpeg === null)("cut editing through real FFmpeg", () => {
     const decoded = frames(out, 60);
     expect(decoded).toHaveLength(Math.ceil(durationMs * 60 / 1000));
     expect(frameCount(out)).toBeLessThan(decoded.length);
-    sourceFrames ??= frames(source, 60);
+    sourceFrames ??= frames(source);
     const pcm = audioSamples(out);
     // Walk the removals on the original timeline for each output timestamp.
     // Compare decoded pixels including the four-second VFR hold.
@@ -213,7 +213,9 @@ describe.skipIf(ffmpeg === null)("cut editing through real FFmpeg", () => {
       for (const [cut, length] of cutLengthsMs.entries()) {
         if (time >= (cut * 1000 + 500) * 60) time += length * 60;
       }
-      const expected = sourceFrames[Math.floor(time / 1000)]!;
+      // The fixture retains original 20 Hz pictures 0..40 and 120..159.
+      const inputFrame = Math.floor(time * 20 / 60_000);
+      const expected = sourceFrames[inputFrame < 120 ? Math.min(inputFrame, 40) : inputFrame - 79]!;
       const error = thumbnail.reduce((sum, pixel, j) => sum + Math.abs(pixel - expected[j]!), 0);
       worstMeanError = Math.max(worstMeanError, error / thumbnail.length);
       // Tone before 2 s and after 6 s, silence in between. Sample the
@@ -233,6 +235,37 @@ describe.skipIf(ffmpeg === null)("cut editing through real FFmpeg", () => {
     expect(Math.abs(pcm.length / 2 / 8000 - durationMs / 1000)).toBeLessThan(0.05);
   }
 
+  test("cutting a 24 fps flash keeps only the pictures visible at the mapped timestamps", () => {
+    const src = join(state.root, "flash.mp4");
+    run(["-f", "lavfi", "-i", "color=black:s=32x32:r=24:d=1",
+      "-vf", "drawbox=color=white:t=fill:enable='between(n,12,14)'", "-c:v", "mpeg4", src]);
+    const originals = frames(src);
+    for (const gap of [126, 124, 125, 130, 157]) {
+      const out = join(state.root, "flash-cut.mp4");
+      run(buildSegmentedMp4EncodeArgs({ src, spans: [{ start: 0, end: 0.5 },
+        { start: (500 + gap) / 1000, end: 1 }], audioStreams: [], scale: null,
+        encoderArgs: ["-c:v", "mpeg4"], outPath: out }));
+      const pictures = frames(out);
+      expect(pictures).toHaveLength(Math.ceil((1000 - gap) * 60 / 1000));
+      for (const [tick, picture] of pictures.entries()) {
+        const mapped = tick * 1000 + (tick >= 30 ? gap * 60 : 0);
+        // Original packet n starts at n/24, independently of the export clock.
+        expect(picture[0]).toBe(originals[Math.floor(mapped * 24 / 60000)]![0]);
+      }
+    }
+  });
+
+  test("identical millisecond edit keys produce identical encoder instructions", () => {
+    const args = (spans: VideoRange[]) => buildSegmentedMp4EncodeArgs({ src: source, spans,
+      audioStreams: [0], scale: null, encoderArgs: ["-c:v", "mpeg4"], outPath: "out.mp4" });
+    for (const delta of [0.00049, 0.0005, 0.00051]) {
+      const spans = [{ start: 0, end: 1 + delta }, { start: 2 + delta, end: 3 + delta }];
+      const keyed = spans.map(s => ({ start: Number(s.start.toFixed(3)), end: Number(s.end.toFixed(3)) }));
+      expect(videoSpansKey(spans)).toBe(videoSpansKey(keyed));
+      expect(args(spans)).toEqual(args(keyed));
+    }
+  });
+
   test("fractional-frame cuts share one output clock", () => checkSplice([101, 175]));
   test("a held H.264 picture changes at its presentation timestamp after a cut", async () => {
     // This recording has negative decode timestamps and three screen
@@ -245,12 +278,15 @@ describe.skipIf(ffmpeg === null)("cut editing through real FFmpeg", () => {
       src, spans: [{ start: 0, end: 1 }, { start: 1.5, end }], holds, audioStreams: [], scale: null,
       encoderArgs: ["-c:v", "mpeg4", "-q:v", "2"], outPath: out
     }));
-    const original = frames(src, 60);
+    const original = frames(src);
+    expect(original).toHaveLength(3);
     const edited = frames(out, 60);
     expect(edited).toHaveLength(174);
     expect(frameCount(out)).toBeLessThan(100);
     for (const [i, picture] of edited.entries()) {
-      const expected = original[i < 60 ? i : i + 30]!;
+      // Original packet PTS are 0, 2.4 and 3.4 s. The last is outside the edit.
+      const sourceTick = i < 60 ? i : i + 30;
+      const expected = original[sourceTick < 144 ? 0 : 1]!;
       const difference = picture.reduce((sum, pixel, j) => sum + Math.abs(pixel - expected[j]!), 0);
       expect(difference / picture.length).toBeLessThan(2);
     }

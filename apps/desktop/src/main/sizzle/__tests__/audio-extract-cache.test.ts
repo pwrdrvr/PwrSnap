@@ -1,8 +1,8 @@
 // Process/cache lifecycle tests. Audio fidelity is verified separately by
 // recording-exporter-audio-ffmpeg.test.ts using real generated tone fixtures.
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { existsSync, mkdtempSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -12,6 +12,10 @@ const state = vi.hoisted(() => ({
   root: "", available: 2, probeError: false, holdProbe: false,
   calls: [] as Array<{ args: string[]; child: Child }>
 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, stat: vi.fn(fs.stat) };
+});
 vi.mock("electron", () => ({ app: { getPath: () => state.root } }));
 vi.mock("../../recording/ffmpeg-resolver", () => ({ resolveFfmpegPath: () => "/fake/ffmpeg" }));
 vi.mock("node:child_process", () => ({ spawn: (_bin: string, args: string[]) => {
@@ -129,6 +133,26 @@ describe("audio derivative cache lifecycle", () => {
     const retry = prepareVideoPlayback(outPath(), source());
     finish(await nextEncode());
     await expect(retry).resolves.toBe(outPath());
+  });
+
+  test("a playback remux can finish moving the index after its packet clock stops", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = Promise.allSettled([prepareVideoPlayback(outPath(), source())]);
+      const call = await nextEncode();
+      expect(call.args[call.args.indexOf("-loglevel") + 1]).toBe("info");
+      const staging = call.args.at(-1)!;
+      writeFileSync(staging, "");
+      truncateSync(staging, 16 * 1024 ** 2);
+      const lookup = vi.mocked(stat).mock.calls.length;
+      call.child.stderr.emit("data", Buffer.from("[mp4 @ 123] Starting second pass: moving the moov atom to the beginning of the file\n"));
+      expect(vi.mocked(stat).mock.calls[lookup]).toEqual([staging]);
+      await vi.mocked(stat).mock.results[lookup]!.value;
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(call.child.kill).not.toHaveBeenCalled();
+      finish(call);
+      expect((await pending)[0]!.status).toBe("fulfilled");
+    } finally { vi.useRealTimers(); }
   });
 
   test("failed probe is surfaced instead of silently assuming no audio", async () => {

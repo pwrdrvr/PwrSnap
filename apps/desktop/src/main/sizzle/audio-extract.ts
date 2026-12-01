@@ -62,7 +62,7 @@ async function publishMedia(
   await mkdir(dirname(outPath), { recursive: true });
   const stagingPath = `${outPath}.${process.pid}.${randomUUID()}.partial${extname(outPath)}`;
   try {
-    await runAudioFfmpeg(["-y", "-loglevel", "error", ...args, stagingPath], { signal, silentWorkSec });
+    await runAudioFfmpeg(["-y", "-loglevel", "info", ...args, stagingPath], { signal, silentWorkSec });
     if (!(await fileExists(stagingPath))) {
       throw new AudioExtractError("ffmpeg_failed", "ffmpeg produced empty or invalid media");
     }

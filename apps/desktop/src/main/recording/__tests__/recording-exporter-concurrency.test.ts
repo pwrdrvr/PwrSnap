@@ -292,6 +292,27 @@ describe("exportVideoRange concurrency", () => {
     await drainAllSpawns();
   });
 
+  test.each(["finishes", "stalls"])("fast-start may pass the packet deadline and then %s", async (outcome) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = Promise.allSettled([exportVideoRange(baseInput)]);
+      await waitForSpawnCount(1);
+      const child = spawnQueue[0]!.child;
+      child.kill = vi.fn(() => true);
+      statSize = 1024 ** 3;
+      child.stderr.emit("data", Buffer.from("[mp4 @ 123] Starting second pass: moving the moov "));
+      child.stderr.emit("data", Buffer.from("atom to the beginning of the file\n"));
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(child.kill).not.toHaveBeenCalled();
+      if (outcome === "stalls") {
+        await vi.advanceTimersByTimeAsync(2048_000);
+        expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      }
+      await resolveNextSpawn();
+      expect((await pending)[0]!.status).toBe(outcome === "stalls" ? "rejected" : "fulfilled");
+    } finally { vi.useRealTimers(); }
+  });
+
   test("stalled MP4s release both slots and the same edit can retry", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

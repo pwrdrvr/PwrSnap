@@ -29,7 +29,7 @@
     "lint": "pnpm lint:agent-instructions && pnpm deps:check && pnpm metadata:check && pnpm fuses:check && pnpm typecheck && pnpm licenses:check && pnpm settings-store:check && pnpm check:renderer-bytecode && pnpm lint:colors && pnpm lint:syntax && pnpm lint:typed",
     "test": "vitest run --config vitest.workspace.ts",
     "test:watch": "vitest --config vitest.workspace.ts",
-    "test:desktop-e2e": "pnpm --filter @pwrsnap/desktop build && pnpm --filter @pwrsnap/desktop test:e2e",
+    "test:desktop-e2e": "pnpm --filter @pwrsnap/desktop test:e2e",
     "test:desktop-e2e:windows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/e2e/run-windows.ps1",
     "test:desktop-e2e:docker": "./scripts/e2e/run-docker.sh",
     "release:check": "node ./scripts/check-desktop-release-metadata.mjs",

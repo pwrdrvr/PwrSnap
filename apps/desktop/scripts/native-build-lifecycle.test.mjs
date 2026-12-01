@@ -57,6 +57,6 @@ it("CI explicitly prepares native helpers before unit and E2E consumers", () => 
   const ci = read(".github/workflows/ci.yml");
   for (const job of ["test", "desktop-e2e", "desktop-e2e-macos", "windows", "windows-e2e"]) {
     const body = ci.split(`\n  ${job}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
-    expect(body, job).toMatch(/pnpm (?:build:native|rebuild:electron-native|--filter @pwrsnap\/desktop build:native)/);
+    expect(body, job).toContain("uses: ./.github/actions/build-ci-native");
   }
 });

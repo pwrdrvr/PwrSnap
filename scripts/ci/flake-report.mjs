@@ -1,6 +1,6 @@
 const keyOf = ({ kind, platform, lane, sample }) => `${kind}-${platform}-lane-${lane}-sample-${sample}`;
 
-export function expectedSlices() {
+export function expectedSlices(scope) {
   return [
     { kind: "unit", platform: "linux", lane: 1, sample: 1 },
     { kind: "unit", platform: "windows", lane: 1, sample: 1 },
@@ -8,7 +8,12 @@ export function expectedSlices() {
     { kind: "e2e", platform: "linux", lane: 1, sample: 1 },
     { kind: "e2e", platform: "macos", lane: 1, sample: 1 },
     { kind: "e2e", platform: "windows", lane: 1, sample: 1 },
-  ].map((slice) => ({ ...slice, key: keyOf(slice) }));
+  ].filter(({ kind, platform }) => {
+    if (!scope) return true;
+    const key = kind === "e2e" ? platform + "_e2e" : platform === "linux" ? "code_impacting" : "windows";
+    if (!["true", "false"].includes(scope[key])) throw new Error("Missing CI scope for " + key);
+    return scope[key] === "true";
+  }).map((slice) => ({ ...slice, key: keyOf(slice) }));
 }
 
 function relativeFile(file, workspace) {
@@ -56,8 +61,8 @@ const isAttempt = (value) => Number.isInteger(value) && value >= 1;
 // same run and is still downloadable. So the input holds slices from attempts
 // 1..N, and each slice identity is reported from the NEWEST attempt that
 // uploaded it. A slice absent from every attempt is still missing.
-export function aggregateSlices({ slices, runId, attempt, sha, headSha, warnings = [] }) {
-  const expected = expectedSlices();
+export function aggregateSlices({ slices, runId, attempt, sha, headSha, scope, warnings = [] }) {
+  const expected = expectedSlices(scope);
   const reportAttempt = Number(attempt) || 1;
   const byKey = new Map();
   const superseded = [];

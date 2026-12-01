@@ -1,6 +1,29 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { unitCompletionProblems } from "./retry-failures.mjs";
+
+const maxLoggedFailures = 20;
+
+function excerpt(text, maxBytes) {
+  if (typeof text !== "string" || !text) return undefined;
+  const plain = stripVTControlCharacters(text);
+  if (Buffer.byteLength(plain) <= maxBytes) return plain;
+  const prefix = Buffer.from(plain.slice(0, maxBytes)).subarray(0, maxBytes - 3);
+  // Drop an incomplete UTF-8 sequence before adding the three-byte ellipsis.
+  return `${new TextDecoder().decode(prefix, { stream: true })}…`;
+}
+
+function describeFailure(error) {
+  const stackFrame = typeof error?.stack === "string"
+    ? error.stack.match(/^[ \t]*at (.+:\d+:\d+\)?)$/m)?.[1]
+    : undefined;
+  return {
+    message: excerpt(error?.message, 1024) ?? "Vitest reported no error message",
+    diff: excerpt(error?.diff, 4096),
+    stackLocation: excerpt(stackFrame, 512),
+  };
+}
 
 function selectionName(test) {
   if (!test.name) return test.fullName; // Reporter fixtures may supply only fullName.
@@ -19,6 +42,7 @@ function testKey(module, id) {
 
 // Keep this report separate from the JSON timings report and from console logs.
 export default class CiRetryReporter {
+  loggedFailures = 0;
   planned = [];
   finished = [];
   collected = [];
@@ -68,6 +92,16 @@ export default class CiRetryReporter {
 
   onTestCaseResult(test) {
     this.finishedTests.add(testKey(test.module, test.id));
+    if (this.loggedFailures >= maxLoggedFailures) return;
+    const { state, errors } = test.result();
+    if (state !== "failed") return;
+
+    // The default reporter prints details at run end, which CI timeouts can preempt.
+    const { message, diff, stackLocation } = describeFailure(errors?.[0]);
+    const name = [excerpt(test.module.project.name, 512), excerpt(test.fullName, 512)].filter(Boolean).join(" > ");
+    const lines = [name, message, diff, stackLocation].filter(Boolean).join("\n").split(/\r\n|\r|\n/);
+    this.context.logger.error(`Vitest failure observed:\n${lines.map((line) => `  | ${line}`).join("\n")}`);
+    this.loggedFailures++;
   }
 
   onTestRunEnd(modules, unhandledErrors, reason) {
@@ -83,6 +117,7 @@ export default class CiRetryReporter {
         id: test.id,
         name: test.fullName,
         selectionName: selectionName(test),
+        ...(test.result().state === "failed" ? { failure: describeFailure(test.result().errors?.[0]) } : {}),
         state: test.result().state === "pending"
           && this.finishedTests.has(testKey(module, test.id))
           && this.collectedSkips.get(moduleKey(module))?.has(test.id)

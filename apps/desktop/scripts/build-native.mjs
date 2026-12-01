@@ -44,10 +44,12 @@ const __dirname = dirname(__filename);
 const desktopRoot = resolve(__dirname, "..");
 // Development and install builds use the host architecture. Release staging
 // opts into both macOS architectures, matching the other native helpers.
-execFileSync(process.execPath, [
-  join(__dirname, "build-mcp.mjs"),
-  ...(process.env.PWRSNAP_NATIVE_UNIVERSAL === "1" ? [] : ["--host"])
-], {stdio:"inherit"});
+if (!process.argv.includes("--platform-helpers-only")) {
+  execFileSync(process.execPath, [
+    join(__dirname, "build-mcp.mjs"),
+    ...(process.env.PWRSNAP_NATIVE_UNIVERSAL === "1" ? [] : ["--host"])
+  ], { stdio: "inherit" });
+}
 const nativeRoot = join(desktopRoot, "native");
 const buildRoot = join(desktopRoot, "build", "native");
 

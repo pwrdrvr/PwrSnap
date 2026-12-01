@@ -13,11 +13,32 @@ import { defineConfig } from "@playwright/test";
 const skipLinuxVisualRegression =
   process.env.PWRSNAP_E2E_SKIP_LINUX_VISUAL_REGRESSION === "1";
 
+// These renderer interaction specs run in full on Linux. Keep platform window,
+// clipboard, hotkey, capture and visual checks on their native hosts. New
+// specs default to all platforms until their portable coverage is reviewed.
+export const portableRendererSpecs = [
+  "editor-crop-clip", "editor-crop-hide", "editor-shape-tool", "editor-sticky-tool",
+  "library-day-header-overlap", "library-layers-panel", "library-right-rail",
+  "library-seeded-thumbnails", "library-select-all-chrome"
+];
+const selection = process.env.PWRSNAP_E2E_SELECTION ?? "full";
+const testIgnore = skipLinuxVisualRegression ? ["**/visual-regression.spec.ts"] : [];
+const filterPortableSpecs = selection === "renderer" && process.platform !== "linux";
+if (filterPortableSpecs) {
+  testIgnore.push(...portableRendererSpecs.map((name) => "**/" + name + ".spec.ts"));
+}
+const selectedSpecs: string[] | undefined = selection === "full" || selection === "renderer"
+  ? undefined : JSON.parse(selection);
+if (selectedSpecs && (!Array.isArray(selectedSpecs) || !selectedSpecs.length ||
+    !selectedSpecs.every((name) => typeof name === "string" && /^[\w-]+\.spec\.ts$/.test(name)))) {
+  throw new Error("Invalid CI Playwright selection");
+}
+
 export default defineConfig({
   testDir: "./e2e",
-  ...(skipLinuxVisualRegression
-    ? { testIgnore: /visual-regression\.spec\.ts$/ }
-    : {}),
+  metadata: { ciSelection: selectedSpecs ? "specs" : filterPortableSpecs ? "renderer" : "full" },
+  testIgnore,
+  ...(selectedSpecs ? { testMatch: selectedSpecs.map((name) => "**/" + name) } : {}),
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,

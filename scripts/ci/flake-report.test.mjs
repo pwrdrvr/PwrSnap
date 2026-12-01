@@ -216,3 +216,15 @@ test("the CLI completes a partial re-run report from earlier attempts' artifacts
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("compact slices retain the actual first selection independent of retry scope", () => {
+  for (const mode of ["related", "full-fallback", "full", "native-clipboard-smoke", "renderer", "specs"]) {
+    const kind = ["specs", "renderer"].includes(mode) ? "e2e" : "unit";
+    const files = kind === "e2e" ? ["feature.spec.ts", "smoke.spec.ts"] : ["a.test.ts"];
+    const first = { selection: { mode, files }, suites: [], tests: [] };
+    const slice = createSlice({ kind, platform: "macos", lane: 1, first, retries: [{ selection: { mode: "retry" } }] });
+    assert.equal(slice.slice, mode);
+    assert.deepEqual(slice.selection, { mode, files });
+  }
+  assert.equal(createSlice({ kind: "unit", platform: "linux", lane: 1, first: null, retries: [] }).slice, "unknown");
+});

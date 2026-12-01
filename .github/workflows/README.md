@@ -5,11 +5,33 @@ with `ci:` when they start, skip, or narrow CI work.
 
 | Label | Workflow | Effect |
 |---|---|---|
+| `ci:full` | `ci.yml`, `mcp-transport.yml` | Selects the full platform and test matrix on the next PR open, synchronize or reopen event. Both workflows also support a full manual dispatch. |
 | `build-preview` | `preview-build.yml` | Builds unsigned macOS DMG and Windows NSIS preview artifacts. This is the existing combined preview path. |
 | `ci:check-performance` | `check-performance.yml` | Runs paired TypeScript 6/7 checks, file-inventory comparison and injected-error probes in one GitHub-hosted `macos-26` job. Remove after collecting the comparison. |
 | `ci:windows-signing` | `release.yml` | Runs the release workflow's Windows prepare/sign jobs for a same-repository PR, verifies Authenticode, and uploads `windows-signed-installer-pr`. The protected job receives the staged archive without checking out source or installing project dependencies. PR events cannot run `publish-release-assets`. Add the label only for a reviewed signing change, temporarily allow `refs/pull/<number>/merge` in the environment, and remove that rule after validation. |
 
 If another label changes workflow behavior, document it here in the same change.
+
+## Changed-file scope
+
+Both classifiers diff the checked-out PR merge against its verified base parent.
+On main they compare the push's before and after commits. Git reports renames
+as deletions and additions. Missing history, forced pushes, release branches
+and manual dispatches select full coverage.
+
+| Change | Validation |
+|---|---|
+| Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, shipped changelog, distribution runbooks and manifests used by tests also select the app checks. Removing a local target linked from a release README selects unit coverage. |
+| App unit tests only | Lint, build, Linux and Windows units, Windows clipboard smoke. |
+| Ordinary app TypeScript or renderer CSS on a PR | Vitest import-related tests plus source-reading guards. Deletes, unfamiliar inputs and oversized selections run the full workspace. Main runs full units for product changes. |
+| Renderer-only PR | Full Linux E2E. macOS and Windows retain platform-specific checks, including clipboard, keyboard shortcuts and macOS visual regression. Portable editor/library specs run on Linux. |
+| Edits to individual E2E specs on a PR | Each host runs the changed specs alongside the smoke spec, so edits to platform guards take effect in the same PR. Linux omits its disabled visual golden suite. Changes to the smoke spec, fixtures or config select the full suite. |
+| Known macOS or Windows helper sources only | E2E on the owning platform. Unknown helpers and shared runtime changes select all platforms. |
+| Native transport | The Rust format, Clippy and lifecycle matrix runs for crate/build configuration and unknown top-level changes. |
+
+The required Desktop E2E check compares each platform's job result with the
+classifier's selection and also gates the Windows lint/build/unit job. Missing
+selected jobs fail. The retry report expects the same selected slices.
 
 ## Dependency caches
 
@@ -34,8 +56,8 @@ macOS jobs use standard GitHub-hosted `macos-26` Apple Silicon runners,
 with a fresh VM per job. The isolated Apple caption helper compile uses
 `xcode-27` with stable Xcode 27.2. Preview and release preparation verify its
 commit, SHA-256 and Mach-O slices before packaging. macOS E2E, previews and
-opt-in compiler benchmarks run for fork PRs too. The Desktop E2E gate requires macOS on every code-impacting
-PR. Their configure-nodejs steps and release preparation use default
+opt-in compiler benchmarks run for fork PRs too. Fork and same-repository PRs
+use the same test scope. Their configure-nodejs steps and release preparation use default
 Actions-backed pnpm-store and Electron-download caching, frozen-install on
 every run, and do not use completed-tree mode or a persistent local store.
 Signing consumes only a verified artifact in an isolated workspace and does
@@ -47,6 +69,15 @@ Windows preview/release and Linux release jobs retain default store caching and
 normal lifecycle installation; their runner images and packaging environments
 differ from CI's completed-tree producers. The privileged Dependabot metadata job retains its
 uncached `--ignore-scripts` install and never reads or writes these trees.
+
+CI caches the host Rust relay separately from the install tree. Main pushes
+save the binary after a successful build and version probe. PRs restore an
+exact key for the tracked Rust inputs, root and desktop native build commands,
+build scripts, compiler, Cargo, runner
+OS, architecture and image version. A hit verifies the binary checksum and
+runs the Cargo license check. A miss or damaged binary takes the source build
+path. Swift and C++ helpers still build on the host. Signing and release
+workflows build their own artifacts.
 
 ## Public distribution-source audit
 
@@ -114,8 +145,12 @@ filters are checked before execution; Playwright uses its generated failed IDs.
 
 `ci-flake-report-<attempt>/flake-report.json` consolidates the initial failures
 and retry outcomes. Windows unit lane 2 is the native clipboard smoke test;
-lane 1 is the full unit selection. Missing and incomplete slices are explicit
+lane 1 is the planned unit selection. Missing and incomplete slices are explicit
 and fail the report job. A partial job rerun has a new attempt number, so its
-report also identifies slices missing from that attempt. Detailed first and
-retry reports and Playwright diagnostics remain in the per-job artifacts.
+report also identifies slices missing from that attempt. Failing unit jobs and
+E2E first-attempt failures retain detailed diagnostics.
+Clean E2E jobs upload their compact slice. Each E2E slice records its initial
+discovery mode and spec files. Unit slices distinguish full discovery, related
+tests and fallback to full discovery, with the selected files for related and
+clipboard smoke runs. Size-limit fallbacks retain the reason and the changed input count.
 An entirely cancelled workflow cannot guarantee a consolidated artifact.

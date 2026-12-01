@@ -35,6 +35,8 @@ describe("Vitest retry name oracle", () => {
       expect(first.result.status).toBe(1);
       const plan = planUnitRetry(first.report, 20);
       expect(plan.tests).toHaveLength(3);
+      for (const test of plan.tests) expect(test.failure.message).toMatch(/expected/i);
+      expect(first.result.stderr).toContain("Vitest failure observed");
       for (const [index, test] of plan.tests.entries()) {
         const pattern = unitRetryNamePattern([test]);
         const retry = run("retry", `retry-${index}`, pattern);

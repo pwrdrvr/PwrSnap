@@ -231,7 +231,7 @@ private func runClassify() async {
     }
     // Fresh on-device session with no tools, no transcript persistence, no cloud fallback.
     let session = LanguageModelSession(model: model, tools: [], instructions: classifyInstructions)
-    let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 768)
+    let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 768)
     let response = try await session.respond(
       to: lines.joined(separator: "\n"),
       generating: PairVerdictBatch.self,

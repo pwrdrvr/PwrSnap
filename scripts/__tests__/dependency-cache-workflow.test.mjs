@@ -91,6 +91,10 @@ describe("CI dependency cache contract", () => {
   });
 
   test.each(["test", "windows"])("%s exposes pnpm binaries to selected unit tests", (job) => {
+    for (const [key, variable] of [["related", "PWRSNAP_RELATED_FILES"], ["unit_scope", "PWRSNAP_UNIT_SCOPE"]]) {
+      expect(jobs.changes).toContain(key + ": ${{ steps.classify.outputs." + key + " }}");
+      expect(jobs[job]).toContain(variable + ": ${{ needs.changes.outputs." + key + " }}");
+    }
     expect(jobs[job]).toContain("run: pnpm exec node scripts/ci/run-unit-selection.mjs");
   });
 

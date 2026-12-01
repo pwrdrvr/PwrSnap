@@ -21,11 +21,11 @@ and manual dispatches select full coverage.
 
 | Change | Validation |
 |---|---|
-| Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, distribution runbooks and manifests used by tests also select the app checks. |
+| Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, shipped changelog, distribution runbooks and manifests used by tests also select the app checks. Removing a local target linked from a release README selects unit coverage. |
 | App unit tests only | Lint, build, Linux and Windows units, Windows clipboard smoke. |
 | Ordinary app TypeScript or renderer CSS on a PR | Vitest import-related tests plus source-reading guards. Deletes, unfamiliar inputs and oversized selections run the full workspace. Main runs full units for product changes. |
 | Renderer-only PR | Full Linux E2E. macOS and Windows retain platform-specific checks, including clipboard, keyboard shortcuts and macOS visual regression. Portable editor/library specs run on Linux. |
-| Edits to individual E2E specs on a PR | Playwright runs the named specs on the union of their supported CI platforms. Unclassified specs run on every host. Selections with unknown platform support or a conditional executable also run the smoke spec. Changes to the smoke spec, fixtures or config select the full suite. |
+| Edits to individual E2E specs on a PR | Each host runs the changed specs alongside the smoke spec, so edits to platform guards take effect in the same PR. Linux omits its disabled visual golden suite. Changes to the smoke spec, fixtures or config select the full suite. |
 | Known macOS or Windows helper sources only | E2E on the owning platform. Unknown helpers and shared runtime changes select all platforms. |
 | Native transport | The Rust format, Clippy and lifecycle matrix runs for crate/build configuration and unknown top-level changes. |
 
@@ -152,5 +152,5 @@ E2E first-attempt failures retain detailed diagnostics.
 Clean E2E jobs upload their compact slice. Each E2E slice records its initial
 discovery mode and spec files. Unit slices distinguish full discovery, related
 tests and fallback to full discovery, with the selected files for related and
-clipboard smoke runs.
+clipboard smoke runs. Size-limit fallbacks retain the reason and the changed input count.
 An entirely cancelled workflow cannot guarantee a consolidated artifact.

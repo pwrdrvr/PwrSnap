@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { expect, it } from "vitest";
+import { join, posix } from "node:path";
+import { expect, it, vi } from "vitest";
 import { portableRendererSpecs } from "../../apps/desktop/playwright.config.ts";
 import { classify, scopeEvent } from "./change-scope.mjs";
+import { unitSelection } from "./run-unit-selection.mjs";
 import { expectedSlices } from "./flake-report.mjs";
 
 // Each fixture lists the jobs that own the path. Adding a second path must
@@ -88,35 +89,84 @@ it("compares actual Git trees, including both ends of a rename, with full covera
       check({ ...pr, head: { sha: base } }), scopeEvent({}, "workflow_dispatch", "", after, git)]) {
       expect(plan).toEqual(classify([]));
     }
+    mkdirSync(join(dir, "docs/windows/winget"), { recursive: true });
+    writeFileSync(join(dir, "README.md"), "[Guide](docs/guide.md#usage)");
+    for (const file of ["docs/windows/README.md", "docs/windows/winget/README.md"]) writeFileSync(join(dir, file), "");
+    git(["add", "."]);
+    git(["-c", "commit.gpgSign=false", "commit", "-qm", "link to guide"]);
+    const beforeRemoval = git(["rev-parse", "HEAD"]);
+    git(["mv", "docs/guide.md", "docs/renamed.md"]);
+    git(["-c", "commit.gpgSign=false", "commit", "-qm", "rename checked target"]);
+    const removal = git(["rev-parse", "HEAD"]);
+    expect(scopeEvent({ before: beforeRemoval, after: removal }, "push", "refs/heads/main", removal, git)).toMatchObject({
+      code: true, windows: true, linux_e2e: false, macos_e2e: false, windows_e2e: false, transport: false,
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-it("schedules the union of runnable spec platforms and preserves a runnable fallback", () => {
-  const owners = [
-    ["library-window-state", ["windows"]],
-    ["window-picker-windows", ["windows"]],
-    ["library-window-sizing", ["macos"]],
-    ["clipboard-paste", ["macos"]],
-    ["visual-regression", ["macos"]],
-    ["sizzle-mcp", ["macos"]],
-    ["thumbnail-extension-cli", ["macos"]],
-    ["region-capture", ["windows"]],
-    ["float-over-visibility", ["macos", "windows"]],
-    ["new-spec-with-runtime-skips", ["linux", "macos", "windows"]],
-  ];
-  for (const [a, aHosts] of owners) for (const [b, bHosts] of owners) {
-    const names = [...new Set([a, b])].map((name) => name + ".spec.ts");
-    const entries = names.map((name) => ({ path: "apps/desktop/e2e/" + name, status: "M" }));
-    const plan = classify(entries, { pullRequest: true });
-    for (const os of ["linux", "macos", "windows"]) {
-      expect(plan[os + "_e2e"], names.join(",") + " on " + os).toBe([...aHosts, ...bHosts].includes(os));
-    }
-    expect(plan.e2e_selection).toEqual(expect.arrayContaining(names));
-    const needsSmoke = [a, b].some((name) => ["sizzle-mcp", "thumbnail-extension-cli", "new-spec-with-runtime-skips"].includes(name));
-    expect(plan.e2e_selection.includes("smoke.spec.ts")).toBe(needsSmoke);
+it("runs each edited spec on every host on which CI permits that file", async () => {
+  const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+  const linuxJob = workflow.split("\n  desktop-e2e:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  const flag = linuxJob.match(/PWRSNAP_E2E_SKIP_LINUX_VISUAL_REGRESSION: "(\d+)"/)?.[1];
+  let linuxIgnore;
+  try {
+    vi.stubEnv("PWRSNAP_E2E_SKIP_LINUX_VISUAL_REGRESSION", flag);
+    vi.stubEnv("PWRSNAP_E2E_SELECTION", "full");
+    vi.resetModules();
+    linuxIgnore = (await import("../../apps/desktop/playwright.config.ts")).default.testIgnore;
+  } finally {
+    vi.unstubAllEnvs();
   }
+  const directory = "apps/desktop/e2e";
+  for (const name of readdirSync(directory).filter((file) => file.endsWith(".spec.ts"))) {
+    const plan = classify([{ path: directory + "/" + name, status: "M" }], { pullRequest: true });
+    // Linux CI explicitly ignores the visual golden file in Playwright config.
+    // All other exclusions belong to the edited spec and may change in this PR.
+    expect(plan.linux_e2e, name).toBe(!linuxIgnore.some((pattern) => posix.matchesGlob(directory + "/" + name, pattern)));
+    expect(plan.macos_e2e, name).toBe(true);
+    expect(plan.windows_e2e, name).toBe(true);
+    expect(plan.e2e_selection, name).toEqual(name === "smoke.spec.ts" ? "full" : [name, "smoke.spec.ts"]);
+  }
+});
+
+it("selects units for the shipped changelog and removal of any real release-document link target", () => {
+  const docs = ["README.md", "docs/windows/README.md", "docs/windows/winget/README.md"];
+  const targets = new Set();
+  for (const file of docs) {
+    for (const match of readFileSync(file, "utf8").matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
+      const target = match[1].split("#")[0];
+      if (target && !/^(https?:|mailto:)/.test(target)) targets.add(posix.join(posix.dirname(file), target));
+    }
+  }
+  expect(targets).toContain("docs/third-party-license-notices.md");
+  for (const pullRequest of [false, true]) {
+    for (const path of targets) {
+      expect(classify([{ path, status: "D" }], { pullRequest }), path).toMatchObject({ code: true, windows: true, related: [] });
+    }
+    for (const status of ["A", "M", "D"]) {
+      expect(classify([{ path: "CHANGELOG.md", status }], { pullRequest })).toMatchObject({ code: true, windows: true, related: [] });
+    }
+  }
+});
+
+it("preserves related-discovery limits without exporting the rejected paths", () => {
+  const check = (count, padding, reason) => {
+    const entries = Array.from({ length: count }, (_, i) => ({
+      status: "M", path: "packages/shared/src/" + "a".repeat(padding) + i + ".ts",
+    }));
+    const plan = classify(entries, { pullRequest: true });
+    const selection = unitSelection(plan.related, plan.unit_scope);
+    expect(selection.mode).toBe(reason ? "full-fallback" : "related");
+    expect(selection.changedInputs).toBe(count);
+    expect(selection.reason).toBe(reason);
+    expect(plan.related).toHaveLength(reason ? 0 : count);
+    if (reason) expect(JSON.stringify(plan).length).toBeLessThan(500);
+  };
+  check(101, 0, "file-count-limit");
+  check(80, 100, "path-size-limit");
+  check(100, 0);
 });
 
 it("validates every shipped sizzle resource, including additions and removals", () => {

@@ -34,6 +34,7 @@ describe("CI completion reporters", () => {
 
   it("requires exactly the Vitest modules selected by the lane's sequencer", async () => {
     vi.stubEnv("PWRSNAP_UNIT_SELECTION", "related");
+    vi.stubEnv("PWRSNAP_UNIT_SCOPE", JSON.stringify({ changedInputs: 1 }));
     vi.stubEnv("PWRSNAP_WINDOWS_NATIVE_CLIPBOARD_SMOKE", "0");
     for (let mask = 1; mask < 16; mask++) {
       const destination = reportFile();
@@ -58,7 +59,7 @@ describe("CI completion reporters", () => {
       reporter.onTestRunEnd(modules, [], "passed");
       const report = JSON.parse(readFileSync(destination, "utf8"));
       expect(report.complete).toBe(true);
-      expect(report.selection).toEqual({ mode: "related", files: selected.map((s) => "specs/" + path.basename(s.moduleId)) });
+      expect(report.selection).toEqual({ mode: "related", changedInputs: 1, files: selected.map((s) => "specs/" + path.basename(s.moduleId)) });
       reporter.finished.pop();
       reporter.onTestRunEnd(modules, [], "passed");
       expect(JSON.parse(readFileSync(destination, "utf8")).complete).toBe(false);

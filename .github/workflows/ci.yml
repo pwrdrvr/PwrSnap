@@ -56,6 +56,7 @@ jobs:
       windows_e2e: ${{ steps.classify.outputs.windows_e2e }}
       ffmpeg: ${{ steps.classify.outputs.ffmpeg }}
       related: ${{ steps.classify.outputs.related }}
+      unit_scope: ${{ steps.classify.outputs.unit_scope }}
       e2e_selection: ${{ steps.classify.outputs.e2e_selection }}
     steps:
       # Docs-only PRs skip Lint, so the instruction-size guard runs here,
@@ -72,6 +73,7 @@ jobs:
             scripts/check-nested-agent-instructions-size.mjs
             scripts/ci/change-scope.mjs
             scripts/lib/cli-entrypoint.mjs
+            scripts/lib/release-document-links.mjs
           sparse-checkout-cone-mode: false
 
       - name: Check root AGENTS.md size
@@ -239,6 +241,7 @@ jobs:
         env:
           PWRSNAP_CI_TEST_REPORT: ${{ github.workspace }}/.local/ci/retry/unit-first.json
           PWRSNAP_RELATED_FILES: ${{ needs.changes.outputs.related }}
+          PWRSNAP_UNIT_SCOPE: ${{ needs.changes.outputs.unit_scope }}
         run: pnpm exec node scripts/ci/run-unit-selection.mjs
 
       - name: Verify unit selection completed
@@ -616,6 +619,7 @@ jobs:
         env:
           PWRSNAP_CI_TEST_REPORT: ${{ github.workspace }}/.local/ci/retry/unit-first.json
           PWRSNAP_RELATED_FILES: ${{ needs.changes.outputs.related }}
+          PWRSNAP_UNIT_SCOPE: ${{ needs.changes.outputs.unit_scope }}
         run: pnpm exec node scripts/ci/run-unit-selection.mjs
 
       - name: Verify unit selection completed

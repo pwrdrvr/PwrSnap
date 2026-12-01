@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { hostKey } from "./mcp-host-cache.mjs";
+import { checkoutKey, hostKey } from "./mcp-host-cache.mjs";
 
 it("invalidates the exact cache identity when any build input changes", () => {
   const context = { tree: "source", compiler: "rustc", cargo: "cargo", image: "image", os: "os", arch: "arch" };
@@ -39,15 +39,22 @@ it("accepts the sealed host executable and refuses missing, stale or corrupted c
 it("invalidates the production key when either tracked build:native entry point changes", () => {
   const dir = mkdtempSync(join(tmpdir(), "pwrsnap-relay-input-"));
   const git = (...args) => execFileSync("git", args, { cwd: dir });
-  const output = join(dir, "key-output");
-  function key() {
-    writeFileSync(output, "");
-    execFileSync(process.execPath, [resolve("scripts/ci/mcp-host-cache.mjs"), "key"], {
-      cwd: dir, env: { ...process.env, ImageVersion: "fixture", RUNNER_OS: "fixture",
-        RUNNER_ARCH: "fixture", GITHUB_OUTPUT: output }
-    });
-    return readFileSync(output, "utf8").trim();
+  const cargoHome = join(dir, "isolated cargo");
+  const bin = join(cargoHome, "bin");
+  const cargo = join(bin, process.platform === "win32" ? "cargo.exe" : "cargo");
+  const env = { PATH: join(dir, "empty path"), CARGO_HOME: cargoHome,
+    ImageVersion: "fixture", RUNNER_OS: "fixture", RUNNER_ARCH: "fixture" };
+  // Model a toolchain installed only under CARGO_HOME. Both probes must use
+  // the resolver's environment, and the checkout's tracked inputs are real.
+  function runRust(command, args, options) {
+    expect(options.cwd).toBe(dir);
+    if (options.env.PATH.split(delimiter)[0] === bin) {
+      if (command === cargo && ["--version", "-V"].includes(args[0])) return { status: 0, stdout: "cargo fixture" };
+      if (command === "rustc" && args[0] === "-vV") return { status: 0, stdout: "rustc fixture" };
+    }
+    return { error: Object.assign(new Error("fixture tool missing"), { code: "ENOENT" }) };
   }
+  const key = () => checkoutKey(dir, env, runRust);
   function commit() {
     git("add", "apps", "crates", "package.json");
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgSign=false", "commit", "-qm", "fixture");

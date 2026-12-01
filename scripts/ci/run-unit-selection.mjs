@@ -3,23 +3,25 @@ import { resolve } from "node:path";
 import { testArguments } from "../check-changed.mjs";
 import { isCliEntrypoint } from "../lib/cli-entrypoint.mjs";
 
-export function unitSelection(files) {
+export function unitSelection(files, scope = { changedInputs: files.length }) {
+  const fullArgs = ["run", "--config", "vitest.workspace.ts"];
+  if (!files.length) return { ...scope, mode: scope.reason ? "full-fallback" : "full", args: fullArgs };
   const selection = testArguments(files);
-  // Use Node directly: cmd.exe caps command lines at 8191 characters.
-  // A selection too large for CreateProcess gets the full run on either OS.
-  if (selection[2] === "related" && selection.join(" ").length < 28000) {
-    return { mode: "related", args: selection.slice(2) };
-  }
-  return { mode: files.length ? "full-fallback" : "full", args: ["run", "--config", "vitest.workspace.ts"] };
+  if (selection[2] !== "related") return { ...scope, mode: "full-fallback", reason: "unsupported-input", args: fullArgs };
+  // Use Node directly to bypass cmd.exe's 8191-character limit. Leave room
+  // for the executable path and reporter options under the CreateProcess limit.
+  if (selection.join(" ").length >= 28000) return { ...scope, mode: "full-fallback", reason: "command-length-limit", args: fullArgs };
+  return { ...scope, mode: "related", args: selection.slice(2) };
 }
 
 if (isCliEntrypoint(import.meta.url)) {
   const files = JSON.parse(process.env.PWRSNAP_RELATED_FILES);
-  const { args, mode } = unitSelection(files);
-  console.log("Unit selection:", mode, "for", files.length, "changed inputs");
+  const scope = process.env.PWRSNAP_UNIT_SCOPE ? JSON.parse(process.env.PWRSNAP_UNIT_SCOPE) : undefined;
+  const { args, mode, ...details } = unitSelection(files, scope);
+  console.log("Unit selection:", mode, details);
   const result = spawnSync(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), ...args,
     "--reporter=default", "--reporter=./scripts/ci/vitest-ci-reporter.mjs"], {
-    stdio: "inherit", env: { ...process.env, PWRSNAP_UNIT_SELECTION: mode },
+    stdio: "inherit", env: { ...process.env, PWRSNAP_UNIT_SELECTION: mode, PWRSNAP_UNIT_SCOPE: JSON.stringify(details) },
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

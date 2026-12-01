@@ -2,25 +2,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { describe, expect, test } from "vitest";
 import { BUNDLED_FFMPEG } from "../../../scripts/generate-third-party-licenses.mjs";
+import { localLinkTargets, releaseReadmes } from "../../../scripts/lib/release-document-links.mjs";
 import { WINDOWS_ALIAS_NAMES } from "./windows-release-artifacts.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
 
 function read(path) {
   return readFileSync(resolve(repoRoot, path), "utf8");
-}
-
-function expectLocalMarkdownLinksToExist(path) {
-  const sourcePath = resolve(repoRoot, path);
-  const missing = [];
-
-  for (const match of read(path).matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
-    const target = match[1].split("#", 1)[0];
-    if (/^(?:https?:|mailto:)/.test(target) || target.length === 0) continue;
-    if (!existsSync(resolve(dirname(sourcePath), target))) missing.push(target);
-  }
-
-  expect(missing, `${path} has missing local Markdown links`).toEqual([]);
 }
 
 describe("Windows release configuration", () => {
@@ -547,12 +535,9 @@ describe("Windows release configuration", () => {
       expect(windowsReadme).not.toContain(protectedDetail);
     }
 
-    for (const path of [
-      "README.md",
-      "docs/windows/README.md",
-      "docs/windows/winget/README.md",
-    ]) {
-      expectLocalMarkdownLinksToExist(path);
+    for (const path of releaseReadmes) {
+      const missing = localLinkTargets(path, read(path)).filter((target) => !existsSync(resolve(repoRoot, target)));
+      expect(missing, path + " has missing local Markdown links").toEqual([]);
     }
   });
 

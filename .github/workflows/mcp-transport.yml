@@ -22,6 +22,7 @@ jobs:
           sparse-checkout: |
             scripts/ci/change-scope.mjs
             scripts/lib/cli-entrypoint.mjs
+            scripts/lib/release-document-links.mjs
           sparse-checkout-cone-mode: false
       - id: classify
         run: node scripts/ci/change-scope.mjs

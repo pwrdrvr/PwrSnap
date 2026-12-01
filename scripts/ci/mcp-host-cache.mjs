@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isCliEntrypoint } from "../lib/cli-entrypoint.mjs";
+import { resolveRustEnvironment } from "../lib/rust-environment.mjs";
 
 const hash = (data) => createHash("sha256").update(data).digest("hex");
 export const buildInputs = [
@@ -22,23 +23,34 @@ function nativeEntryPoints(file) {
   return [packageManager, scripts["prebuild:native"], scripts["build:native"], scripts["postbuild:native"]];
 }
 
+export function checkoutKey(cwd, env, runRust = spawnSync) {
+  const rust = resolveRustEnvironment({ cwd, env, run: runRust });
+  if (!rust) throw new Error("Cargo is unavailable for the native build");
+  const version = (tool, args) => {
+    const result = runRust(tool, args, { cwd, env: rust.env, encoding: "utf8" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(tool + " version probe failed: " + result.stderr);
+    return result.stdout.trim();
+  };
+  const tracked = execFileSync("git", ["ls-tree", "-r", "HEAD", "--", ...buildInputs], { cwd, encoding: "utf8" }).trim();
+  const entryPoints = ["package.json", "apps/desktop/package.json"].map((file) => nativeEntryPoints(join(cwd, file)));
+  return hostKey({ tree: JSON.stringify([tracked, ...entryPoints]),
+    compiler: version("rustc", ["-vV"]), cargo: version(rust.cargo, ["-V"]),
+    image: env.ImageVersion, os: env.RUNNER_OS, arch: env.RUNNER_ARCH });
+}
+
 if (isCliEntrypoint(import.meta.url)) {
   const dir = "apps/desktop/build/mcp";
   const binary = join(dir, process.platform === "win32" ? "pwrsnap-mcp.exe" : "pwrsnap-mcp");
   const checksum = join(dir, "host.sha256");
   const command = process.argv[2];
   if (command === "key") {
-    const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
     // A host without an image identity can still compile from source.
     if (!process.env.ImageVersion) {
       console.log("Runner image version unavailable, building the Rust helper locally.");
       process.exit(0);
     }
-    const tracked = run("git", ["ls-tree", "-r", "HEAD", "--", ...buildInputs]);
-    const tree = JSON.stringify([tracked, nativeEntryPoints("package.json"), nativeEntryPoints("apps/desktop/package.json")]);
-    const key = hostKey({ tree,
-      compiler: run("rustc", ["-vV"]), cargo: run("cargo", ["-V"]), image: process.env.ImageVersion,
-      os: process.env.RUNNER_OS, arch: process.env.RUNNER_ARCH });
+    const key = checkoutKey(process.cwd(), process.env);
     appendFileSync(process.env.GITHUB_OUTPUT, "key=" + key + "\n");
   } else if (command === "seal" || command === "verify") {
     const digest = hash(readFileSync(binary));

@@ -90,6 +90,10 @@ describe("CI dependency cache contract", () => {
     }
   });
 
+  test.each(["test", "windows"])("%s exposes pnpm binaries to selected unit tests", (job) => {
+    expect(jobs[job]).toContain("run: pnpm exec node scripts/ci/run-unit-selection.mjs");
+  });
+
   test("the reviewed action revision binds every invocation and completed cache", () => {
     expect(ci).toContain(`PWRSNAP_DEPENDENCY_CACHE_POLICY: pwrsnap-install-v1-${actionSha}`);
     for (const name of readdirSync(resolve(root, ".github/workflows"))) {

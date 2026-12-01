@@ -239,7 +239,7 @@ jobs:
         env:
           PWRSNAP_CI_TEST_REPORT: ${{ github.workspace }}/.local/ci/retry/unit-first.json
           PWRSNAP_RELATED_FILES: ${{ needs.changes.outputs.related }}
-        run: node scripts/ci/run-unit-selection.mjs
+        run: pnpm exec node scripts/ci/run-unit-selection.mjs
 
       - name: Verify unit selection completed
         id: unit-completion
@@ -616,7 +616,7 @@ jobs:
         env:
           PWRSNAP_CI_TEST_REPORT: ${{ github.workspace }}/.local/ci/retry/unit-first.json
           PWRSNAP_RELATED_FILES: ${{ needs.changes.outputs.related }}
-        run: node scripts/ci/run-unit-selection.mjs
+        run: pnpm exec node scripts/ci/run-unit-selection.mjs
 
       - name: Verify unit selection completed
         id: unit-completion

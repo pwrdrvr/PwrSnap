@@ -55,13 +55,14 @@ function coalesce(key: string, work: () => Promise<string>): Promise<string> {
 async function publishMedia(
   outPath: string,
   args: string[],
-  signal?: AbortSignal | undefined
+  signal?: AbortSignal | undefined,
+  silentWorkSec = 0
 ): Promise<string> {
   signal?.throwIfAborted();
   await mkdir(dirname(outPath), { recursive: true });
   const stagingPath = `${outPath}.${process.pid}.${randomUUID()}.partial${extname(outPath)}`;
   try {
-    await runAudioFfmpeg(["-y", "-loglevel", "error", ...args, stagingPath], { signal });
+    await runAudioFfmpeg(["-y", "-loglevel", "info", ...args, stagingPath], { signal, silentWorkSec });
     if (!(await fileExists(stagingPath))) {
       throw new AudioExtractError("ffmpeg_failed", "ffmpeg produced empty or invalid media");
     }
@@ -215,7 +216,7 @@ export async function extractVideoAudio(
         "-t", args.spans[args.spans.length - 1]!.end.toFixed(3), "-i", args.videoPath,
         "-vn", ...buildRecordingAudioSpanArgs(resolved, args.spans),
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"
-      ], signal);
+      ], signal, args.spans[args.spans.length - 1]!.end);
     }
     return publishMedia(outPath, [
       "-ss", args.startSec.toFixed(3), "-t", args.durationSec.toFixed(3), "-i", args.videoPath,

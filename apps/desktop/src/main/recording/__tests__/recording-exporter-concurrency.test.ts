@@ -292,6 +292,67 @@ describe("exportVideoRange concurrency", () => {
     await drainAllSpawns();
   });
 
+  test.each(["finishes", "stalls"])("fast-start may pass the packet deadline and then %s", async (outcome) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = Promise.allSettled([exportVideoRange(baseInput)]);
+      await waitForSpawnCount(1);
+      const child = spawnQueue[0]!.child;
+      child.kill = vi.fn(() => true);
+      statSize = 1024 ** 3;
+      child.stderr.emit("data", Buffer.from("[mp4 @ 123] Starting second pass: moving the moov "));
+      child.stderr.emit("data", Buffer.from("atom to the beginning of the file\n"));
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(child.kill).not.toHaveBeenCalled();
+      if (outcome === "stalls") {
+        await vi.advanceTimersByTimeAsync(2048_000);
+        expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      }
+      await resolveNextSpawn();
+      expect((await pending)[0]!.status).toBe(outcome === "stalls" ? "rejected" : "fulfilled");
+    } finally { vi.useRealTimers(); }
+  });
+
+  test("stalled MP4s release both slots and the same edit can retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stalled = Promise.allSettled([
+        exportVideoRange(baseInput),
+        exportVideoRange({ ...baseInput, preset: "low" })
+      ]);
+      const queued = exportVideoRange({ ...baseInput, preset: "high" });
+      await waitForSpawnCount(2);
+      const children = spawnQueue.splice(0);
+      for (const { child } of children) child.kill = vi.fn(() => true);
+      // Progress extends the deadline past its original expiration.
+      await vi.advanceTimersByTimeAsync(90_000);
+      for (const { child } of children) {
+        child.stdout.emit("data", Buffer.from("out_time_us=1000000\nprogress=continue\n"));
+      }
+      await vi.advanceTimersByTimeAsync(90_000);
+      for (const { child } of children) {
+        expect(child.kill).not.toHaveBeenCalled();
+        child.stdout.emit("data", Buffer.from("out_time_us=1000000\nprogress=continue\n"));
+      }
+      await vi.advanceTimersByTimeAsync(30_001);
+      for (const { child } of children) expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(spawnQueue).toHaveLength(0);
+      // One child confirms exit, one never acknowledges the kill.
+      children[0]!.child.emit("close", null);
+      await vi.advanceTimersByTimeAsync(5_001);
+      for (const result of await stalled) {
+        expect(result).toMatchObject({ status: "rejected", reason: { message: expect.stringMatching(/progress/) } });
+      }
+      expect(renameCalls).toHaveLength(0);
+      const retry = exportVideoRange(baseInput);
+      await resolveNextSpawn();
+      await resolveNextSpawn();
+      await Promise.all([queued, retry]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("in-flight de-dup: two concurrent calls for the same key share one spawn", async () => {
     // Fire both in parallel — the second should find the first's
     // in-flight Promise via `inFlightEncodes.get(key)` and await it

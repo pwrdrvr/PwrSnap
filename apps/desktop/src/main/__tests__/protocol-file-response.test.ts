@@ -20,11 +20,12 @@
 //   5. Bodies are streamed — the Response is constructed from a
 //      ReadableStream, not a copied ArrayBuffer.
 
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
 import { fileResponse } from "../protocol-file-response";
 
@@ -142,6 +143,67 @@ describe("whole-file responses", () => {
 });
 
 describe("range responses", () => {
+  test.skipIf(process.env.PWRSNAP_ELECTRON_PROTOCOL_TEST !== "1")("an abandoned Electron protocol range releases its file", async () => {
+    writeFileSync(join(dir, "response.mjs"), stripTypeScriptTypes(
+      readFileSync(join(__dirname, "../protocol-file-response.ts"), "utf8")
+    ));
+    const { default: electron } = await import("electron");
+    execFileSync(String(electron), ["--headless", "--disable-gpu", `--user-data-dir=${dir}`,
+      join(__dirname, "../../../scripts/electron-abandoned-range-probe.cjs"), dir],
+    { timeout: 20_000, stdio: "pipe" });
+  }, 25_000);
+
+  test("a seek superseded during file open delivers the cancellation to its reader", async () => {
+    const controller = new AbortController();
+    const res = await fileResponse(filePath, new Request("pwrsnap-capture://r/video", {
+      signal: controller.signal
+    }), { observer: { onOpenStarted: () => controller.abort() } });
+    await expect(res.arrayBuffer()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  test("abandoning an open media request releases the read before the next seek", async () => {
+    const path = join(dir, "large.mp4");
+    writeFileSync(path, Buffer.alloc(4 * 1024 * 1024));
+    for (const start of [0, 65_536, 131_072]) {
+      const controller = new AbortController();
+      const finished = vi.fn();
+      const res = await fileResponse(path, new Request("pwrsnap-capture://r/video", {
+        headers: { range: `bytes=${start}-` }, signal: controller.signal
+      }), { observer: { onReadFinished: finished } });
+      const reader = res.body!.getReader();
+      try {
+        await reader.read();
+        controller.abort();
+        await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(expect.objectContaining({
+          outcome: "cancelled", start
+        })));
+        expect(finished.mock.calls[0]![0].bytesRead).toBeLessThan(4 * 65_536);
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+  });
+
+  test("successive pulls deliver exactly the requested range, even across chunk boundaries", async () => {
+    const path = join(dir, "multi-chunk.mp4");
+    const bytes = Buffer.alloc(400_000);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+    writeFileSync(path, bytes);
+    const res = await fileResponse(path, req({ range: "bytes=999-399000" }));
+    expect(Buffer.from(await res.arrayBuffer()).equals(bytes.subarray(999, 399001))).toBe(true);
+  });
+
+  test("a replacement between pulls cannot splice two files into one response", async () => {
+    const path = join(dir, "replaced.mp4");
+    writeFileSync(path, Buffer.alloc(400_000));
+    const res = await fileResponse(path, req());
+    const reader = res.body!.getReader();
+    await reader.read();
+    renameSync(path, path + ".old");
+    writeFileSync(path, Buffer.alloc(400_000, 1));
+    await expect(reader.read()).rejects.toThrow("File changed");
+  });
+
   test("206 slice is correct and cache-control MATCHES the 200 policy", async () => {
     const res = await fileResponse(filePath, req({ range: "bytes=4-9" }), {
       cacheControl: "private, max-age=86400, immutable"

@@ -347,6 +347,9 @@ export function VideoStage({
         ? null
         : nextPlayableVideoTime(segmentsRef.current, el.currentTime);
     const target = next ?? r.start;
+    // A network or decoder error sticks to this resource selection.
+    // Retry on an explicit Play, carrying the edited position across load().
+    if (el.error) el.load();
     if (target !== el.currentTime) el.currentTime = target;
     el.playbackRate = 1;
     // Publish the snap BEFORE handing off to the element. If `play()`

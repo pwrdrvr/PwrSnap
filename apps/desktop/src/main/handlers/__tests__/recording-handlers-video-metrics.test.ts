@@ -156,11 +156,14 @@ describe("video:presetMetrics", () => {
     };
     record.video!.avatar = { ...DEFAULT_AVATAR_STYLE };
     mocks.capture = record;
-    const segmentsKey = exportSegmentsKey({ record, spans: segments });
-    mocks.lookupExport.mockImplementation((key) =>
-      (key as { segmentsKey: string }).segmentsKey === segmentsKey
-        ? { byteSize: 12345 } : null
-    );
+    const keys = {
+      mp4: exportSegmentsKey({ record, spans: segments, format: "mp4" }),
+      gif: exportSegmentsKey({ record, spans: segments, format: "gif" })
+    };
+    mocks.lookupExport.mockImplementation((key) => {
+      const { format, segmentsKey } = key as { format: keyof typeof keys; segmentsKey: string };
+      return keys[format] === segmentsKey ? { byteSize: 12345 } : null;
+    });
     const cached = await mp4Metrics({ segments });
     expect([...cached.values()]).toHaveLength(6);
     for (const metric of cached.values()) {

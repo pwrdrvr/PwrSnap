@@ -291,3 +291,53 @@ test("an overflowing split is rejected locally with feedback and no persistence 
   act(() => vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS + 1));
   expect(dispatched).toEqual([]);
 });
+
+test("supports 120+ undo steps across a multi-cut session and flushes persistence on reopen", async () => {
+  const durationSec = 300;
+  let current: VideoRange[] = [{ start: 0, end: durationSec }];
+  mount({ captureId: "cap-long", durationSec, persistedRange: { start: 0, end: durationSec }, persistedSegments: current });
+  // Make 115 sequential filler cuts — exceeding the old 100-entry undo cap.
+  for (let i = 0; i < 115; i += 1) {
+    const cutStart = 1 + i * 2.5;
+    const cutEnd = cutStart + 0.4;
+    const last = current[current.length - 1]!;
+    current = [...current.slice(0, -1), { start: last.start, end: cutStart }, { start: cutEnd, end: durationSec }];
+    act(() => latest!.setSegments(current, true));
+  }
+  expect(latest!.segments).toHaveLength(116);
+
+  // Unmount (closing capture before debounce fires) flushes persistence immediately.
+  act(() => root!.unmount());
+  root = null;
+  expect(dispatched).toHaveLength(1);
+  const persisted = (dispatched[0]!.req as { keep: VideoRange[] }).keep;
+  expect(persisted).toHaveLength(116);
+
+  // Reopen with persisted segments — exact cuts survive.
+  mount({
+    captureId: "cap-long",
+    durationSec,
+    persistedRange: { start: 0, end: durationSec },
+    persistedSegments: persisted
+  });
+  expect(latest!.segments).toEqual(persisted);
+
+  // Also verify 115 undos in one session restore the full clip.
+  dispatched.length = 0;
+  act(() => root!.unmount());
+  root = null;
+  current = [{ start: 0, end: durationSec }];
+  mount({ captureId: "cap-undo", durationSec, persistedRange: { start: 0, end: durationSec }, persistedSegments: current });
+  for (let i = 0; i < 115; i += 1) {
+    const cutStart = 1 + i * 2.5;
+    const cutEnd = cutStart + 0.4;
+    const last = current[current.length - 1]!;
+    current = [...current.slice(0, -1), { start: last.start, end: cutStart }, { start: cutEnd, end: durationSec }];
+    act(() => latest!.setSegments(current, true));
+  }
+  for (let i = 0; i < 115; i += 1) {
+    act(() => latest!.undo());
+  }
+  expect(latest!.segments).toEqual([{ start: 0, end: durationSec }]);
+  expect(latest!.canUndo).toBe(false);
+});

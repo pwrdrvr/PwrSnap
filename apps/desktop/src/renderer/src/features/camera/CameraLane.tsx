@@ -49,13 +49,18 @@ type Drag = { pointerId: number; startX: number; start: number; moved: boolean }
 export function CameraLane({
   lane,
   durationSec,
-  width
+  width,
+  viewStartSec = 0,
+  viewEndSec = durationSec
 }: {
   readonly lane: CameraLaneModel;
   readonly durationSec: number;
   readonly width: number;
+  readonly viewStartSec?: number | undefined;
+  readonly viewEndSec?: number | undefined;
 }): ReactElement {
   const { track, style } = lane;
+  const viewSpan = Math.max(0.001, viewEndSec - viewStartSec);
   const strip = useCameraStrip(
     lane.captureId,
     track,
@@ -65,7 +70,8 @@ export function CameraLane({
   const drag = useRef<Drag | null>(null);
   const sync = draftSync ?? style.syncOffsetSec ?? 0;
   const startSec = track.offsetSec + sync;
-  const frac = (sec: number): number => Math.max(0, Math.min(durationSec, sec)) / durationSec;
+  const frac = (sec: number): number =>
+    Math.max(0, Math.min(1, (Math.max(0, Math.min(durationSec, sec)) - viewStartSec) / viewSpan));
   const pct = (sec: number): string => `${Math.round(frac(sec) * 10000) / 100}%`;
   const fromRight = (sec: number): string => `${Math.round((1 - frac(sec)) * 10000) / 100}%`;
   const left = pct(startSec);
@@ -97,7 +103,7 @@ export function CameraLane({
     const dx = e.clientX - d.startX;
     if (!d.moved && Math.abs(dx) < 3) return;
     d.moved = true;
-    const next = d.start + (dx / width) * durationSec;
+    const next = d.start + (dx / width) * viewSpan;
     const clamped = Math.max(-PRESENTER_SYNC_LIMIT_SEC, Math.min(PRESENTER_SYNC_LIMIT_SEC, next));
     // Whole frames, so a drag and the ‹ › buttons land on the same values.
     setDraftSync(Math.round(clamped * 30) / 30);

@@ -32,8 +32,13 @@ export type VideoTransportProps = {
   onToggleLoop: () => void;
   /** The recording's presenter (camera track). Omitted → no button. */
   presenter?: { visible: boolean; onToggle: () => void } | undefined;
+  /** Mark a cut start, then cut to playhead on second press (`C`). */
+  onMarkCut?: (() => void) | undefined;
+  cutMarkActive?: boolean | undefined;
   /** Split at the playhead. Omitted → no split button. */
   onSplit?: (() => void) | undefined;
+  /** Preview the active/nearest cut join (`P`). Omitted when uncut. */
+  onAuditionJoin?: (() => void) | undefined;
   onToggleMute: () => void;
   onVolumeChange: (next: number) => void;
   onFullscreen: () => void;
@@ -89,7 +94,9 @@ export function VideoTransport(props: VideoTransportProps): ReactElement {
   // app's fast one (lib/useFastTooltip), not `title`.
   const playTip = tipLines(keyHints.play);
   const stepTip = tipLines(keyHints.step);
+  const markCutTip = tipLines(keyHints.markCut);
   const splitTip = tipLines(keyHints.split);
+  const auditionTip = tipLines(keyHints.audition);
   const loopTip = tipLines(`${keyHints.loop} · ${keyHints.trim}`);
   return (
     <div className="psl__vt" role="toolbar" aria-label="Video transport" data-testid="video-transport">
@@ -169,6 +176,38 @@ export function VideoTransport(props: VideoTransportProps): ReactElement {
         </button>
       )}
 
+      {props.onMarkCut !== undefined && (
+        <button
+          type="button"
+          className={`psl__vt-btn${props.cutMarkActive ? " is-on" : ""}`}
+          data-tip={markCutTip.first}
+          data-tip-detail={markCutTip.rest}
+          aria-label={props.cutMarkActive ? "Complete cut range" : "Mark cut range"}
+          aria-pressed={props.cutMarkActive === true}
+          onMouseDown={keepFocus}
+          onClick={props.onMarkCut}
+          data-testid="video-transport-cut"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 4v16" />
+            <path d="M19 4v16" />
+            <path d="M9 9l6 6" />
+            <path d="M15 9l-6 6" />
+          </svg>
+          <span className="psl__vt-btn-label">{props.cutMarkActive ? "end cut" : "cut"}</span>
+        </button>
+      )}
+
       {props.onSplit !== undefined && (
         <button
           type="button"
@@ -198,6 +237,36 @@ export function VideoTransport(props: VideoTransportProps): ReactElement {
             <path d="M8.12 8.12L12 12" />
           </svg>
           <span className="psl__vt-btn-label">split</span>
+        </button>
+      )}
+
+      {props.onAuditionJoin !== undefined && (
+        <button
+          type="button"
+          className="psl__vt-btn"
+          data-tip={auditionTip.first}
+          data-tip-detail={auditionTip.rest}
+          aria-label="Preview cut join"
+          onMouseDown={keepFocus}
+          onClick={props.onAuditionJoin}
+          data-testid="video-transport-audition"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M10 9l5 3-5 3V9z" fill="currentColor" stroke="none" />
+          </svg>
+          <span className="psl__vt-btn-label">join</span>
         </button>
       )}
 

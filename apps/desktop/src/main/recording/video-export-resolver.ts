@@ -18,7 +18,11 @@ import type {
 } from "@pwrsnap/shared";
 import { getCaptureById } from "../persistence/captures-repo";
 import { resolveExportAudio } from "./mp4-export-audio";
-import { exportVideoRange } from "./recording-exporter";
+import {
+  exportVideoRange,
+  lookupVerifiedCachedExport,
+  videoExportCacheKey
+} from "./recording-exporter";
 import { resolveVideoExportSpans } from "./video-export-spans";
 
 export type ResolvedVideoExport = {
@@ -34,13 +38,22 @@ export type ResolvedVideoExport = {
   record: CaptureRecord;
   /** The video metadata block. Same rationale as `record`. */
   video: VideoCaptureMetadata;
+  /** Canonical #858 cache identity for the resolved export coordinates. */
+  cacheKey: string;
 };
 
 export type ResolveVideoExportError =
   | { kind: "invalid_segments"; message: string }
   | { kind: "not_found" }
   | { kind: "not_a_video" }
-  | { kind: "audio_track_missing"; track: "system" | "microphone" };
+  | { kind: "audio_track_missing"; track: "system" | "microphone" }
+  | { kind: "stale"; expectedCacheKey: string; actualCacheKey: string }
+  | { kind: "not_cached" };
+
+export type ResolveVideoExportOptions = {
+  /** Force cache-only resolution even when `coords.cacheOnly` is omitted. */
+  readonly cacheOnly?: boolean | undefined;
+};
 
 /**
  * Lookup + normalize + encode pipeline for the per-preset video
@@ -50,7 +63,8 @@ export type ResolveVideoExportError =
  * and surface `kind: "render"` errors.
  */
 export async function resolveVideoExport(
-  coords: VideoExportCoordinates
+  coords: VideoExportCoordinates,
+  options?: ResolveVideoExportOptions
 ): Promise<{ ok: true; value: ResolvedVideoExport } | { ok: false; error: ResolveVideoExportError }> {
   const record = getCaptureById(coords.captureId);
   if (record === null || record.deleted_at !== null) {
@@ -82,6 +96,41 @@ export async function resolveVideoExport(
     }
   }
 
+  const cacheKey = videoExportCacheKey({
+    record,
+    format: coords.format,
+    preset: coords.preset,
+    range,
+    spans,
+    audio: effectiveAudio
+  });
+  if (coords.expectedCacheKey !== undefined && coords.expectedCacheKey !== cacheKey) {
+    return {
+      ok: false,
+      error: {
+        kind: "stale",
+        expectedCacheKey: coords.expectedCacheKey,
+        actualCacheKey: cacheKey
+      }
+    };
+  }
+
+  const cacheOnly = options?.cacheOnly === true || coords.cacheOnly === true;
+  if (cacheOnly) {
+    const cached = await lookupVerifiedCachedExport({
+      record,
+      format: coords.format,
+      preset: coords.preset,
+      range,
+      spans,
+      audio: effectiveAudio
+    });
+    if (cached === null) {
+      return { ok: false, error: { kind: "not_cached" } };
+    }
+    return { ok: true, value: { result: cached, record, video: record.video, cacheKey } };
+  }
+
   const result = await exportVideoRange({
     record,
     video: record.video,
@@ -92,19 +141,20 @@ export async function resolveVideoExport(
     audio: effectiveAudio
   });
 
-  return { ok: true, value: { result, record, video: record.video } };
+  return { ok: true, value: { result, record, video: record.video, cacheKey } };
 }
 
 /** Map a `ResolveVideoExportError` to a PwrSnapError-shaped object
  *  suitable for the bus envelope. Centralizes the error message
  *  formatting so all callers (clipboard:copyVideoFile,
- *  clipboard:copyVideoPath, video:prepareDrag) report consistently
- *  and the renderer's error toasts use the same phrasing. */
+ *  clipboard:copyVideoPath, video:prepareDrag, video:saveExport,
+ *  video:revealExport) report consistently and the renderer's error
+ *  toasts use the same phrasing. */
 export function mapVideoResolveError(
   error: ResolveVideoExportError,
   verb: string,
   captureId: string
-): { kind: "validation"; code: string; message: string } {
+): { kind: "validation" | "render"; code: string; message: string } {
   if (error.kind === "invalid_segments") return { kind: "validation", code: "invalid_segments", message: `${verb}: ${error.message}` };
   if (error.kind === "not_found") {
     return {
@@ -118,6 +168,20 @@ export function mapVideoResolveError(
       kind: "validation",
       code: "not_a_video",
       message: `${verb}: capture ${captureId} is not a video`
+    };
+  }
+  if (error.kind === "stale") {
+    return {
+      kind: "render",
+      code: "video_export_stale",
+      message: "The video edit, preset, or audio changed since this render. Render again to export the latest version."
+    };
+  }
+  if (error.kind === "not_cached") {
+    return {
+      kind: "render",
+      code: "video_export_not_cached",
+      message: "This rendered export is no longer in cache. Render it again first."
     };
   }
   return {

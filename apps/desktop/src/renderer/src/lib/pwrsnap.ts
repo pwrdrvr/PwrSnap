@@ -109,7 +109,11 @@ export function startVideoDrag(
   range?: VideoRange,
   /** Export spans for an edit with cuts; omitted for an uncut one. */
   segments?: readonly VideoRange[],
-  audio?: VideoExportAudio
+  audio?: VideoExportAudio,
+  options?: {
+    readonly cacheOnly?: boolean | undefined;
+    readonly expectedCacheKey?: string | undefined;
+  }
 ): void {
   window.pwrsnapApi?.startVideoDrag({
     captureId,
@@ -117,7 +121,11 @@ export function startVideoDrag(
     preset,
     ...(range !== undefined ? { range } : {}),
     ...(segments !== undefined ? { segments: segments.map((s) => ({ ...s })) } : {}),
-    ...(audio !== undefined ? { audio } : {})
+    ...(audio !== undefined ? { audio } : {}),
+    ...(options?.cacheOnly !== undefined ? { cacheOnly: options.cacheOnly } : {}),
+    ...(options?.expectedCacheKey !== undefined
+      ? { expectedCacheKey: options.expectedCacheKey }
+      : {})
   });
 }
 

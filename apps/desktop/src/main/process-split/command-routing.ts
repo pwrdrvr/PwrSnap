@@ -41,6 +41,7 @@ const EXACT_OWNERS: Readonly<Record<string, CommandOwner>> = {
   // The render and file copy are process-safe, but a native Save As sheet
   // must be opened by the process that owns the Library BrowserWindow.
   "capture:saveAs": "library",
+  "video:saveExport": "library",
   "library:focus": "library",
   "library:openInLibrary": "library",
   "library:openEnrichmentRepair": "library",

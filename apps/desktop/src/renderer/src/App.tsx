@@ -8,6 +8,8 @@ import { CapturesAccessBanner } from "./features/library/CapturesAccessBanner";
 import { CodexCompatibilityBanner } from "./features/library/CodexCompatibilityBanner";
 import { CartProvider } from "./features/library/CartContext";
 import { HotCpuProfileBanner } from "./features/library/HotCpuProfileBanner";
+import { VideoRenderQueueProvider } from "./features/shared/VideoRenderQueueContext";
+import { VideoRenderQueueToast } from "./features/shared/VideoRenderQueueToast";
 import { FloatOverHost } from "./features/float-over/FloatOverHost";
 import { RecordingController } from "./features/recording/RecordingController";
 import { RecordingFrame } from "./features/recording/RecordingFrame";
@@ -181,21 +183,24 @@ export function App() {
     }
     return (
       <div className="app-shell">
-        <CartProvider>
-          <Library />
-        </CartProvider>
-        {/* Floating toast stack, lower-left. These notices float OVER the
-            Library rather than pushing its content down, and stay clear of
-            the post-capture float-over (its own bottom-right window). Each
-            banner carries its own role/aria-live, so the wrapper stays a
-            neutral container. */}
-        <div className="app-toast-stack">
-          <CapturesAccessBanner />
-          <CodexCompatibilityBanner />
-          <HotCpuProfileBanner />
-          <AppUpdateBanner />
-          <AppNoticeToast />
-        </div>
+        <VideoRenderQueueProvider>
+          <CartProvider>
+            <Library />
+          </CartProvider>
+          {/* Floating toast stack, lower-left. These notices float OVER the
+              Library rather than pushing its content down, and stay clear of
+              the post-capture float-over (its own bottom-right window). Each
+              banner carries its own role/aria-live, so the wrapper stays a
+              neutral container. */}
+          <div className="app-toast-stack">
+            <CapturesAccessBanner />
+            <CodexCompatibilityBanner />
+            <HotCpuProfileBanner />
+            <AppUpdateBanner />
+            <VideoRenderQueueToast />
+            <AppNoticeToast />
+          </div>
+        </VideoRenderQueueProvider>
       </div>
     );
   })();

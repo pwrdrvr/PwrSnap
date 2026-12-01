@@ -22,6 +22,7 @@ import { persistStillCapture } from "../capture/persist-still-capture";
 import { frameStillCapturedAt } from "../recording/video-frame-time";
 import { ok, err, recordingFailureSummary,
   describeVideoEdit,
+  estimateVideoRenderEffort,
   normalizeVideoSegments,
   VIDEO_SEGMENTS_MAX,
   subtractVideoSpans,
@@ -95,12 +96,14 @@ import {
   recordingBackendCapabilities
 } from "../recording/recording-capabilities";
 import {
+  cacheEntryMatchesEncoder,
   computeOutputDimensions,
   exportVideoRange,
   exportSegmentsKey,
   GIF_PRESETS,
   MP4_AUDIO_BITRATE,
-  MP4_PRESETS
+  MP4_PRESETS,
+  videoExportCacheKey
 } from "../recording/recording-exporter";
 import { narrowAudioToRecorded, resolveExportAudio } from "../recording/mp4-export-audio";
 import { resolveVideoExportSpans } from "../recording/video-export-spans";
@@ -645,7 +648,84 @@ function getService(): RecordingService {
   return serviceOverrideForTests ?? getRecordingService();
 }
 
-export function registerRecordingHandlers(): void {
+function hasActivePresenter(video: VideoCaptureMetadata): boolean {
+  if (!video.camera) return false;
+  if (video.avatar?.visible !== false) return true;
+  return video.avatarSpans?.some((span) => span.avatar.visible !== false) === true;
+}
+
+/**
+ * Save an already-rendered cached video export via the native Save As dialog.
+ * Lives in its own registrar (mirroring `registerCaptureSaveAsHandler`) so
+ * split mode can own it in the Library process where the sheet attaches to the
+ * invoking window, while combined mode registers it locally.
+ */
+export function registerVideoSaveExportHandler(): void {
+  bus.register("video:saveExport", async (req, ctx) => {
+    const valid = validateVideoExportRequest(req, "video:saveExport");
+    if (!valid.ok) return valid;
+    const resolved = await bus.dispatch(
+      "video:resolveCachedExport",
+      { ...req, cacheOnly: true },
+      { principal: "bridge", ...(ctx.sourceWindowId === undefined ? {} : { sourceWindowId: ctx.sourceWindowId }) }
+    );
+    if (!resolved.ok) return resolved;
+
+    try {
+      const [{ BrowserWindow, dialog }, { findMainLibraryWindow }, { publishRenderedFile }] =
+        await Promise.all([
+          import("electron"),
+          import("../window"),
+          import("../render/publish-rendered-file")
+        ]);
+      const sourceWindow =
+        ctx.sourceWindowId === undefined ? null : BrowserWindow.fromId(ctx.sourceWindowId);
+      const win =
+        sourceWindow ?? findMainLibraryWindow() ?? BrowserWindow.getFocusedWindow() ?? null;
+      const saveOpts = {
+        defaultPath: resolved.value.displayName,
+        filters: [
+          req.format === "gif"
+            ? { name: "GIF Image", extensions: ["gif"] }
+            : { name: "MP4 Video", extensions: ["mp4"] }
+        ]
+      };
+      const dialogResult =
+        win !== null
+          ? await dialog.showSaveDialog(win, saveOpts)
+          : await dialog.showSaveDialog(saveOpts);
+      if (
+        dialogResult.canceled ||
+        dialogResult.filePath === undefined ||
+        dialogResult.filePath.length === 0
+      ) {
+        return ok({ path: null });
+      }
+      // Re-verify the cached file still exists after the user finishes picking a path.
+      const stillPresent = await fileHasBytes(resolved.value.path);
+      if (!stillPresent) {
+        return err({
+          kind: "render",
+          code: "video_export_not_cached",
+          message: "This rendered export is no longer in cache. Render it again first."
+        });
+      }
+      await publishRenderedFile(resolved.value.path, dialogResult.filePath);
+      return ok({ path: dialogResult.filePath });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      log.error("video:saveExport failed", {
+        captureId: req.captureId,
+        format: req.format,
+        preset: req.preset,
+        message
+      });
+      return err({ kind: "render", code: "video_save_export_failed", message, cause });
+    }
+  });
+}
+
+export function registerRecordingHandlers(options?: { includeSaveExport?: boolean }): void {
   bus.register("recording:cameraChunk", async (req, ctx) => {
     if (ctx.principal !== "ipc") return ok({ accepted: false });
     return ok({ accepted: await acceptCameraChunk(req.token, ctx.sourceWindowId, req.bytes) });
@@ -1703,24 +1783,33 @@ export function registerRecordingHandlers(): void {
       record.video
     );
     const mp4HasAudio = mp4Audio.includeSystemAudio || mp4Audio.includeMicrophone;
+    const hasPresenter = hasActivePresenter(record.video);
     const presets: readonly VideoPreset[] = ["low", "med", "high"];
     const metrics: VideoPresetMetric[] = [];
     for (const format of ["gif", "mp4"] as const) {
       const segmentsKey = exportSegmentsKey({ record, spans, format });
+      const formatAudio =
+        format === "gif" ? { includeSystemAudio: false, includeMicrophone: false } : mp4Audio;
       for (const preset of presets) {
         const dims = computePresetDimensions(format, preset, record.width_px, record.height_px);
-        const cached = lookupExport({
+        const cachedRow = lookupExport({
           captureId: record.id,
           range: normalized,
           segmentsKey,
           durationSec,
           format,
           preset,
-          audio: format === "gif" ? { includeSystemAudio: false, includeMicrophone: false } : mp4Audio
+          audio: formatAudio
         });
+        let verifiedCache = cachedRow !== null;
+        if (cachedRow !== null && typeof cachedRow.path === "string" && cachedRow.path.length > 0) {
+          verifiedCache =
+            cacheEntryMatchesEncoder({ format }, cachedRow.path) &&
+            (await fileHasBytes(cachedRow.path));
+        }
         const byteSize =
-          cached !== null
-            ? cached.byteSize
+          verifiedCache && cachedRow !== null
+            ? cachedRow.byteSize
             : estimateVideoByteSize(
                 format,
                 preset,
@@ -1729,18 +1818,122 @@ export function registerRecordingHandlers(): void {
                 durationSec,
                 format === "mp4" && mp4HasAudio
               );
+        const cacheKey = videoExportCacheKey({
+          record,
+          format,
+          preset,
+          range: normalized,
+          spans,
+          audio: formatAudio
+        });
+        const effort = estimateVideoRenderEffort({
+          format,
+          preset,
+          sourceWidthPx: record.width_px,
+          sourceHeightPx: record.height_px,
+          outputWidthPx: dims.widthPx,
+          outputHeightPx: dims.heightPx,
+          durationSec,
+          spanCount: spans.length,
+          hasAudio: format === "mp4" && mp4HasAudio,
+          hasPresenter,
+          fromCache: verifiedCache
+        });
         metrics.push({
           format,
           preset,
           widthPx: dims.widthPx,
           heightPx: dims.heightPx,
           byteSize,
-          fromCache: cached !== null
+          fromCache: verifiedCache,
+          cacheKey,
+          estimatedRenderMs: effort.estimatedRenderMs,
+          requiresExplicitRender: effort.requiresExplicitRender
         });
       }
     }
     return ok({ metrics });
   });
+
+  // ── video:resolveCachedExport ─────────────────────────────────────
+  //
+  // Strictly cache-only resolution for an already-rendered video export.
+  // Never starts FFmpeg; verifies encoder match, on-disk existence, and
+  // optional `expectedCacheKey` so ready-file actions cannot deliver a
+  // stale artifact.
+  bus.register("video:resolveCachedExport", async (req) => {
+    const valid = validateVideoExportRequest(req, "video:resolveCachedExport");
+    if (!valid.ok) return valid;
+    try {
+      const resolved = await resolveVideoExport(req, { cacheOnly: true });
+      if (!resolved.ok) {
+        return err(
+          mapVideoResolveError(resolved.error, "video:resolveCachedExport", req.captureId)
+        );
+      }
+      const { result, record, cacheKey } = resolved.value;
+      const displayName = buildPresetExportDisplayName({
+        record,
+        enrichment: getCaptureEnrichment(record.id),
+        preset: req.preset,
+        ext: req.format
+      });
+      const aliasPath = await prepareRenderedFileAlias(result.path, displayName);
+      return ok({
+        path: result.path,
+        aliasPath,
+        displayName,
+        byteSize: result.byteSize,
+        cacheKey
+      });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      log.error("video:resolveCachedExport failed", {
+        captureId: req.captureId,
+        format: req.format,
+        preset: req.preset,
+        message
+      });
+      return err({ kind: "render", code: "video_resolve_cached_failed", message, cause });
+    }
+  });
+
+  // ── video:revealExport ────────────────────────────────────────────
+  //
+  // Reveal an already-rendered cached video export's friendly alias in
+  // Finder / Explorer. Strictly cache-only — never starts FFmpeg.
+  bus.register("video:revealExport", async (req) => {
+    const valid = validateVideoExportRequest(req, "video:revealExport");
+    if (!valid.ok) return valid;
+    try {
+      const resolved = await resolveVideoExport(req, { cacheOnly: true });
+      if (!resolved.ok) {
+        return err(mapVideoResolveError(resolved.error, "video:revealExport", req.captureId));
+      }
+      const { result, record } = resolved.value;
+      const displayName = buildPresetExportDisplayName({
+        record,
+        enrichment: getCaptureEnrichment(record.id),
+        preset: req.preset,
+        ext: req.format
+      });
+      const aliasPath = await prepareRenderedFileAlias(result.path, displayName);
+      const { shell } = await import("electron");
+      shell.showItemInFolder(aliasPath);
+      return ok({ path: aliasPath });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      log.error("video:revealExport failed", {
+        captureId: req.captureId,
+        format: req.format,
+        preset: req.preset,
+        message
+      });
+      return err({ kind: "render", code: "video_reveal_export_failed", message, cause });
+    }
+  });
+
+  if (options?.includeSaveExport ?? true) registerVideoSaveExportHandler();
 
   // ── video:prepareDrag ─────────────────────────────────────────────
   //

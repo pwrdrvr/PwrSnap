@@ -531,6 +531,24 @@
   border-color: var(--danger-text);
   color: var(--danger-text);
 }
+/* Explicit render chip replacing the File drag handle when an uncached
+   export is estimated to take > 1 s. Pointer cursor (not grab) signals
+   an explicit click-to-render action rather than a native file drag. */
+.fo__copy-file.is-render-action {
+  cursor: pointer;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+.fo__copy-file.is-render-action:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--button-text-on-accent);
+}
+.fo__copy-file.is-queued-action {
+  cursor: pointer;
+  opacity: 0.78;
+}
 
 /* ----- annotation row ----- */
 .fo__annotate {

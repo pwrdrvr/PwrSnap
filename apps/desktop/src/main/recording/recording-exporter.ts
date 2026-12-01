@@ -316,10 +316,12 @@ function releaseEncodeSlot(): void {
   }
 }
 
-/** Cache-key string for in-flight de-dup. Same fields the
- *  `video_export_cache` PRIMARY KEY uses — two callers asking for
- *  the same key get the same Promise. */
-function encodeKey(input: ExportInput): string {
+/** Cache-key string for in-flight de-dup and cross-surface cache identity.
+ *  Same fields the `video_export_cache` PRIMARY KEY uses — two callers
+ *  asking for the same key get the same Promise and the same artifact. */
+export function videoExportCacheKey(
+  input: Pick<ExportInput, "record" | "format" | "preset" | "range" | "spans" | "audio">
+): string {
   return [
     input.record.id,
     input.format,
@@ -330,6 +332,10 @@ function encodeKey(input: ExportInput): string {
     input.audio.includeSystemAudio ? 1 : 0,
     input.audio.includeMicrophone ? 1 : 0
   ].join("|");
+}
+
+function encodeKey(input: ExportInput): string {
+  return videoExportCacheKey(input);
 }
 
 type ProgressListener = {
@@ -510,6 +516,50 @@ async function waitForRetiringEncode(
  * (in-flight de-dup); cross-key requests are bounded by a global
  * semaphore (concurrency cap). See the header above for rationale.
  */
+/**
+ * Look up an existing export in SQLite and confirm that it matches the
+ * current encoder token and still exists as a non-empty file on disk.
+ * Never spawns FFmpeg.
+ */
+export async function lookupVerifiedCachedExport(
+  input: Pick<ExportInput, "record" | "format" | "preset" | "range" | "spans" | "audio">
+): Promise<VideoExportResult | null> {
+  const { widthPx, heightPx } = computeOutputDimensions(
+    (input.format === "gif" ? GIF_PRESETS : MP4_PRESETS)[input.preset].width,
+    input.record.width_px,
+    input.record.height_px
+  );
+  const segmentsKey = exportSegmentsKey(input);
+  const durationSec = exportDurationSec(input as ExportInput);
+  const cached = lookupExport({
+    captureId: input.record.id,
+    range: input.range,
+    segmentsKey,
+    durationSec,
+    format: input.format,
+    preset: input.preset,
+    audio: input.audio
+  });
+  if (cached === null || !cacheEntryMatchesEncoder(input, cached.path)) {
+    return null;
+  }
+  try {
+    const cachedInfo = await stat(cached.path);
+    if (cachedInfo.isFile() && cachedInfo.size > 0) {
+      return {
+        ...cached,
+        byteSize: cachedInfo.size,
+        widthPx,
+        heightPx,
+        cacheKey: videoExportCacheKey(input)
+      };
+    }
+  } catch {
+    // Stale or missing cached files are treated as cache misses.
+  }
+  return null;
+}
+
 export async function exportVideoRange(input: ExportInput): Promise<VideoExportResult> {
   if (input.signal?.aborted === true) {
     if (input.progress !== undefined) {
@@ -528,8 +578,8 @@ export async function exportVideoRange(input: ExportInput): Promise<VideoExportR
   );
 
   // Cache lookup is always fast (synchronous SQLite point query).
-  // No need to queue it behind the semaphore — instant cache hits
-  // should stay instant.
+  // Stay synchronous before `inFlightEncodes` on a cache miss so two
+  // concurrent callers in the same tick coalesce without a microtask race.
   const cached = lookupExport({
     captureId: input.record.id,
     range: input.range,
@@ -552,7 +602,13 @@ export async function exportVideoRange(input: ExportInput): Promise<VideoExportR
             outcome: "succeeded"
           });
         }
-        return { ...cached, byteSize: cachedInfo.size, widthPx, heightPx };
+        return {
+          ...cached,
+          byteSize: cachedInfo.size,
+          widthPx,
+          heightPx,
+          cacheKey: videoExportCacheKey(input)
+        };
       }
     } catch {
       // Stale or missing cached files fall through to a fresh encode.
@@ -782,7 +838,8 @@ async function encodeAndRecord(
       durationSec,
       widthPx,
       heightPx,
-      fromCache: false
+      fromCache: false,
+      cacheKey: videoExportCacheKey(input)
     };
   } finally {
     await rm(stagingPath, { force: true }).catch(() => undefined);
@@ -1173,12 +1230,12 @@ async function encodeSegmented(
   });
 }
 
-function cacheEncoderTag(input: ExportInput): string | null {
+function cacheEncoderTag(input: Pick<ExportInput, "format">): string | null {
   if (input.format !== "mp4") return null;
   return MP4_REENCODE_CACHE_TOKEN;
 }
 
-function cacheEntryMatchesEncoder(input: ExportInput, path: string): boolean {
+export function cacheEntryMatchesEncoder(input: Pick<ExportInput, "format">, path: string): boolean {
   const encoderTag = cacheEncoderTag(input);
   return encoderTag === null || path.includes(`.${encoderTag}.`);
 }

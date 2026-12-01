@@ -826,6 +826,8 @@ export type VideoExportResult = {
   widthPx: number;
   heightPx: number;
   fromCache: boolean;
+  /** Canonical #858 export cache identity for this exact artifact. */
+  cacheKey?: string | undefined;
 };
 
 export type VideoExportProgressPhase =
@@ -881,6 +883,12 @@ export type VideoPresetMetric = {
   heightPx: number;
   byteSize: number;
   fromCache: boolean;
+  /** Canonical #858 cache identity for this (capture, range/segments, format, preset, audio, presenter). */
+  cacheKey?: string | undefined;
+  /** Conservative pre-flight estimate in ms (0 on an exact cache hit). */
+  estimatedRenderMs?: number | undefined;
+  /** True when uncached work is likely to exceed ~1 s and should expose an explicit Render action. */
+  requiresExplicitRender?: boolean | undefined;
 };
 
 export type VideoPresetMetricsResult = {
@@ -948,6 +956,18 @@ export type VideoExportCoordinates = {
   /** See `VideoExportRequest.segments`. */
   segments?: VideoRange[] | undefined;
   audio?: VideoExportAudio | undefined;
+  /** When true, only accept an existing exact on-disk cache hit — never start a fresh encode. */
+  cacheOnly?: boolean | undefined;
+  /** When provided, require the resolved #858 cache identity to equal this value. */
+  expectedCacheKey?: string | undefined;
+};
+
+export type VideoCachedExportInfo = {
+  path: string;
+  aliasPath: string;
+  displayName: string;
+  byteSize: number;
+  cacheKey: string;
 };
 
 export type CaptureFilter = {
@@ -5858,6 +5878,32 @@ export type Commands = {
   "video:prepareDrag": {
     req: VideoExportCoordinates;
     res: VideoPrepareDragResult;
+  };
+  /**
+   * Verify and resolve an already-rendered cached video export on disk
+   * without starting an encode. Used by `video:saveExport` and
+   * `video:revealExport` so ready-file actions never silently kick off
+   * FFmpeg or deliver a stale artifact.
+   */
+  "video:resolveCachedExport": {
+    req: VideoExportCoordinates;
+    res: VideoCachedExportInfo;
+  };
+  /**
+   * Save an already-rendered cached video export to a user-chosen path via
+   * the native Save As dialog. Strictly cache-only; never encodes.
+   */
+  "video:saveExport": {
+    req: VideoExportCoordinates;
+    res: { path: string | null };
+  };
+  /**
+   * Reveal an already-rendered cached video export's friendly alias in
+   * Finder / Explorer. Strictly cache-only; never encodes.
+   */
+  "video:revealExport": {
+    req: VideoExportCoordinates;
+    res: { path: string };
   };
   /**
    * Encode (cache-hit if already done) and copy the resulting file

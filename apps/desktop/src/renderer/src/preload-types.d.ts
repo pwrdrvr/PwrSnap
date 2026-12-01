@@ -232,6 +232,8 @@ declare global {
         range?: { start: number; end: number };
         segments?: Array<{ start: number; end: number }>;
         audio?: { includeSystemAudio: boolean; includeMicrophone: boolean };
+        cacheOnly?: boolean;
+        expectedCacheKey?: string;
       }): void;
       startCartZipDrag(payload: CartDragPayload): void;
       reportSelectorDiagnostics(payload: {

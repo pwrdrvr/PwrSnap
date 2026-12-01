@@ -16,10 +16,19 @@
 // its own state machine.
 
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
-import type { VideoPreset } from "@pwrsnap/shared";
+import type { VideoExportProgressPhase, VideoPreset } from "@pwrsnap/shared";
 import type { CopyButtonMetric } from "./CopyButton";
 import type { ExportButtonState } from "./useVideoExportPresets";
+import type { VideoExportCardMode } from "./video-export-card-mode";
+import type { RenderQueueJobStatus } from "./video-render-queue-state";
 import { FoIcon } from "../float-over/FoIcons";
+
+export type VideoExportCardQueueState = {
+  readonly status: RenderQueueJobStatus;
+  readonly phase: VideoExportProgressPhase | null;
+  readonly ratio: number | null;
+  readonly error: string | null;
+};
 
 export type VideoExportCardProps = {
   readonly format: "gif" | "mp4";
@@ -36,15 +45,23 @@ export type VideoExportCardProps = {
   readonly bytes: string;
   /** Current state from `useVideoExportPresets.states[key]`. */
   readonly state: ExportButtonState;
-  /** Triggered by clicking the card body. Parent dispatches
-   *  `clipboard:copyVideoFile`. */
+  /** Whether this preset can run immediately (`immediate` / `cached`) or
+   *  requires an explicit Render action (`render-first`). Defaults to
+   *  `"immediate"` for compact popovers without a render queue. */
+  readonly mode?: VideoExportCardMode;
+  /** Live queue state when an explicit render job matches this exact card's
+   *  coordinates/cache identity. */
+  readonly queueState?: VideoExportCardQueueState | undefined;
+  /** Triggered by clicking the card body when immediate or cached. */
   readonly onCopy: () => void;
-  /** Triggered by clicking the FILE chip. Parent dispatches
-   *  `clipboard:copyVideoPath`. */
+  /** Triggered by clicking the FILE chip when immediate or cached. */
   readonly onCopyPath: () => void;
-  /** Triggered by dragging the FILE chip. Parent fires
-   *  `startVideoDrag` (fire-and-forget). */
+  /** Triggered by dragging the FILE chip when immediate or cached. */
   readonly onDrag: () => void;
+  /** Triggered when the card requires an explicit Render action. */
+  readonly onRender?: (() => void) | undefined;
+  /** Triggered when clicking a card whose job is already queued/rendering. */
+  readonly onOpenQueue?: (() => void) | undefined;
 };
 
 const COPIED_VISIBLE_MS = 1200;
@@ -69,9 +86,13 @@ export function VideoExportCard({
   dim,
   bytes,
   state,
+  mode = "immediate",
+  queueState,
   onCopy,
   onCopyPath,
-  onDrag
+  onDrag,
+  onRender,
+  onOpenQueue
 }: VideoExportCardProps): ReactElement {
   // Local success timers. All three actions share one state cell, so
   // the action tag is load-bearing: only a successful media clipboard
@@ -133,77 +154,150 @@ export function VideoExportCard({
     };
   }, []);
 
+  const isQueueActive =
+    queueState !== undefined &&
+    (queueState.status === "queued" || queueState.status === "rendering");
+  const isQueueFailed =
+    mode === "render-first" && queueState?.status === "failed";
+  const isQueueCancelled =
+    mode === "render-first" && queueState?.status === "cancelled";
+  const requiresRender = mode === "render-first" && onRender !== undefined;
+  const isInlineRunning = state.kind === "running";
+  const isRunning = isInlineRunning || isQueueActive;
+
+  const activePhase = isInlineRunning
+    ? state.phase
+    : isQueueActive
+      ? (queueState.phase ?? (queueState.status === "queued" ? "queued" : "encoding"))
+      : null;
+  const activeRatio = isInlineRunning
+    ? state.ratio
+    : isQueueActive
+      ? queueState.ratio
+      : null;
+
   const handleCardClick = (): void => {
-    if (state.kind === "running") return;
+    if (isInlineRunning) return;
+    if (isQueueActive) {
+      onOpenQueue?.();
+      return;
+    }
+    if (requiresRender) {
+      onRender();
+      return;
+    }
     onCopy();
   };
 
   const handleFileClick = (event: React.MouseEvent<HTMLAnchorElement>): void => {
     event.preventDefault();
-    if (state.kind === "running") return;
+    if (isInlineRunning) return;
+    if (isQueueActive) {
+      onOpenQueue?.();
+      return;
+    }
+    if (requiresRender) {
+      onRender();
+      return;
+    }
     onCopyPath();
   };
 
   const handleDragStart = (event: React.DragEvent<HTMLAnchorElement>): void => {
     event.preventDefault();
-    if (state.kind === "running") return;
+    if (isRunning || requiresRender) return;
     onDrag();
   };
 
-  const isRunning = state.kind === "running";
   const progressPercent =
-    state.kind === "running" && state.ratio !== null
-      ? Math.round(state.ratio * 100)
-      : null;
+    isRunning && activeRatio !== null ? Math.round(activeRatio * 100) : null;
   const progressLabel =
-    state.kind !== "running"
+    !isRunning
       ? null
-      : state.phase === "queued"
+      : activePhase === "queued"
         ? "Queued"
-        : state.phase === "palette"
+        : activePhase === "palette"
           ? "Building palette"
-          : state.phase === "finalizing"
+          : activePhase === "finalizing"
             ? "Finalizing"
             : "Encoding";
-  const isCopyError = state.kind === "error" && state.action === "copy";
-  const isFileError = state.kind === "error" && state.action !== "copy";
+  const isCopyError = (state.kind === "error" && state.action === "copy") || isQueueFailed;
+  const isFileError = !requiresRender && state.kind === "error" && state.action !== "copy";
 
   const [dimLine1, dimLine2] = splitDimensionLabel(dim);
   const [bytesLine1, bytesLine2] = splitBytesLabel(bytes);
 
   const formatTitle = format === "gif" ? "GIF" : "MP4";
+  const kbdSuffix = kbd === null ? "" : ` · ${kbd}`;
   const cardTitle = isCopyError
-    ? `Failed: ${state.message}`
-    : isRunning
-      ? `${progressLabel}${progressPercent === null ? "…" : ` ${progressPercent}%`}`
-      : `Encode + copy ${label} ${formatTitle} to clipboard${kbd === null ? "" : ` · ${kbd}`}`;
+    ? `Failed: ${state.kind === "error" ? state.message : (queueState?.error ?? "Render failed")}`
+    : isQueueActive
+      ? `${progressLabel}${progressPercent === null ? "…" : ` ${progressPercent}%`} · click to view render queue`
+      : isInlineRunning
+        ? `${progressLabel}${progressPercent === null ? "…" : ` ${progressPercent}%`}`
+        : requiresRender
+          ? `Render ${label} ${formatTitle}${kbdSuffix}`
+          : `Copy ${label} ${formatTitle} to clipboard${kbdSuffix}`;
+  const cardDetail = isCopyError || isRunning
+    ? undefined
+    : requiresRender
+      ? isQueueCancelled
+        ? "Previous render was cancelled — click to render again"
+        : "Queues background render — copy, save, or drag when ready"
+      : mode === "cached"
+        ? "Cached · instant"
+        : undefined;
   const fileTitle = isFileError
     ? `${state.action === "path" ? "Copy path" : "File export"} failed: ${state.message}`
-    : `Click to copy ${label} ${formatTitle} file path · drag for the file itself`;
+    : isQueueActive
+      ? `${progressLabel}${progressPercent === null ? "…" : ` ${progressPercent}%`} · click to open render queue`
+      : requiresRender
+        ? `Render ${label} ${formatTitle} first to copy path or drag file`
+        : `Click to copy ${label} ${formatTitle} file path · drag for the file itself`;
   const fileAriaLabel = isFileError
     ? `${state.action === "path" ? "Copy path" : "File export"} failed: ${state.message}`
-    : `Copy ${label} ${formatTitle} file path to clipboard, or drag for the file`;
+    : isQueueActive
+      ? `${label} ${formatTitle}: ${progressLabel}, open render queue`
+      : requiresRender
+        ? `Render ${label} ${formatTitle}`
+        : `Copy ${label} ${formatTitle} file path to clipboard, or drag for the file`;
+  const fileChipLabel = pathCopied
+    ? "Copied"
+    : isFileError
+      ? "Failed"
+      : isQueueActive
+        ? activePhase === "queued"
+          ? "Queued"
+          : "Rendering"
+        : requiresRender
+          ? "Render"
+          : "File";
 
   return (
-    <div className="fo__copy-card">
+    <div className="fo__copy-card" data-export-mode={mode}>
       <button
         type="button"
         className={
           "fo__copy-btn" +
           (copiedPulse ? " is-copied" : "") +
           (isRunning ? " is-running" : "") +
-          (isCopyError ? " is-error" : "")
+          (isCopyError ? " is-error" : "") +
+          (requiresRender && !isRunning ? " is-render-required" : "") +
+          (mode === "cached" && !isRunning ? " is-cached" : "")
         }
         onClick={handleCardClick}
-        disabled={isRunning}
-        // The fast tooltip: an encode error's message is only here.
+        disabled={isInlineRunning}
+        // The fast tooltip: an encode error's message or render-queue note lives here.
         data-tip={cardTitle}
+        {...(cardDetail === undefined ? {} : { "data-tip-detail": cardDetail })}
         aria-label={
           isRunning
             ? `${label} ${formatTitle}: ${progressLabel}${
                 progressPercent === null ? "" : ` ${progressPercent}%`
               }`
-            : `Copy ${label} ${formatTitle} to clipboard`
+            : requiresRender
+              ? `Render ${label} ${formatTitle}`
+              : `Copy ${label} ${formatTitle} to clipboard`
         }
         aria-busy={isRunning}
         aria-describedby={isRunning ? progressId : undefined}
@@ -282,13 +376,15 @@ export function VideoExportCard({
         className={
           "fo__copy-file" +
           (pathCopied ? " is-copied" : "") +
-          (isFileError ? " is-error" : "")
+          (isFileError ? " is-error" : "") +
+          (requiresRender && !isQueueActive ? " is-render-action" : "") +
+          (isQueueActive ? " is-queued-action" : "")
         }
-        // Drag becomes legal once we have a preset to drag — which is
-        // always, here. The hook preflights the encode before it asks
-        // main to begin the native file gesture.
-        draggable={!isRunning}
-        aria-disabled={isRunning}
+        // Native drag is only legal once the export is cached or quick enough
+        // to feel immediate. Heavy uncached work exposes an explicit Render
+        // action instead of starting FFmpeg inside an OS drag gesture.
+        draggable={!isRunning && !requiresRender}
+        aria-disabled={isInlineRunning}
         href="#"
         data-tip={fileTitle}
         aria-label={fileAriaLabel}
@@ -298,8 +394,8 @@ export function VideoExportCard({
         data-format={format}
         data-preset={preset}
       >
-        <FoIcon name="hand" size={10} />
-        {pathCopied ? "Copied" : isFileError ? "Failed" : "File"}
+        {requiresRender || isQueueActive ? null : <FoIcon name="hand" size={10} />}
+        {fileChipLabel}
       </a>
     </div>
   );

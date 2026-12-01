@@ -42,6 +42,9 @@ export type VideoExportPresetsInput = {
    *  copy and drag so all three produce the same file. Omitted → main
    *  applies the saved MP4 audio preference. */
   readonly audio?: VideoExportAudio | undefined;
+  /** Called after an inline export succeeds so preset metrics can refresh
+   *  from estimated to exact cached bytes without blanking. */
+  readonly onExportSuccess?: (() => void) | undefined;
 };
 
 function parseSegmentsDepKey(key: string): VideoRange[] | undefined {
@@ -139,6 +142,8 @@ export function useVideoExportPresets(
 ): UseVideoExportPresetsResult {
   const [states, dispatchAction] = useReducer(reducer, {});
   const activeRunsRef = useRef(new Map<VideoPresetKey, ActiveRun>());
+  const onExportSuccessRef = useRef(input?.onExportSuccess);
+  onExportSuccessRef.current = input?.onExportSuccess;
 
   const captureId = input?.captureId ?? null;
   const rangeStart = input?.range?.start;
@@ -341,6 +346,12 @@ export function useVideoExportPresets(
           finishWithCommandError(key, run, exported.error);
           return;
         }
+        onExportSuccessRef.current?.();
+        const exportedCacheKey = (exported.value as { cacheKey?: string } | undefined)?.cacheKey;
+        const expectedCacheKeyField =
+          exportedCacheKey === undefined
+            ? {}
+            : { expectedCacheKey: exportedCacheKey };
 
         let copied: Awaited<ReturnType<typeof dispatch<typeof command>>>;
         try {
@@ -350,7 +361,8 @@ export function useVideoExportPresets(
             preset,
             range,
             ...segmentsField,
-            audio
+            audio,
+            ...expectedCacheKeyField
           });
         } catch (cause) {
           finishWithError(key, run, rejectedDispatchMessage(cause));
@@ -410,8 +422,20 @@ export function useVideoExportPresets(
         .then((result) => {
           if (!isActive(key, run)) return;
           if (result.ok) {
+            onExportSuccessRef.current?.();
+            const dragCacheKey = (result.value as { cacheKey?: string } | undefined)?.cacheKey;
             try {
-              startVideoDrag(run.captureId, format, preset, range, segments, audio);
+              startVideoDrag(
+                run.captureId,
+                format,
+                preset,
+                range,
+                segments,
+                audio,
+                dragCacheKey === undefined
+                  ? undefined
+                  : { expectedCacheKey: dragCacheKey }
+              );
             } catch (cause) {
               finishWithError(key, run, rejectedDispatchMessage(cause));
               return;

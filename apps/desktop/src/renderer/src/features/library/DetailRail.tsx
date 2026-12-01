@@ -61,10 +61,17 @@ import { useFieldEditor } from "../shared/useFieldEditor";
 import { usePresetRenderMetrics } from "../shared/usePresetRenderMetrics";
 import { useVideoExportPresets } from "../shared/useVideoExportPresets";
 import { useVideoPresetMetrics } from "../shared/useVideoPresetMetrics";
+import { useLibraryVideoExportBinding } from "../shared/useLibraryVideoExportMode";
+import {
+  videoCaptureLabel,
+  videoHasActivePresenter,
+  videoPresenterRevision,
+  type VideoExportContextMeta
+} from "../shared/video-export-card-mode";
 import { recordedAudioTracks, useMp4ExportAudio } from "../shared/useMp4ExportAudio";
 import { VideoExportPresetGrid } from "../shared/VideoExportPresetGrid";
 import { VideoFrameRow } from "./VideoFrameRow";
-import { exportRangeLabel, exportSegmentsOf } from "../shared/video-range";
+import { exportRangeLabel, exportSegmentsOf, videoSegmentsDepKey } from "../shared/video-range";
 import { AppTag } from "../shared/AppIcons";
 import { enrichmentRunClock } from "../shared/EnrichmentRunClock";
 import { DeleteConfirm } from "../shared/DeleteConfirm";
@@ -261,6 +268,10 @@ export function DetailRail({
   const { audio: videoExportAudio, control: mp4AudioControl } = useMp4ExportAudio(
     recordedAudioTracks(record?.kind === "video" ? record.video : null)
   );
+  const [videoMetricsRefreshSeq, setVideoMetricsRefreshSeq] = useState(0);
+  const bumpVideoMetricsRefresh = useCallback(() => {
+    setVideoMetricsRefreshSeq((n) => n + 1);
+  }, []);
   const {
     states: videoExportStates,
     triggerCopy: triggerVideoCopy,
@@ -273,20 +284,69 @@ export function DetailRail({
           captureId: videoCaptureId,
           range: videoRange ?? undefined,
           segments: videoSegments,
-          audio: videoExportAudio
+          audio: videoExportAudio,
+          onExportSuccess: bumpVideoMetricsRefresh
         }
   );
+  const videoPresenterRev = videoPresenterRevision(record?.kind === "video" ? record.video : null);
   // Per-(format, preset) dimensions + byte estimates for the grid
   // cards. Estimated until the user clicks a card and the cache
   // row lands; exact thereafter. Mirrors `usePresetRenderMetrics`
-  // for images. Re-fetched when the PERSISTED trim range changes so
-  // byte estimates re-derive from the range duration.
+  // for images. Re-fetched when the PERSISTED trim range, cuts, MP4 audio,
+  // or presenter state changes so cache/effort status never stays stale.
   const videoPresetMetrics = useVideoPresetMetrics(
     videoCaptureId,
     videoMetricsRange ?? undefined,
     persistedVideoSegments,
-    videoExportAudio
+    videoExportAudio,
+    videoMetricsRefreshSeq,
+    videoPresenterRev
   );
+  // If the live timeline edit (trim or cuts) diverges from the persisted
+  // edit that `videoPresetMetrics` was queried against, treat cached flags
+  // as stale immediately so a changed edit can never present an old render
+  // as an instant cache hit during the debounce window.
+  const videoMetricsStale =
+    videoRange !== null &&
+    persistedVideoRange !== null &&
+    (Math.abs(videoRange.start - persistedVideoRange.start) > 1e-4 ||
+      Math.abs(videoRange.end - persistedVideoRange.end) > 1e-4 ||
+      videoSegmentsDepKey(videoSegments) !== videoSegmentsDepKey(persistedVideoSegments));
+  const enrichmentTitle = enrichment?.acceptedTitle ?? enrichment?.suggestedTitle;
+  const videoExportContext = useMemo<VideoExportContextMeta | null>(() => {
+    if (videoCaptureId === null || record === null || record.kind !== "video" || !record.video) {
+      return null;
+    }
+    return {
+      captureId: videoCaptureId,
+      captureLabel: videoCaptureLabel(record, enrichmentTitle),
+      sourceWidthPx: record.width_px,
+      sourceHeightPx: record.height_px,
+      durationSec: record.video.durationSec,
+      range: videoRange ?? undefined,
+      segments: videoSegments,
+      audio: videoExportAudio,
+      hasRecordedAudio: record.video.hasMicrophoneAudio || record.video.hasSystemAudio,
+      hasPresenter: videoHasActivePresenter(record.video),
+      presenterRevision: videoPresenterRev,
+      metricsStale: videoMetricsStale
+    };
+  }, [
+    enrichmentTitle,
+    record,
+    videoCaptureId,
+    videoExportAudio,
+    videoMetricsStale,
+    videoPresenterRev,
+    videoRange,
+    videoSegments
+  ]);
+  const {
+    modes: videoExportModes,
+    queueStates: videoExportQueueStates,
+    onRender: triggerVideoRender,
+    onOpenQueue: openVideoRenderQueue
+  } = useLibraryVideoExportBinding(videoExportContext, videoPresetMetrics);
   // Active tab + pin state. The pin pair and the tab pair are
   // controlled INDEPENDENTLY — a caller can control just the pin
   // (e.g. drive it from a title-bar toggle) while letting the rail
@@ -1043,9 +1103,13 @@ export function DetailRail({
               <VideoExportPresetGrid
                 metrics={videoPresetMetrics}
                 states={videoExportStates}
+                modes={videoExportModes}
+                queueStates={videoExportQueueStates}
                 onCopy={triggerVideoCopy}
                 onCopyPath={triggerVideoCopyPath}
                 onDrag={triggerVideoDrag}
+                onRender={triggerVideoRender}
+                onOpenQueue={openVideoRenderQueue}
                 shortcutPlatform={shortcutPlatform}
                 showShortcutHints={isGrid}
                 mp4Audio={mp4AudioControl}

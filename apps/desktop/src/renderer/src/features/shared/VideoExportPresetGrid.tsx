@@ -28,9 +28,15 @@ import {
 } from "@pwrsnap/shared";
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import type { Mp4AudioControl, Mp4AudioTrack } from "./useMp4ExportAudio";
-import { VideoExportCard, readMetric } from "./VideoExportCard";
+import {
+  VideoExportCard,
+  readMetric,
+  type VideoExportCardQueueState
+} from "./VideoExportCard";
+import type { VideoExportCardMode } from "./video-export-card-mode";
 import {
   videoPresetKey,
+  type VideoPresetKey,
   type VideoPresetMetricMap
 } from "./useVideoPresetMetrics";
 import type {
@@ -44,6 +50,14 @@ export type VideoExportPresetGridProps = {
   readonly onCopy: UseVideoExportPresetsResult["triggerCopy"];
   readonly onCopyPath: UseVideoExportPresetsResult["triggerCopyPath"];
   readonly onDrag: UseVideoExportPresetsResult["triggerDrag"];
+  /** Per-cell action mode (`cached` / `immediate` / `render-first`). Omitted → immediate. */
+  readonly modes?: Partial<Record<VideoPresetKey, VideoExportCardMode>> | undefined;
+  /** Per-cell live queue status when matched by exact cache/coordinate identity. */
+  readonly queueStates?: Partial<Record<VideoPresetKey, VideoExportCardQueueState>> | undefined;
+  /** Triggered when a `render-first` card requests an explicit background render. */
+  readonly onRender?: ((format: "gif" | "mp4", preset: VideoPreset) => void) | undefined;
+  /** Triggered when clicking a card whose render is already queued/rendering. */
+  readonly onOpenQueue?: (() => void) | undefined;
   /** Optional fallback estimated bytes per cell — surfaced when
    *  `metrics` hasn't loaded yet (first paint, before the
    *  `video:presetMetrics` IPC resolves). Computed by the caller
@@ -226,6 +240,10 @@ export function VideoExportPresetGrid({
   onCopy,
   onCopyPath,
   onDrag,
+  modes,
+  queueStates,
+  onRender,
+  onOpenQueue,
   fallback,
   shortcutPlatform = rendererShortcutPlatform(),
   showShortcutHints = true,
@@ -267,6 +285,8 @@ export function VideoExportPresetGrid({
               const cellMetric = metrics[key];
               const cellFallback = fallback?.[key] ?? EMPTY_FALLBACK;
               const cellState = states[key] ?? { kind: "idle" as const };
+              const cellMode = modes?.[key] ?? "immediate";
+              const cellQueueState = queueStates?.[key];
               const { dim, bytes } = readMetric(cellMetric, cellFallback);
               return (
                 <VideoExportCard
@@ -282,9 +302,13 @@ export function VideoExportPresetGrid({
                   dim={dim}
                   bytes={bytes}
                   state={cellState}
+                  mode={cellMode}
+                  queueState={cellQueueState}
                   onCopy={() => onCopy(format, preset)}
                   onCopyPath={() => onCopyPath(format, preset)}
                   onDrag={() => onDrag(format, preset)}
+                  onRender={onRender === undefined ? undefined : () => onRender(format, preset)}
+                  onOpenQueue={onOpenQueue}
                 />
               );
             })}

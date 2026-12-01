@@ -375,6 +375,8 @@ function parseVideoDragRequest(req: unknown): VideoExportCoordinates | null {
     range?: unknown;
     segments?: unknown;
     audio?: unknown;
+    cacheOnly?: unknown;
+    expectedCacheKey?: unknown;
   };
   if (typeof value.captureId !== "string" || value.captureId.length === 0) return null;
   if (value.format !== "gif" && value.format !== "mp4") return null;
@@ -416,12 +418,30 @@ function parseVideoDragRequest(req: unknown): VideoExportCoordinates | null {
     const a = value.audio as NonNullable<VideoExportCoordinates["audio"]>;
     audio = { includeSystemAudio: a.includeSystemAudio, includeMicrophone: a.includeMicrophone };
   }
+  let cacheOnly: boolean | undefined;
+  if (value.cacheOnly !== undefined) {
+    if (typeof value.cacheOnly !== "boolean") return null;
+    cacheOnly = value.cacheOnly;
+  }
+  let expectedCacheKey: string | undefined;
+  if (value.expectedCacheKey !== undefined) {
+    if (
+      typeof value.expectedCacheKey !== "string" ||
+      value.expectedCacheKey.length === 0 ||
+      value.expectedCacheKey.length > 1024
+    ) {
+      return null;
+    }
+    expectedCacheKey = value.expectedCacheKey;
+  }
   return {
     captureId: value.captureId,
     format: value.format,
     preset: value.preset as VideoPreset,
     ...(range !== undefined ? { range } : {}),
     ...(value.segments !== undefined && segments.ok ? { segments: segments.value } : {}),
-    ...(audio !== undefined ? { audio } : {})
+    ...(audio !== undefined ? { audio } : {}),
+    ...(cacheOnly !== undefined ? { cacheOnly } : {}),
+    ...(expectedCacheKey !== undefined ? { expectedCacheKey } : {})
   };
 }

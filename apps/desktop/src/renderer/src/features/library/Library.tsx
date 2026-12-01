@@ -171,6 +171,14 @@ import {
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import { isPrimaryAccel } from "../shared/keyboard";
 import { useSurfaceCopyShortcuts } from "../shared/useSurfaceCopyShortcuts";
+import { useOptionalVideoRenderQueue } from "../shared/VideoRenderQueueContext";
+import {
+  resolveVideoExportCardMeta,
+  videoCaptureLabel,
+  videoHasActivePresenter,
+  videoPresenterRevision
+} from "../shared/video-export-card-mode";
+import { videoSegmentsDepKey } from "../shared/video-range";
 import { AiConsentDialog } from "../shared/AiConsentDialog";
 import { enrichmentBackendLabel } from "../shared/CodexStatusPill";
 import { isEnrichmentProviderAvailable } from "../shared/enrichment-provider-availability";
@@ -3255,6 +3263,34 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   useEffect(() => {
     selectedRecordRef.current = selectedRecord;
   }, [selectedRecord]);
+  const renderQueue = useOptionalVideoRenderQueue();
+  const renderQueueRef = useRef(renderQueue);
+  renderQueueRef.current = renderQueue;
+  const videoShortcutGenRef = useRef(0);
+  const activeVideoShortcutRunIdRef = useRef<string | null>(null);
+  const selectedVideoId = selectedRecord?.kind === "video" ? selectedRecord.id : null;
+  const videoTrimRangeDep =
+    videoTrim.range === null ? "" : `${videoTrim.range.start}|${videoTrim.range.end}`;
+  const videoTrimSegmentsDep = videoSegmentsDepKey(videoTrim.exportSegments);
+  useEffect(() => {
+    const cancelInFlightShortcut = (): void => {
+      videoShortcutGenRef.current += 1;
+      if (activeVideoShortcutRunIdRef.current !== null) {
+        const staleRunId = activeVideoShortcutRunIdRef.current;
+        activeVideoShortcutRunIdRef.current = null;
+        void dispatch("video:cancelExport", { runId: staleRunId }).catch(() => undefined);
+      }
+    };
+    cancelInFlightShortcut();
+    const offSettings = subscribe(EVENT_CHANNELS.settingsChanged, () => {
+      cancelInFlightShortcut();
+    });
+    return () => {
+      offSettings();
+      cancelInFlightShortcut();
+    };
+  }, [selectedVideoId, videoTrimRangeDep, videoTrimSegmentsDep]);
+
   useSurfaceCopyShortcuts({
     assetKind: selectedRecord?.kind ?? null,
     enabled: view.kind === "grid" && selectedRecord !== null,
@@ -3271,17 +3307,145 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         }));
         return;
       }
-      if (record.kind !== "video") return;
-      // No `audio`: main fills it from the saved MP4 audio preference —
-      // the same value the grid palette's MP4 toggles write — so ⌘4–⌘6
-      // cannot ship a track the grid shows as off.
-      void dispatch("clipboard:copyVideoFile", {
-        captureId: record.id,
-        format: shortcut.format,
-        preset: shortcut.preset,
-        range: videoTrimRangeRef.current,
-        segments: videoTrimSegmentsRef.current
-      });
+      if (record.kind !== "video" || !record.video) return;
+      const liveRange = videoTrimRangeRef.current ?? record.video.defaultRange;
+      const liveSegments = videoTrimSegmentsRef.current;
+      const gen = ++videoShortcutGenRef.current;
+      if (activeVideoShortcutRunIdRef.current !== null) {
+        const priorRunId = activeVideoShortcutRunIdRef.current;
+        activeVideoShortcutRunIdRef.current = null;
+        void dispatch("video:cancelExport", { runId: priorRunId }).catch(() => undefined);
+      }
+      const presenterRevision = videoPresenterRevision(record.video);
+      const captureLabel = videoCaptureLabel(record);
+      const videoMeta = record.video;
+
+      void (async () => {
+        // Fast SQLite + stat check (never runs FFmpeg) so exact cache hits
+        // stay immediate and uncached slow renders route to the Render Queue
+        // instead of writing to the clipboard long after the keystroke.
+        let matchedMetric:
+          | {
+              dim: string;
+              bytes: string;
+              exact: boolean;
+              cacheKey?: string | undefined;
+              estimatedRenderMs?: number | undefined;
+              requiresExplicitRender?: boolean | undefined;
+              resolvedAudio?: { includeMicrophone: boolean; includeSystemAudio: boolean } | undefined;
+            }
+          | undefined;
+        let resolvedMp4Audio:
+          | { includeMicrophone: boolean; includeSystemAudio: boolean }
+          | undefined;
+        try {
+          const metricsRes = await dispatch("video:presetMetrics", {
+            captureId: record.id,
+            ...(liveRange === undefined ? {} : { range: { ...liveRange } }),
+            ...(liveSegments === undefined
+              ? {}
+              : { segments: liveSegments.map((s) => ({ ...s })) })
+          });
+          if (videoShortcutGenRef.current !== gen) return;
+          if (metricsRes.ok) {
+            if (shortcut.format === "mp4") {
+              resolvedMp4Audio =
+                metricsRes.value.mp4Audio !== undefined
+                  ? { ...metricsRes.value.mp4Audio }
+                  : !videoMeta.hasMicrophoneAudio && !videoMeta.hasSystemAudio
+                    ? { includeMicrophone: false, includeSystemAudio: false }
+                    : undefined;
+            }
+            const hit = metricsRes.value.metrics.find(
+              (m) => m.format === shortcut.format && m.preset === shortcut.preset
+            );
+            if (hit !== undefined) {
+              matchedMetric = {
+                dim: `${hit.widthPx} × ${hit.heightPx}`,
+                bytes: "",
+                exact: hit.fromCache,
+                cacheKey: hit.cacheKey,
+                estimatedRenderMs: hit.estimatedRenderMs,
+                requiresExplicitRender: hit.requiresExplicitRender,
+                ...(resolvedMp4Audio === undefined ? {} : { resolvedAudio: resolvedMp4Audio })
+              };
+            }
+          }
+        } catch {
+          if (videoShortcutGenRef.current !== gen) return;
+        }
+
+        const resolved = resolveVideoExportCardMeta(
+          {
+            captureId: record.id,
+            captureLabel,
+            sourceWidthPx: record.width_px,
+            sourceHeightPx: record.height_px,
+            durationSec: videoMeta.durationSec,
+            range: liveRange,
+            segments: liveSegments,
+            ...(resolvedMp4Audio === undefined ? {} : { audio: resolvedMp4Audio }),
+            hasRecordedAudio: videoMeta.hasMicrophoneAudio || videoMeta.hasSystemAudio,
+            hasPresenter: videoHasActivePresenter(videoMeta),
+            presenterRevision
+          },
+          shortcut.format,
+          shortcut.preset,
+          matchedMetric
+        );
+
+        if (resolved.mode === "render-first") {
+          renderQueueRef.current?.enqueueRender({
+            coords: resolved.coords,
+            cacheKey: resolved.cacheKey,
+            presenterRevision,
+            captureLabel,
+            detail: resolved.detail
+          });
+          return;
+        }
+
+        const requestCoords = {
+          captureId: resolved.coords.captureId,
+          format: resolved.coords.format,
+          preset: resolved.coords.preset,
+          ...(resolved.coords.range === undefined ? {} : { range: { ...resolved.coords.range } }),
+          ...(resolved.coords.segments === undefined
+            ? {}
+            : { segments: resolved.coords.segments.map((s) => ({ ...s })) }),
+          ...(resolved.coords.audio === undefined ? {} : { audio: { ...resolved.coords.audio } })
+        };
+
+        if (resolved.mode === "cached") {
+          await dispatch("clipboard:copyVideoFile", {
+            ...requestCoords,
+            cacheOnly: true,
+            ...(resolved.cacheKey === null ? {} : { expectedCacheKey: resolved.cacheKey })
+          });
+          return;
+        }
+
+        // Quick uncached clip (<= ~1 s): run-scoped encode so switching capture,
+        // edit, or audio preference cancels before touching the clipboard.
+        const runId = globalThis.crypto.randomUUID();
+        activeVideoShortcutRunIdRef.current = runId;
+        const exported = await dispatch("video:export", {
+          ...requestCoords,
+          runId
+        });
+        if (activeVideoShortcutRunIdRef.current === runId) {
+          activeVideoShortcutRunIdRef.current = null;
+        }
+        if (videoShortcutGenRef.current !== gen || !exported.ok) return;
+        const exportedCacheKey = (exported.value as { cacheKey?: string } | undefined)?.cacheKey;
+        await dispatch("clipboard:copyVideoFile", {
+          ...requestCoords,
+          cacheOnly: true,
+          ...(exportedCacheKey === undefined
+            ? {}
+            : { expectedCacheKey: exportedCacheKey })
+        });
+      })();
     }
   });
   useEffect(() => {

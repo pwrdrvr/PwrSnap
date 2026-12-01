@@ -134,7 +134,10 @@ import {
   registerLibraryDataHandlers,
   registerLibraryWindowHandlers
 } from "./handlers/library-handlers";
-import { registerRecordingHandlers } from "./handlers/recording-handlers";
+import {
+  registerRecordingHandlers,
+  registerVideoSaveExportHandler
+} from "./handlers/recording-handlers";
 import { registerBurstHandlers } from "./handlers/burst-handlers";
 import { registerDerivedCacheCleanupOwner } from "./handlers/derived-cache-handlers";
 import {
@@ -2162,7 +2165,7 @@ export function bootstrapApp(): void {
       registerCaptureHandlers({ includeSaveAs: role === "combined" });
       registerClipboardHandlers();
       registerFloatOverHandlers();
-      registerRecordingHandlers();
+      registerRecordingHandlers({ includeSaveExport: role === "combined" });
       registerBurstHandlers();
       registerSizzleTimelineRenderHandlers();
       // Renderer-dispatchable entry into the interactive video-record
@@ -2225,7 +2228,10 @@ export function bootstrapApp(): void {
       // or organizes captures inside them — chat surfaces included.
       // Save As runs here too: the native sheet must be parented to the
       // Library BrowserWindow that initiated the bridged capture command.
-      if (role === "library") registerCaptureSaveAsHandler();
+      if (role === "library") {
+        registerCaptureSaveAsHandler();
+        registerVideoSaveExportHandler();
+      }
       registerSettingsWindowHandlers();
       registerAppWindowHandlers();
       registerDiagnosticsHandlers();

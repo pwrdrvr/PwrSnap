@@ -732,9 +732,11 @@
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   width: 1px;
   background: var(--accent-bright);
   pointer-events: none;
+  will-change: transform;
 }
 
 /* Foot: TRIM eyebrow + zoom + Full clip chip. */

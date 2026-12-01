@@ -243,8 +243,9 @@ export function useVideoTrimRange(input: UseVideoTrimRangeInput): UseVideoTrimRa
             });
         void request.then(
           (res) => {
-            if (seq === seqRef.current && res !== undefined && !res.ok) {
-              setEditError(res.error.message);
+            if (seq === seqRef.current && res !== undefined) {
+              if (!res.ok) setEditError(res.error.message);
+              else setEditError(null);
             }
             settle();
           },
@@ -269,6 +270,7 @@ export function useVideoTrimRange(input: UseVideoTrimRangeInput): UseVideoTrimRa
   const commit = useCallback(
     (next: VideoRange[]): void => {
       draggingRef.current = false;
+      setEditError(null);
       const prev = committedRef.current;
       if (videoSegmentsEqual(prev, next)) {
         // A drag that ended where it began, or an Escape-cancel. Nothing
@@ -325,6 +327,7 @@ export function useVideoTrimRange(input: UseVideoTrimRangeInput): UseVideoTrimRa
     (from: { current: Entry[] }, to: { current: Entry[] }): void => {
       const entry = from.current.pop();
       if (entry === undefined) return;
+      setEditError(null);
       // The entry keeps its stamp as it crosses: it still names when
       // that edit happened, which is what orders it against the others.
       to.current.push({ stamp: entry.stamp, segments: committedRef.current });

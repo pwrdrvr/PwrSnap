@@ -749,6 +749,16 @@ export function VideoStage({
       settleTime();
     };
     const onEnded = (): void => {
+      // An active join audition must auto-stop at EOF (e.g., when
+      // encoded media duration is shorter than persisted wall-clock
+      // `durationSec`) rather than wrapping back to the in-point.
+      if (auditionStopRef.current !== null) {
+        auditionStopRef.current = null;
+        setPlaying(false);
+        stopShuttle();
+        settleTime();
+        return;
+      }
       // Same drift as above, for a TRIMMED range whose out-point is the
       // clip end: the rAF wrap can't reach `range.end`, so the media
       // ends first and loop-in-range would just stop. Wrap here instead.

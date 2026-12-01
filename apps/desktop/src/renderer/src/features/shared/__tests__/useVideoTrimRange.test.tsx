@@ -14,9 +14,15 @@ beforeAll(() => {
 });
 
 const dispatched: Array<{ name: string; req: unknown }> = [];
+let nextDispatchResult: (() => Promise<unknown>) | null = null;
 (globalThis as unknown as { window: { pwrsnapApi: unknown } }).window.pwrsnapApi = {
   dispatch: (name: string, req: unknown): Promise<unknown> => {
     dispatched.push({ name, req });
+    if (nextDispatchResult !== null) {
+      const fn = nextDispatchResult;
+      nextDispatchResult = null;
+      return fn();
+    }
     return Promise.resolve({ ok: true, value: undefined });
   },
   on: () => () => undefined
@@ -56,6 +62,7 @@ function rerender(props: Parameters<typeof Probe>[0]): void {
 beforeEach(() => {
   vi.useFakeTimers();
   dispatched.length = 0;
+  nextDispatchResult = null;
   latest = null;
 });
 
@@ -340,4 +347,49 @@ test("supports 120+ undo steps across a multi-cut session and flushes persistenc
   }
   expect(latest!.segments).toEqual([{ start: 0, end: durationSec }]);
   expect(latest!.canUndo).toBe(false);
+});
+
+test("persisted error surfaces editError and clears on subsequent setRange, undo, or successful save", async () => {
+  mount({
+    captureId: "cap-err",
+    durationSec: 20,
+    persistedRange: { start: 0, end: 20 },
+    persistedSegments: [{ start: 0, end: 20 }]
+  });
+
+  // 1. Returned `{ ok: false }` surfaces the error message.
+  nextDispatchResult = () =>
+    Promise.resolve({ ok: false, error: { kind: "render", code: "disk_full", message: "Disk full" } });
+  act(() => latest!.setSegments([{ start: 0, end: 5 }, { start: 8, end: 20 }], true));
+  await act(async () => {
+    vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS + 1);
+    await Promise.resolve();
+  });
+  expect(latest!.editError).toBe("Disk full");
+
+  // Subsequent `setRange` clears editError and stays clear when the save succeeds.
+  act(() => latest!.setRange({ start: 1, end: 20 }, true));
+  expect(latest!.editError).toBeNull();
+  await act(async () => {
+    vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS + 1);
+    await Promise.resolve();
+  });
+  expect(latest!.editError).toBeNull();
+
+  // 2. Rejected dispatch promise surfaces fallback message and clears on undo.
+  nextDispatchResult = () => Promise.reject(new Error("ipc closed"));
+  act(() => latest!.setRange({ start: 2, end: 20 }, true));
+  await act(async () => {
+    vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS + 1);
+    await Promise.resolve();
+  });
+  expect(latest!.editError).toBe("Could not save video edits.");
+
+  act(() => latest!.undo());
+  expect(latest!.editError).toBeNull();
+  await act(async () => {
+    vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS + 1);
+    await Promise.resolve();
+  });
+  expect(latest!.editError).toBeNull();
 });

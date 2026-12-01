@@ -70,15 +70,26 @@ export function CameraLane({
   const drag = useRef<Drag | null>(null);
   const sync = draftSync ?? style.syncOffsetSec ?? 0;
   const startSec = track.offsetSec + sync;
-  const frac = (sec: number): number =>
-    Math.max(0, Math.min(1, (Math.max(0, Math.min(durationSec, sec)) - viewStartSec) / viewSpan));
-  const pct = (sec: number): string => `${Math.round(frac(sec) * 10000) / 100}%`;
-  const fromRight = (sec: number): string => `${Math.round((1 - frac(sec)) * 10000) / 100}%`;
+  const endSec = startSec + track.durationSec;
+  // Span and ghost coordinates stay UNCLAMPED relative to the visible
+  // window so `.vtl__camera-span` (`background-size: 100% 100%`) keeps
+  // its camera thumbnails aligned with the zoomed filmstrip/waveform
+  // and sync drags move visibly even when the camera extends past both
+  // viewport edges. `.vtl__strip` clips the overflow horizontally.
+  const rawFrac = (sec: number): number => (sec - viewStartSec) / viewSpan;
+  const clampedFrac = (sec: number): number => Math.max(0, Math.min(1, rawFrac(sec)));
+  const pct = (sec: number): string => `${Math.round(rawFrac(sec) * 10000) / 100}%`;
+  const fromRight = (sec: number): string => `${Math.round((1 - rawFrac(sec)) * 10000) / 100}%`;
+  const clampedPct = (sec: number): string => `${Math.round(clampedFrac(sec) * 10000) / 100}%`;
   const left = pct(startSec);
-  const right = fromRight(startSec + track.durationSec);
+  const right = fromRight(endSec);
+  const badgeLeft = clampedPct(startSec);
   const savedStart = track.offsetSec + (style.syncOffsetSec ?? 0);
   const ghost =
     draftSync !== null ? { left: pct(savedStart), right: fromRight(savedStart + track.durationSec) } : null;
+  const visStart = Math.max(viewStartSec, startSec);
+  const visEnd = Math.min(viewEndSec, endSec);
+  const tipSec = visEnd > visStart ? (visStart + visEnd) / 2 : (viewStartSec + viewEndSec) / 2;
 
   const badge = lane.missing
     ? { tone: "is-bad", text: "Camera file missing" }
@@ -165,7 +176,7 @@ export function CameraLane({
       ) : null}
       <span
         className={`vtl__camera-badge ${badge.tone}`}
-        style={{ left: lane.missing ? "6px" : `calc(${left} + 5px)` }}
+        style={{ left: lane.missing ? "6px" : `calc(${badgeLeft} + 5px)` }}
       >
         <PresenterIcon name={lane.missing ? "warn" : style.visible ? "camera" : "eyeOff"} size={11} />
         {badge.text}
@@ -173,7 +184,7 @@ export function CameraLane({
       {draftSync !== null ? (
         <span
           className="vtl__camera-tip"
-          style={{ left: pct((Math.max(0, startSec) + Math.min(durationSec, startSec + track.durationSec)) / 2) }}
+          style={{ left: clampedPct(tipSec) }}
         >
           {formatSyncOffset(draftSync)}
         </span>

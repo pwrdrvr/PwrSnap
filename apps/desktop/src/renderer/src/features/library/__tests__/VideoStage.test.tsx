@@ -1058,6 +1058,30 @@ describe("VideoStage cuts", () => {
     expect(clock.t).toBeCloseTo(2.2, 3);
   });
 
+  test("audition hitting ended under wall-clock duration drift stops instead of wrapping when loop is enabled", async () => {
+    const { stage } = await mountEditStage([
+      { start: 0, end: 8.5 },
+      { start: 9.0, end: 10.0 }
+    ]);
+    const el = stage.querySelector("video")!;
+    const clock = clockOn(el);
+    // Encoded media ends at 9.7 s while persisted durationSec is 10 s.
+    Object.defineProperty(el, "duration", { value: 9.7, configurable: true });
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+
+    clock.t = 8.5;
+    press(stage, "p");
+    expect(clock.t).toBeCloseTo(7.0, 3);
+    act(() => el.dispatchEvent(new Event("play")));
+    play.mockClear();
+
+    // Media reaches EOF before auditionStop (10.0) — must stop, not wrap to 0.
+    clock.t = 9.7;
+    act(() => el.dispatchEvent(new Event("ended")));
+    expect(play).not.toHaveBeenCalled();
+    expect(clock.t).toBe(9.7);
+  });
+
   test("[ and ] jump between interior cuts and splits", async () => {
     const { stage } = await mountEditStage([
       { start: 0, end: 2.0 },

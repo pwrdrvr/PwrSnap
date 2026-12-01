@@ -965,4 +965,93 @@ describe("VideoTimeline — splits and cuts", () => {
     expect(q(el, "video-timeline-cut-mark")).not.toBeNull();
     expect(q(el, "video-timeline-cut-mark-hint")!.textContent).toContain("CUT FROM 0:04.0");
   });
+
+  test("culls interior cut handles individually in pixels when zoomed", () => {
+    // Wide interior cut [50, 90] on a 300 s clip, zoomed into [45, 65] (only the left edge 50 is on screen).
+    const { el } = editable(
+      [
+        { start: 0, end: 50 },
+        { start: 90, end: 300 }
+      ],
+      {
+        durationSec: 300,
+        viewport: { zoom: 15, startSec: 45, endSec: 65 }
+      }
+    );
+    expect(q(el, "video-timeline-cut-in")).not.toBeNull();
+    expect(q(el, "video-timeline-cut-out")).toBeNull();
+  });
+
+  test("reveals zoomed viewport when nudging a focused boundary handle past the margin", () => {
+    const viewports: Array<{ zoom: number; startSec: number; endSec: number }> = [];
+    const { el } = editable(
+      [
+        { start: 0, end: 45.2 },
+        { start: 45.2, end: 300 }
+      ],
+      {
+        durationSec: 300,
+        viewport: { zoom: 15, startSec: 45, endSec: 65 },
+        onViewportChange: (vp) => viewports.push(vp)
+      }
+    );
+    const split = q(el, "video-timeline-split")!;
+    act(() => {
+      split.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(viewports.length).toBeGreaterThan(0);
+    expect(viewports.at(-1)!.startSec).toBeLessThan(44.95);
+  });
+
+  test("hides zoom controls when maxZoom cannot advance past 1x", () => {
+    // 8 s on 800 px → maxZoom = 1.2 (within 0.25 of 1×): nextTimelineZoom(1, 1, 1.2) === 1.
+    const { el } = editable([{ start: 0, end: 8 }], { durationSec: 8 });
+    expect(q(el, "video-timeline-zoom")).toBeNull();
+  });
+
+  test("disables + whenever nextTimelineZoom cannot advance from the current step", () => {
+    // 108 s on 800 px → maxZoom = 16.2: at 16×, nextTimelineZoom(16, 1, 16.2) === 16.
+    const { el } = editable([{ start: 0, end: 108 }], {
+      durationSec: 108,
+      viewport: { zoom: 16, startSec: 0, endSec: 108 / 16 }
+    });
+    expect((q(el, "video-timeline-zoom-in") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("overview playhead uses cached translateX without writing style.left on every publish", () => {
+    const source = createPlayheadSource(60);
+    const { el } = editable(
+      [
+        { start: 0, end: 60 },
+        { start: 60.5, end: 300 }
+      ],
+      {
+        durationSec: 300,
+        currentTime: 60,
+        playhead: source,
+        viewport: { zoom: 16, startSec: 50, endSec: 50 + 300 / 16 }
+      }
+    );
+    const ovHead = el.querySelector<HTMLElement>(".vtl__overview-head")!;
+    expect(ovHead.style.left).toBe("");
+    expect(ovHead.style.transform).toBe("translateX(160px)");
+
+    const writes: string[] = [];
+    const proxy = new Proxy(ovHead.style, {
+      set(target, prop, value: string) {
+        if (prop === "transform" || prop === "left") writes.push(`${String(prop)}:${value}`);
+        return Reflect.set(target, prop, value);
+      }
+    });
+    Object.defineProperty(ovHead, "style", { configurable: true, value: proxy });
+
+    // Sub-pixel change on 800 px / 300 s (1 px = 0.375 s) skips the write.
+    source.set(60.05);
+    expect(writes).toEqual([]);
+    // Moving 1.5 s (4 px) writes a single cached translateX, never style.left.
+    source.set(61.5);
+    expect(writes).toEqual(["transform:translateX(164px)"]);
+  });
 });

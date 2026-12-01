@@ -624,6 +624,14 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
       if (moved === null) return;
       onSegmentsChange(moved.segments, true);
       onSeek?.(moved.at);
+      if (viewportRef.current.zoom > 1 + 1e-6) {
+        updateViewport(
+          revealTimeInViewport(viewportRef.current, durationSec, moved.at, {
+            marginRatio: 0.08,
+            landRatio: 0.5
+          })
+        );
+      }
     };
 
   // Overview minimap pointer scrub / lens drag (when zoomed).
@@ -679,6 +687,11 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
     scale: number;
     hidden: boolean;
   } | null>(null);
+  const overviewPlacedRef = useRef<{
+    el: HTMLElement;
+    devicePx: number;
+    scale: number;
+  } | null>(null);
   const cutMarkRef = useRef(cutMarkSec);
   cutMarkRef.current = cutMarkSec;
   const playingRef = useRef(playing);
@@ -711,11 +724,26 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
         }
       }
 
-      // Live playhead tick on the overview minimap.
+      // Live playhead tick on the overview minimap — cached device-pixel
+      // `translateX` (same off-layout path as `.vtl__playhead`) so zoomed
+      // playback never triggers per-frame `style.left` layout invalidation.
       const ovHead = overviewHeadRef.current;
       if (ovHead !== null && durationSec > 0) {
-        const pct = Math.min(100, Math.max(0, (sec / durationSec) * 100));
-        ovHead.style.left = `${pct}%`;
+        const ovWidth = overviewRef.current?.clientWidth || width;
+        if (ovWidth > 0) {
+          const scale = window.devicePixelRatio || 1;
+          const devicePx = Math.round(secToPx(sec, durationSec, ovWidth) * scale);
+          const placed = overviewPlacedRef.current;
+          if (
+            placed === null ||
+            placed.el !== ovHead ||
+            placed.scale !== scale ||
+            placed.devicePx !== devicePx
+          ) {
+            overviewPlacedRef.current = { el: ovHead, devicePx, scale };
+            ovHead.style.transform = `translateX(${devicePx / scale}px)`;
+          }
+        }
       }
 
       // Live pending cut-mark highlight from `cutMarkSec` to playhead.
@@ -913,7 +941,9 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
       }
     : {};
 
-  const showZoomControls = !compact && maxZoom > 1.05;
+  const canZoomIn = nextTimelineZoom(viewport.zoom, 1, maxZoom) > viewport.zoom + 1e-6;
+  const showZoomControls =
+    !compact && (isZoomed || nextTimelineZoom(1, 1, maxZoom) > 1 + 1e-6);
   const shiftKeyLabel =
     acceleratorToDisplayKeys("Shift", rendererShortcutPlatform())[0] ?? "Shift";
 
@@ -1133,15 +1163,14 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
               if (i === 0) return null;
               const prev = segs[i - 1]!;
               if (prev.end === seg.start) {
-                if (isZoomed && (seg.start < viewStart - 0.1 || seg.start > viewEnd + 0.1)) return null;
                 const x = toX(seg.start);
+                const draggingSplit = drag?.mode.kind === "split" && drag.mode.index === i;
+                if (isZoomed && width > 0 && !draggingSplit && (x < 0 || x > width)) return null;
                 return (
                   <button
                     key={`split-${i}`}
                     type="button"
-                    className={`vtl__split${
-                      drag?.mode.kind === "split" && drag.mode.index === i ? " is-active" : ""
-                    }`}
+                    className={`vtl__split${draggingSplit ? " is-active" : ""}`}
                     style={{ left: `${x}px` }}
                     data-tip="Split"
                     data-tip-detail={"Drag or ←/→ to move\nDouble-click or Delete to remove"}
@@ -1155,43 +1184,66 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
                   />
                 );
               }
-              if (isZoomed && (seg.start < viewStart - 0.5 || prev.end > viewEnd + 0.5)) return null;
               const outEdgeX = toX(prev.end);
               const inEdgeX = toX(seg.start);
-              const active = (side: "start" | "end", index: number): string =>
-                drag?.mode.kind === "edge" && drag.mode.index === index && drag.mode.side === side
-                  ? " is-active"
-                  : "";
-              return [
-                <button
-                  key={`edge-end-${i - 1}`}
-                  type="button"
-                  className={`vtl__handle is-out is-edge${active("end", i - 1)}`}
-                  style={{ left: `${outEdgeX - EDGE_W}px` }}
-                  data-tip="Cut starts here"
-                  data-tip-detail={"Drag or ←/→ to adjust\nDrag onto the other edge to undo the cut"}
-                  aria-label={`Cut from ${formatTimecode(prev.end)}`}
-                  onPointerDown={beginDrag({ kind: "edge", index: i - 1, side: "end" })}
-                  onKeyDown={onBoundaryKeyDown({ kind: "edge", index: i - 1, side: "end" })}
-                  data-testid="video-timeline-cut-in"
-                />,
-                <button
-                  key={`edge-start-${i}`}
-                  type="button"
-                  className={`vtl__handle is-in is-edge${active("start", i)}`}
-                  style={{ left: `${inEdgeX}px` }}
-                  data-tip="Cut ends here"
-                  data-tip-detail={"Drag or ←/→ to adjust\nDrag onto the other edge to undo the cut"}
-                  aria-label={`Cut to ${formatTimecode(seg.start)}`}
-                  onPointerDown={beginDrag({ kind: "edge", index: i, side: "start" })}
-                  onKeyDown={onBoundaryKeyDown({ kind: "edge", index: i, side: "start" })}
-                  data-testid="video-timeline-cut-out"
-                />
-              ];
+              const draggingEnd =
+                drag?.mode.kind === "edge" && drag.mode.index === i - 1 && drag.mode.side === "end";
+              const draggingStart =
+                drag?.mode.kind === "edge" && drag.mode.index === i && drag.mode.side === "start";
+              // Cull each interior handle individually against `[0, width]` so
+              // off-screen clipped buttons never remain in keyboard Tab order.
+              const showEnd =
+                !isZoomed ||
+                width <= 0 ||
+                draggingEnd ||
+                (outEdgeX > 0 && outEdgeX - EDGE_W < width);
+              const showStart =
+                !isZoomed ||
+                width <= 0 ||
+                draggingStart ||
+                (inEdgeX + EDGE_W > 0 && inEdgeX < width);
+              if (!showEnd && !showStart) return null;
+              const out: ReactElement[] = [];
+              if (showEnd) {
+                out.push(
+                  <button
+                    key={`edge-end-${i - 1}`}
+                    type="button"
+                    className={`vtl__handle is-out is-edge${draggingEnd ? " is-active" : ""}`}
+                    style={{ left: `${outEdgeX - EDGE_W}px` }}
+                    data-tip="Cut starts here"
+                    data-tip-detail={"Drag or ←/→ to adjust\nDrag onto the other edge to undo the cut"}
+                    aria-label={`Cut from ${formatTimecode(prev.end)}`}
+                    onPointerDown={beginDrag({ kind: "edge", index: i - 1, side: "end" })}
+                    onKeyDown={onBoundaryKeyDown({ kind: "edge", index: i - 1, side: "end" })}
+                    data-testid="video-timeline-cut-in"
+                  />
+                );
+              }
+              if (showStart) {
+                out.push(
+                  <button
+                    key={`edge-start-${i}`}
+                    type="button"
+                    className={`vtl__handle is-in is-edge${draggingStart ? " is-active" : ""}`}
+                    style={{ left: `${inEdgeX}px` }}
+                    data-tip="Cut ends here"
+                    data-tip-detail={"Drag or ←/→ to adjust\nDrag onto the other edge to undo the cut"}
+                    aria-label={`Cut to ${formatTimecode(seg.start)}`}
+                    onPointerDown={beginDrag({ kind: "edge", index: i, side: "start" })}
+                    onKeyDown={onBoundaryKeyDown({ kind: "edge", index: i, side: "start" })}
+                    data-testid="video-timeline-cut-out"
+                  />
+                );
+              }
+              return out;
             })}
 
           {/* Outer in / out handles */}
-          {(!isZoomed || (inX >= -HANDLE_W && inX <= width + HANDLE_W)) && (
+          {(!isZoomed ||
+            width <= 0 ||
+            drag?.mode.kind === "in" ||
+            (inX + HANDLE_W > 0 && inX < width)) && (
             <button
               type="button"
               className={`vtl__handle is-in${drag?.mode.kind === "in" ? " is-active" : ""}`}
@@ -1204,7 +1256,10 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
               data-testid="video-timeline-in"
             />
           )}
-          {(!isZoomed || (outX >= -HANDLE_W && outX <= width + HANDLE_W)) && (
+          {(!isZoomed ||
+            width <= 0 ||
+            drag?.mode.kind === "out" ||
+            (outX > 0 && outX - HANDLE_W < width)) && (
             <button
               type="button"
               className={`vtl__handle is-out${drag?.mode.kind === "out" ? " is-active" : ""}`}
@@ -1350,7 +1405,7 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
               className="vtl__zoom-btn"
               onMouseDown={keepFocus}
               onClick={() => zoomBy(1)}
-              disabled={viewport.zoom >= maxZoom - 1e-3}
+              disabled={!canZoomIn}
               data-tip="Zoom in timeline"
               data-tip-keys="+"
               aria-label="Zoom in timeline"

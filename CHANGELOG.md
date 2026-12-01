@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.4.6 - 2026-12-01
+
+- Video Editing - Improved editing long recordings with timeline zoom and pan,
+  direct range cuts, and a preview that plays across cut joins. You can jump
+  between edits with the keyboard and undo up to 300 steps.
+- Video Exports - Added a render queue in the Library so you can start exports
+  explicitly and follow their progress while continuing to edit.
+- Video Playback and Export - Fixed timing across cuts to keep picture and
+  sound aligned. Pressing Play after a media error now retries the source.
+
 ## v1.4.5 - 2026-11-29
 
 - Cart Exports - Added Copy All to put multiple snaps on the clipboard as

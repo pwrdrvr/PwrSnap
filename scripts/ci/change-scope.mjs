@@ -23,7 +23,7 @@ const unitSource = (path) => renderer(path) ||
 const unitTest = (path) => /^(?:apps\/desktop\/src\/(?:main|preload|renderer)\/|packages\/shared\/src\/).*\.test\.tsx?$/.test(path);
 const spec = /^apps\/desktop\/e2e\/([\w-]+\.spec\.ts)$/;
 // New helper families default to every OS until their build targets are known.
-const mac = /^apps\/desktop\/native\/(?:apple-caption|pasteboard-writer|preview-extension|recorder|thumbnail-extension|window-list)\//;
+const mac = /^apps\/desktop\/native\/(?:apple-caption|pasteboard-writer|preview-extension|recorder|speech-transcriber|thumbnail-extension|window-list)\//;
 const windows = /^apps\/desktop\/native\/(?:screen-snapshot-win|verified-file-win|window-list-win)\//;
 
 export function classify(entries, { pullRequest = false,

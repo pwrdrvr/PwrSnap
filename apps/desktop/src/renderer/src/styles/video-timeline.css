@@ -871,3 +871,297 @@
 .vtl--compact .vtl__foot {
   min-height: 14px;
 }
+
+/* ── Speech-to-text filler suggestions ────────────────────────────── */
+
+.vtl__filler-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  padding: 0;
+  border: 0;
+  border-left: 1px dashed color-mix(in srgb, var(--accent) 85%, transparent);
+  border-right: 1px dashed color-mix(in srgb, var(--accent) 85%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  cursor: pointer;
+}
+
+.vtl__filler-band:hover,
+.vtl__filler-band.is-active {
+  z-index: 6;
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+  border-left-style: solid;
+  border-right-style: solid;
+  border-color: var(--accent);
+}
+
+.vtl__filler-band:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  z-index: 7;
+}
+
+.vtl__overview-filler {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.vtl__overview-filler.is-active {
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+
+.vtl-fillers {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-panel) 94%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
+.vtl-fillers__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vtl-fillers__title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.vtl-fillers__eyebrow {
+  font: 600 10px/1 var(--font-mono);
+  letter-spacing: 0.06em;
+  color: var(--text-primary);
+}
+
+.vtl-fillers__badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font: 600 10px/1.2 var(--font-mono);
+}
+
+.vtl-fillers__summary {
+  font: 500 11px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.vtl-fillers__head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vtl-fillers__state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 2px;
+  font: 500 12px/1.4 var(--font-sans);
+  color: var(--text-secondary);
+}
+
+.vtl-fillers__state.is-error {
+  color: var(--danger-text);
+}
+
+.vtl-fillers__note {
+  font: 500 11px/1.35 var(--font-sans);
+  color: var(--text-muted);
+}
+
+.vtl-fillers__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 176px;
+  overflow-y: auto;
+}
+
+.vtl-fillers__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-app) 75%, transparent);
+}
+
+.vtl-fillers__row.is-active {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-app));
+}
+
+.vtl-fillers__row.is-applied {
+  border-color: color-mix(in srgb, var(--border-subtle) 85%, transparent);
+  background: color-mix(in srgb, var(--bg-panel) 60%, transparent);
+}
+
+.vtl-fillers__row.is-dismissed {
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+}
+
+.vtl-fillers__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.vtl-fillers__time {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font: 500 11px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.vtl-fillers__time i {
+  font-style: normal;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.vtl-fillers__snippet {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 12px/1.3 var(--font-sans);
+}
+
+.vtl-fillers__ctx {
+  color: var(--text-muted);
+}
+
+.vtl-fillers__word {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.vtl-fillers__row.is-applied .vtl-fillers__word {
+  text-decoration: line-through;
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-muted);
+}
+
+.vtl-fillers__meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vtl-fillers__tag {
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  font: 600 9px/1.2 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.vtl-fillers__tag.is-fm {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
+.vtl-fillers__tag.is-applied {
+  color: var(--text-muted);
+}
+
+.vtl-fillers__actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vtl-fillers__nudge {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 2px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+}
+
+.vtl-fillers__nudge-sep {
+  color: var(--border-subtle);
+  font: 500 10px/1 var(--font-mono);
+  padding: 0 1px;
+}
+
+.vtl-fillers__btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 600 10px/1 var(--font-mono);
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.vtl-fillers__btn:hover {
+  background: var(--bg-panel-hover);
+  color: var(--text-primary);
+}
+
+.vtl-fillers__btn.is-nudge {
+  border: 0;
+  padding: 0 4px;
+  min-width: 16px;
+}
+
+.vtl-fillers__btn.is-accept {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.vtl-fillers__btn.is-accept:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}

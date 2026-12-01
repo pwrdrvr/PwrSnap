@@ -34,9 +34,15 @@ import {
 } from "react";
 import {
   adjacentVideoEditPoint,
+  adjustSuggestionBounds,
+  applySuggestionCut,
+  applySuggestionsBatch,
+  auditionPlanForSuggestion,
   auditionWindowForVideoCut,
   cutVideoSegments,
+  effectiveSuggestionStatus,
   nextPlayableVideoTime,
+  restoreSuggestionRange,
   splitVideoSegmentsAt,
   toggleVideoPiece,
   videoCuts,
@@ -46,9 +52,12 @@ import {
   videoPieceAt,
   videoSegmentsEqual,
   type CaptureRecord,
-  type VideoCaptureMetadata
+  type VideoCaptureMetadata,
+  type VideoFillerAnalysisResult,
+  type VideoRange
 } from "@pwrsnap/shared";
 import { registerEditorUndoRedo } from "../../lib/editMenuBridge";
+import { dispatch } from "../../lib/pwrsnap";
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import { isPrimaryAccel } from "../shared/keyboard";
 import { usePlayheadSource } from "../shared/playhead";
@@ -72,6 +81,10 @@ import {
   type TimelineViewport
 } from "../shared/video-range";
 import { VideoTransport } from "./VideoTransport";
+import {
+  FillerSuggestionsPanel,
+  type AnnotatedFillerSuggestion
+} from "./FillerSuggestionsPanel";
 import {
   placeVideoFrameMenu,
   VideoFrameMenu,
@@ -234,10 +247,28 @@ export function VideoStage({
   cutMarkRef.current = cutMarkSec;
   const splitTrailRef = useRef<{ prev: number | null; last: number | null }>({ prev: null, last: null });
   const auditionStopRef = useRef<number | null>(null);
+  const auditionSpansRef = useRef<readonly VideoRange[] | null>(null);
   const lastAuditionRef = useRef<{ cutStart: number; cutEnd: number; stopSec: number } | null>(null);
   const shuttleRef = useRef<{ direction: -1 | 1; rate: number; raf: number; last: number } | null>(
     null
   );
+
+  // Optional speech-to-text filler cut suggestions (strictly opt-in via transport button).
+  const hasAudio = video.hasSystemAudio || video.hasMicrophoneAudio;
+  const [fillerPanelOpen, setFillerPanelOpen] = useState(false);
+  const [fillerLoading, setFillerLoading] = useState(false);
+  const [fillerError, setFillerError] = useState<string | null>(null);
+  const [fillerResult, setFillerResult] = useState<VideoFillerAnalysisResult | null>(null);
+  const [fillerOverrides, setFillerOverrides] = useState<
+    Record<string, { startSec: number; endSec: number }>
+  >({});
+  const [dismissedFillerIds, setDismissedFillerIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const [showDismissedFillers, setShowDismissedFillers] = useState(false);
+  const [selectedFillerId, setSelectedFillerId] = useState<string | null>(null);
+  const [hoveredFillerId, setHoveredFillerId] = useState<string | null>(null);
+  const fillerReqSeqRef = useRef(0);
 
   const { range, setRange, segments, setSegments } = trim;
   const rangeRef = useRef(range);
@@ -365,6 +396,7 @@ export function VideoStage({
   const seek = useCallback(
     (sec: number, options?: { reveal?: boolean }): void => {
       auditionStopRef.current = null;
+      auditionSpansRef.current = null;
       const el = videoRef.current;
       const t = roundTime(clampTime(sec, durationSec));
       if (el !== null) el.currentTime = t;
@@ -376,6 +408,7 @@ export function VideoStage({
 
   const pause = useCallback((): void => {
     auditionStopRef.current = null;
+    auditionSpansRef.current = null;
     stopShuttle();
     const el = videoRef.current;
     if (el !== null) {
@@ -388,6 +421,7 @@ export function VideoStage({
 
   const play = useCallback((): void => {
     auditionStopRef.current = null;
+    auditionSpansRef.current = null;
     stopShuttle();
     const el = videoRef.current;
     if (el === null) return;
@@ -433,6 +467,7 @@ export function VideoStage({
     const start = roundTime(clampTime(win.startSec, durationSec));
     const stop = roundTime(clampTime(win.stopSec, durationSec));
     auditionStopRef.current = stop;
+    auditionSpansRef.current = null;
     lastAuditionRef.current = { cutStart: cut.start, cutEnd: cut.end, stopSec: stop };
     if (el.error) el.load();
     el.currentTime = start;
@@ -441,8 +476,185 @@ export function VideoStage({
     revealInTimeline(cut.start, 0.5);
     void el.play().catch(() => {
       auditionStopRef.current = null;
+      auditionSpansRef.current = null;
     });
   }, [durationSec, publishTime, revealInTimeline, stopShuttle]);
+
+  // ── speech-to-text filler suggestions ──────────────────────────────
+
+  const runFillerScan = useCallback(
+    (opts?: { force?: boolean; allowCloudTranscription?: boolean }): void => {
+      const seq = ++fillerReqSeqRef.current;
+      setFillerLoading(true);
+      setFillerError(null);
+      void dispatch("video:fillerSuggestions", {
+        captureId,
+        ...(opts?.force === true ? { force: true } : {}),
+        ...(opts?.allowCloudTranscription === true ? { allowCloudTranscription: true } : {})
+      }).then(
+        (res) => {
+          if (seq !== fillerReqSeqRef.current) return;
+          setFillerLoading(false);
+          if (res === undefined) {
+            setFillerError("Could not analyze speech fillers.");
+            return;
+          }
+          if (!res.ok) {
+            setFillerError(res.error.message);
+            return;
+          }
+          setFillerResult(res.value);
+          if (opts?.force === true) {
+            setFillerOverrides({});
+            setDismissedFillerIds(new Set());
+          }
+        },
+        () => {
+          if (seq !== fillerReqSeqRef.current) return;
+          setFillerLoading(false);
+          setFillerError("Could not analyze speech fillers.");
+        }
+      );
+    },
+    [captureId]
+  );
+
+  const toggleFillerPanel = useCallback((): void => {
+    setFillerPanelOpen((wasOpen) => {
+      const next = !wasOpen;
+      if (next && fillerResult === null && !fillerLoading) {
+        runFillerScan();
+      }
+      return next;
+    });
+  }, [fillerLoading, fillerResult, runFillerScan]);
+
+  const annotatedFillers = useMemo<AnnotatedFillerSuggestion[]>(() => {
+    if (fillerResult === null || fillerResult.status !== "ok") return [];
+    return fillerResult.suggestions.map((raw) => {
+      const override = fillerOverrides[raw.id];
+      const item =
+        override !== undefined
+          ? { ...raw, startSec: override.startSec, endSec: override.endSec }
+          : raw;
+      return {
+        ...item,
+        status: effectiveSuggestionStatus(item, segments, dismissedFillerIds)
+      };
+    });
+  }, [dismissedFillerIds, fillerOverrides, fillerResult, segments]);
+
+  const pendingFillerCount = useMemo(
+    () => annotatedFillers.filter((s) => s.status === "pending").length,
+    [annotatedFillers]
+  );
+
+  const activeFillerId = hoveredFillerId ?? selectedFillerId;
+
+  const selectFiller = useCallback(
+    (id: string): void => {
+      const found = annotatedFillers.find((s) => s.id === id);
+      if (found === undefined) return;
+      setSelectedFillerId(id);
+      pause();
+      seek(found.startSec, { reveal: true });
+    },
+    [annotatedFillers, pause, seek]
+  );
+
+  const previewFiller = useCallback(
+    (suggestion: AnnotatedFillerSuggestion): void => {
+      stopShuttle();
+      setSelectedFillerId(suggestion.id);
+      const el = videoRef.current;
+      if (el === null) return;
+      const plan = auditionPlanForSuggestion(segmentsRef.current, suggestion, durationSec, {
+        preRollSec: 1.5,
+        postRollSec: 1.5
+      });
+      if (plan === null) {
+        seek(suggestion.startSec, { reveal: true });
+        return;
+      }
+      auditionSpansRef.current = videoExportSpans(plan.previewSegments);
+      auditionStopRef.current = plan.stopSec;
+      if (el.error) el.load();
+      el.currentTime = plan.startSec;
+      el.playbackRate = 1;
+      publishTime(plan.startSec);
+      revealInTimeline(suggestion.startSec, 0.5);
+      void el.play().catch(() => {
+        auditionStopRef.current = null;
+        auditionSpansRef.current = null;
+      });
+    },
+    [durationSec, publishTime, revealInTimeline, seek, stopShuttle]
+  );
+
+  const acceptFiller = useCallback(
+    (suggestion: AnnotatedFillerSuggestion): void => {
+      const current = segmentsRef.current;
+      const next = applySuggestionCut(current, suggestion, durationSec);
+      if (videoSegmentsEqual(next, current)) return;
+      setSegments(next, true);
+      setSelectedFillerId(suggestion.id);
+      pause();
+      seek(suggestion.startSec, { reveal: true });
+    },
+    [durationSec, pause, seek, setSegments]
+  );
+
+  const restoreAppliedFiller = useCallback(
+    (suggestion: AnnotatedFillerSuggestion): void => {
+      const current = segmentsRef.current;
+      const next = restoreSuggestionRange(current, suggestion, durationSec);
+      if (videoSegmentsEqual(next, current)) return;
+      setSegments(next, true);
+      setSelectedFillerId(suggestion.id);
+    },
+    [durationSec, setSegments]
+  );
+
+  const applyAllPendingFillers = useCallback((): void => {
+    const pending = annotatedFillers.filter((s) => s.status === "pending");
+    if (pending.length === 0) return;
+    const current = segmentsRef.current;
+    const next = applySuggestionsBatch(current, pending, durationSec);
+    if (videoSegmentsEqual(next, current)) return;
+    setSegments(next, true);
+    pause();
+  }, [annotatedFillers, durationSec, pause, setSegments]);
+
+  const dismissFiller = useCallback((id: string): void => {
+    setDismissedFillerIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const undismissFiller = useCallback((id: string): void => {
+    setDismissedFillerIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const adjustFiller = useCallback(
+    (id: string, patch: { startSec?: number; endSec?: number }): void => {
+      const found = annotatedFillers.find((s) => s.id === id);
+      if (found === undefined) return;
+      const adjusted = adjustSuggestionBounds(found, patch, durationSec);
+      setFillerOverrides((prev) => ({
+        ...prev,
+        [id]: { startSec: adjusted.startSec, endSec: adjusted.endSec }
+      }));
+      setSelectedFillerId(id);
+    },
+    [annotatedFillers, durationSec]
+  );
 
   // Scrubbing the timeline (body scrub or a trim handle) pauses for the
   // duration of the gesture and restores playback on release. Without
@@ -754,6 +966,7 @@ export function VideoStage({
       // `durationSec`) rather than wrapping back to the in-point.
       if (auditionStopRef.current !== null) {
         auditionStopRef.current = null;
+        auditionSpansRef.current = null;
         setPlaying(false);
         stopShuttle();
         settleTime();
@@ -853,17 +1066,22 @@ export function VideoStage({
       const auditionStop = auditionStopRef.current;
       if (auditionStop !== null && t >= auditionStop - 0.015) {
         auditionStopRef.current = null;
+        auditionSpansRef.current = null;
         el.pause();
         return;
       }
       // A whole-clip native loop wraps in the media pipeline and has no
-      // cuts to skip; everything else follows the edit.
-      const step = nativeLoopRef.current
-        ? ({ kind: "play" } as const)
-        : videoEditPlaybackStep(spansRef.current, t);
+      // cuts to skip; everything else follows the edit (or the tentative
+      // pre-accept suggestion audition spans when previewing a filler).
+      const previewSpans = auditionSpansRef.current;
+      const step =
+        previewSpans === null && nativeLoopRef.current
+          ? ({ kind: "play" } as const)
+          : videoEditPlaybackStep(previewSpans ?? spansRef.current, t);
       if (step.kind === "end") {
         if (auditionStop !== null) {
           auditionStopRef.current = null;
+          auditionSpansRef.current = null;
           el.pause();
           return;
         }
@@ -921,8 +1139,19 @@ export function VideoStage({
   // Capture switch: reset transient state.
   useEffect(() => {
     auditionStopRef.current = null;
+    auditionSpansRef.current = null;
     lastAuditionRef.current = null;
     splitTrailRef.current = { prev: null, last: null };
+    fillerReqSeqRef.current += 1;
+    setFillerPanelOpen(false);
+    setFillerLoading(false);
+    setFillerError(null);
+    setFillerResult(null);
+    setFillerOverrides({});
+    setDismissedFillerIds(new Set());
+    setShowDismissedFillers(false);
+    setSelectedFillerId(null);
+    setHoveredFillerId(null);
     setCutMarkSec(null);
     setTimelineViewport(clampTimelineViewport(durationSec, 1, 0));
     stopShuttle();
@@ -1076,6 +1305,16 @@ export function VideoStage({
         cutMarkActive={cutMarkSec !== null}
         onSplit={() => runIntent({ type: "split" })}
         onAuditionJoin={hasCuts ? () => runIntent({ type: "auditionJoin" }) : undefined}
+        fillers={
+          hasAudio
+            ? {
+                open: fillerPanelOpen,
+                loading: fillerLoading,
+                pendingCount: pendingFillerCount,
+                onToggle: toggleFillerPanel
+              }
+            : undefined
+        }
         presenter={
           presenter === null
             ? undefined
@@ -1098,6 +1337,9 @@ export function VideoStage({
         viewport={timelineViewport}
         onViewportChange={setTimelineViewport}
         cutMarkSec={cutMarkSec}
+        fillerSuggestions={fillerPanelOpen ? annotatedFillers : undefined}
+        activeFillerId={fillerPanelOpen ? activeFillerId : null}
+        onSelectFiller={selectFiller}
         onSeek={(sec) => {
           seek(sec);
         }}
@@ -1107,6 +1349,29 @@ export function VideoStage({
         label="Recording timeline"
         cameraLane={presenter?.lane}
       />
+      {fillerPanelOpen && (
+        <FillerSuggestionsPanel
+          loading={fillerLoading}
+          error={fillerError}
+          result={fillerResult}
+          suggestions={annotatedFillers}
+          activeId={activeFillerId}
+          showDismissed={showDismissedFillers}
+          onToggleShowDismissed={() => setShowDismissedFillers((v) => !v)}
+          onSelect={selectFiller}
+          onHover={setHoveredFillerId}
+          onPreview={previewFiller}
+          onAccept={acceptFiller}
+          onRestoreApplied={restoreAppliedFiller}
+          onDismiss={dismissFiller}
+          onUndismiss={undismissFiller}
+          onAdjustBounds={adjustFiller}
+          onApplyAll={applyAllPendingFillers}
+          onRescan={() => runFillerScan({ force: true })}
+          onOptInCloud={() => runFillerScan({ force: true, allowCloudTranscription: true })}
+          onClose={() => setFillerPanelOpen(false)}
+        />
+      )}
       {presenter !== null && presenter.error !== "" && (
         <p className="psl__video-audio-note" role="alert">
           The presenter could not be saved: {presenter.error}

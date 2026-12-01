@@ -133,6 +133,19 @@ export type VideoTimelineProps = {
   /** Pending keyboard cut-mark start (`C`), drawn as a pin + live span
    *  to the playhead. */
   cutMarkSec?: number | null | undefined;
+  /** Optional pending speech-to-text filler suggestions rendered as amber
+   *  proposed-cut bands on the timeline and overview minimap. */
+  fillerSuggestions?:
+    | ReadonlyArray<{
+        id: string;
+        startSec: number;
+        endSec: number;
+        text: string;
+        status: "pending" | "applied" | "dismissed";
+      }>
+    | undefined;
+  activeFillerId?: string | null | undefined;
+  onSelectFiller?: ((id: string) => void) | undefined;
   /** Called with the measured strip viewport width (CSS px) so the
    *  caller can size its `video:frames` request. */
   onWidthChange?: ((widthPx: number) => void) | undefined;
@@ -1139,6 +1152,37 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
             </>
           )}
 
+          {/* Pending speech-to-text filler cut proposals intersecting the visible window */}
+          {!compact &&
+            props.fillerSuggestions?.map((item) => {
+              if (item.status !== "pending") return null;
+              if (isZoomed && (item.endSec < viewStart || item.startSec > viewEnd)) return null;
+              const x0 = Math.max(0, toX(item.startSec));
+              const x1 = Math.min(width > 0 ? width : toX(item.endSec), toX(item.endSec));
+              const w = Math.max(4, x1 - x0);
+              const isActive = item.id === props.activeFillerId;
+              return (
+                <button
+                  key={`filler-${item.id}`}
+                  type="button"
+                  className={`vtl__filler-band${isActive ? " is-active" : ""}`}
+                  style={{ left: `${x0}px`, width: `${w}px` }}
+                  data-tip={`Suggested cut: “${item.text}”`}
+                  data-tip-detail={`${formatTimecode(item.startSec)} – ${formatTimecode(item.endSec)}\nClick to inspect in Filler Suggestions`}
+                  aria-label={`Suggested filler cut ${item.text} at ${formatTimecode(item.startSec)}`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onSelectFiller?.(item.id);
+                  }}
+                  data-testid={`video-timeline-filler-${item.id}`}
+                />
+              );
+            })}
+
           {/* What `Cut idle` would remove, while its chip is hovered. */}
           {idlePreview &&
             idle !== null &&
@@ -1341,6 +1385,18 @@ export function VideoTimeline(props: VideoTimelineProps): ReactElement {
                 style={{
                   left: `${(piece.start / durationSec) * 100}%`,
                   width: `${Math.max(0.3, ((piece.end - piece.start) / durationSec) * 100)}%`
+                }}
+              />
+            ) : null
+          )}
+          {props.fillerSuggestions?.map((item) =>
+            item.status === "pending" && durationSec > 0 ? (
+              <span
+                key={`ov-filler-${item.id}`}
+                className={`vtl__overview-filler${item.id === props.activeFillerId ? " is-active" : ""}`}
+                style={{
+                  left: `${(item.startSec / durationSec) * 100}%`,
+                  width: `${Math.max(0.35, ((item.endSec - item.startSec) / durationSec) * 100)}%`
                 }}
               />
             ) : null

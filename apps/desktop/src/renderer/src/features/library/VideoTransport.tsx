@@ -39,6 +39,15 @@ export type VideoTransportProps = {
   onSplit?: (() => void) | undefined;
   /** Preview the active/nearest cut join (`P`). Omitted when uncut. */
   onAuditionJoin?: (() => void) | undefined;
+  /** Optional speech-to-text filler suggestions panel toggle (recordings with audio). */
+  fillers?:
+    | {
+        open: boolean;
+        loading: boolean;
+        pendingCount: number;
+        onToggle: () => void;
+      }
+    | undefined;
   onToggleMute: () => void;
   onVolumeChange: (next: number) => void;
   onFullscreen: () => void;
@@ -267,6 +276,43 @@ export function VideoTransport(props: VideoTransportProps): ReactElement {
             <path d="M10 9l5 3-5 3V9z" fill="currentColor" stroke="none" />
           </svg>
           <span className="psl__vt-btn-label">join</span>
+        </button>
+      )}
+
+      {props.fillers !== undefined && (
+        <button
+          type="button"
+          className={`psl__vt-btn${props.fillers.open ? " is-on" : ""}`}
+          data-tip="Suggest filler cuts"
+          data-tip-detail={"Transcribe speech on-device and review um/uh, stutters, and fillers\nNothing is cut until you accept"}
+          aria-label="Suggest filler cuts"
+          aria-pressed={props.fillers.open}
+          onMouseDown={keepFocus}
+          onClick={props.fillers.onToggle}
+          data-testid="video-transport-fillers"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" y1="19" x2="12" y2="22" />
+          </svg>
+          <span className="psl__vt-btn-label">
+            {props.fillers.loading
+              ? "scanning…"
+              : props.fillers.pendingCount > 0
+                ? `fillers · ${props.fillers.pendingCount}`
+                : "fillers"}
+          </span>
         </button>
       )}
 

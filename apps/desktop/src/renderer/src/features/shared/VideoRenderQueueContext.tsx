@@ -20,6 +20,7 @@ import {
 } from "react";
 import { EVENT_CHANNELS } from "@pwrsnap/shared";
 import type {
+  VideoExportAudio,
   VideoExportCoordinates,
   VideoExportProgressEvent
 } from "@pwrsnap/shared";
@@ -27,9 +28,12 @@ import { dispatch, startVideoDrag, subscribe } from "../../lib/pwrsnap";
 import {
   buildRenderCoordKey,
   INITIAL_RENDER_QUEUE_STATE,
+  isRenderJobActive,
   jobMatchesTarget,
   planEnqueueDecision,
   renderQueueReducer,
+  withAudioLabelInDetail,
+  type ExcludedMp4AudioWarning,
   type RenderQueueAction,
   type RenderQueueActionFeedback,
   type RenderQueueJob,
@@ -43,6 +47,7 @@ export type EnqueueVideoRenderInput = {
   readonly presenterRevision?: string | null | undefined;
   readonly captureLabel: string;
   readonly detail: string;
+  readonly excludedAudio?: ExcludedMp4AudioWarning | null | undefined;
 };
 
 export type VideoRenderQueueApi = {
@@ -50,6 +55,7 @@ export type VideoRenderQueueApi = {
   readonly enqueueRender: (input: EnqueueVideoRenderInput) => string;
   readonly cancelJob: (jobId: string) => void;
   readonly retryJob: (jobId: string) => void;
+  readonly includeAudioAndRender: (jobId: string) => void;
   readonly saveJob: (jobId: string) => Promise<void>;
   readonly revealJob: (jobId: string) => Promise<void>;
   readonly copyJob: (jobId: string) => Promise<void>;
@@ -286,6 +292,7 @@ export function VideoRenderQueueProvider({
           runId: decision.action === "start" ? decision.runId : proposedRunId,
           coordKey,
           cacheKey,
+          presenterRevision: input.presenterRevision ?? null,
           coords: {
             captureId: input.coords.captureId,
             format: input.coords.format,
@@ -298,6 +305,7 @@ export function VideoRenderQueueProvider({
           },
           captureLabel: input.captureLabel,
           detail: input.detail,
+          excludedAudio: input.excludedAudio ?? null,
           now: Date.now()
         }
       });
@@ -331,6 +339,41 @@ export function VideoRenderQueueProvider({
       launchExport(job.id, nextRunId, job.coords);
     },
     [clearFeedbackTimer, dispatchQueue, launchExport]
+  );
+
+  const includeAudioAndRender = useCallback(
+    (jobId: string): void => {
+      const job = stateRef.current.jobs.find((item) => item.id === jobId);
+      if (job === undefined || job.excludedAudio === null || job.coords.format !== "mp4") return;
+      const { excludedMicrophone, excludedSystemAudio } = job.excludedAudio;
+      const nextAudio: VideoExportAudio = {
+        includeMicrophone: (job.coords.audio?.includeMicrophone ?? false) || excludedMicrophone,
+        includeSystemAudio: (job.coords.audio?.includeSystemAudio ?? false) || excludedSystemAudio
+      };
+      const recordingPatch: {
+        mp4IncludeMicrophone?: boolean;
+        mp4IncludeSystemAudio?: boolean;
+      } = {
+        ...(excludedMicrophone ? { mp4IncludeMicrophone: true } : {}),
+        ...(excludedSystemAudio ? { mp4IncludeSystemAudio: true } : {})
+      };
+      void dispatch("settings:write", { recording: recordingPatch }).catch(() => undefined);
+      if (isRenderJobActive(job)) {
+        cancelJob(job.id);
+      }
+      enqueueRender({
+        coords: {
+          ...job.coords,
+          audio: nextAudio
+        },
+        cacheKey: null,
+        presenterRevision: job.presenterRevision,
+        captureLabel: job.captureLabel,
+        detail: withAudioLabelInDetail(job.detail, nextAudio),
+        excludedAudio: null
+      });
+    },
+    [cancelJob, enqueueRender]
   );
 
   const saveJob = useCallback(
@@ -463,6 +506,7 @@ export function VideoRenderQueueProvider({
       enqueueRender,
       cancelJob,
       retryJob,
+      includeAudioAndRender,
       saveJob,
       revealJob,
       copyJob,
@@ -478,6 +522,7 @@ export function VideoRenderQueueProvider({
       enqueueRender,
       cancelJob,
       retryJob,
+      includeAudioAndRender,
       saveJob,
       revealJob,
       copyJob,

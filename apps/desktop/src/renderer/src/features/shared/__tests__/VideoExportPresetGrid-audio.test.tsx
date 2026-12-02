@@ -145,5 +145,63 @@ describe("VideoExportPresetGrid MP4 audio toggles", () => {
 
     expect(toggles(el)).toHaveLength(0);
     expect(el.querySelector('[data-testid="psl-copy-audio-none"]')).toBeNull();
+    expect(el.querySelector('[data-testid="psl-copy-audio-warning"]')).toBeNull();
+  });
+
+  test("shows a high-visibility MP4 warning callout with one-click Turn on when recorded audio is off", () => {
+    const onToggle = vi.fn();
+    const el = render(
+      control({
+        recorded: { microphone: true, systemAudio: false },
+        kept: { microphone: false, systemAudio: true },
+        onToggle
+      })
+    );
+
+    const warning = el.querySelector('[data-testid="psl-copy-audio-warning"]');
+    expect(warning).not.toBeNull();
+    expect(warning?.textContent).toContain("Mic audio is OFF — MP4 exports muted");
+
+    const turnOn = warning!.querySelector("button") as HTMLButtonElement;
+    act(() => turnOn.click());
+    expect(onToggle).toHaveBeenCalledWith("microphone", true);
+  });
+
+  test("Turn on enables both tracks when Mic and System audio are both recorded and off", () => {
+    const onToggle = vi.fn();
+    const el = render(
+      control({
+        recorded: { microphone: true, systemAudio: true },
+        kept: { microphone: false, systemAudio: false },
+        onToggle
+      })
+    );
+
+    const warning = el.querySelector('[data-testid="psl-copy-audio-warning"]');
+    expect(warning?.textContent).toContain("Mic & System audio are OFF — MP4 exports muted");
+
+    act(() => (warning!.querySelector("button") as HTMLButtonElement).click());
+    expect(onToggle.mock.calls).toEqual([
+      ["microphone", true],
+      ["systemAudio", true]
+    ]);
+  });
+
+  test("hides the MP4 audio warning when all recorded tracks are included or clip is silent", () => {
+    const allOn = render(control({ kept: { microphone: true, systemAudio: true } }));
+    expect(allOn.querySelector('[data-testid="psl-copy-audio-warning"]')).toBeNull();
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const silent = render(
+      control({
+        recorded: { microphone: false, systemAudio: false },
+        kept: { microphone: false, systemAudio: false }
+      })
+    );
+    expect(silent.querySelector('[data-testid="psl-copy-audio-warning"]')).toBeNull();
   });
 });

@@ -636,5 +636,105 @@ describe("Library video export UX", () => {
       includeSystemAudio: false
     });
     expect(resolved.detail).toContain("Mic");
+    expect(resolved.excludedAudio).toBeNull();
+  });
+
+  test("muted MP4 preference surfaces warning in both sidebar and Render Queue Toast, with one-click Render with audio recovery", async () => {
+    const narrated = makeVideoRecord({
+      id: "cap-narrated-muted",
+      widthPx: 1440,
+      heightPx: 939,
+      durationSec: 69,
+      hasMic: true
+    });
+    let micPref = false;
+    let resolveExport!: (value: unknown) => void;
+
+    dispatchMock.mockImplementation((name: string, req: Record<string, unknown>) => {
+      if (name === "settings:read") {
+        return Promise.resolve({
+          ok: true,
+          value: { recording: { mp4IncludeMicrophone: micPref, mp4IncludeSystemAudio: true } }
+        });
+      }
+      if (name === "settings:write") {
+        const rec = (req.recording ?? {}) as { mp4IncludeMicrophone?: boolean };
+        if (rec.mp4IncludeMicrophone !== undefined) micPref = rec.mp4IncludeMicrophone;
+        const set = listeners.get(EVENT_CHANNELS.settingsChanged);
+        if (set) {
+          for (const fn of set) {
+            fn({
+              settings: {
+                recording: { mp4IncludeMicrophone: micPref, mp4IncludeSystemAudio: true }
+              }
+            });
+          }
+        }
+        return Promise.resolve({ ok: true, value: undefined });
+      }
+      if (name === "video:presetMetrics") {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            mp4Audio: { includeMicrophone: micPref, includeSystemAudio: false },
+            metrics: [
+              {
+                format: "mp4",
+                preset: "high",
+                widthPx: 1440,
+                heightPx: 938,
+                byteSize: 49_700_000,
+                fromCache: false,
+                cacheKey: micPref ? "ck-narrated-mic1" : "ck-narrated-mic0",
+                estimatedRenderMs: 12_000,
+                requiresExplicitRender: true
+              }
+            ]
+          }
+        });
+      }
+      if (name === "video:export") {
+        return new Promise((resolve) => {
+          resolveExport = resolve;
+        });
+      }
+      if (name === "video:cancelExport") {
+        resolveExport({
+          ok: false,
+          error: { kind: "render", code: "video_export_cancelled", message: "Cancelled" }
+        });
+        return Promise.resolve({ ok: true, value: undefined });
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    });
+
+    await mountPanel(narrated);
+
+    // Sidebar calls out Mic OFF before the user clicks Render.
+    const sidebarWarning = container!.querySelector('[data-testid="psl-copy-audio-warning"]');
+    expect(sidebarWarning?.textContent).toContain("Mic audio is OFF — MP4 exports muted");
+
+    // Starting the muted render shows the warning banner on the toast while rendering.
+    const mp4Row = container!.querySelector('[data-testid="psl-copy-row-video-mp4"]')!;
+    const highBtn = mp4Row.querySelectorAll("button.fo__copy-btn")[2] as HTMLButtonElement;
+    act(() => {
+      highBtn.click();
+    });
+    const toastWarning = container!.querySelector('[data-testid="render-queue-audio-warning"]');
+    expect(toastWarning?.textContent).toContain("Mic audio is OFF — rendering muted");
+
+    // Clicking "Include audio" turns Mic ON, cancels the muted render, and starts a mic-included render.
+    await act(async () => {
+      (toastWarning!.querySelector("button") as HTMLButtonElement).click();
+    });
+
+    expect(container!.querySelector('[data-testid="psl-copy-audio-warning"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="render-queue-audio-warning"]')).toBeNull();
+    expect(dispatchMock).toHaveBeenCalledWith("video:cancelExport", expect.any(Object));
+    const exportCalls = dispatchMock.mock.calls.filter(([cmd]) => cmd === "video:export");
+    expect(exportCalls).toHaveLength(2);
+    expect(exportCalls[1]![1]).toMatchObject({
+      audio: { includeMicrophone: true, includeSystemAudio: false }
+    });
   });
 });

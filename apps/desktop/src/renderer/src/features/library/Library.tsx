@@ -3386,6 +3386,10 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             segments: liveSegments,
             ...(resolvedMp4Audio === undefined ? {} : { audio: resolvedMp4Audio }),
             hasRecordedAudio: videoMeta.hasMicrophoneAudio || videoMeta.hasSystemAudio,
+            recordedAudio: {
+              microphone: videoMeta.hasMicrophoneAudio,
+              systemAudio: videoMeta.hasSystemAudio
+            },
             hasPresenter: videoHasActivePresenter(videoMeta),
             presenterRevision
           },
@@ -3400,7 +3404,8 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             cacheKey: resolved.cacheKey,
             presenterRevision,
             captureLabel,
-            detail: resolved.detail
+            detail: resolved.detail,
+            excludedAudio: resolved.excludedAudio
           });
           return;
         }

@@ -327,6 +327,10 @@ export function DetailRail({
       segments: videoSegments,
       audio: videoExportAudio,
       hasRecordedAudio: record.video.hasMicrophoneAudio || record.video.hasSystemAudio,
+      recordedAudio: {
+        microphone: record.video.hasMicrophoneAudio,
+        systemAudio: record.video.hasSystemAudio
+      },
       hasPresenter: videoHasActivePresenter(record.video),
       presenterRevision: videoPresenterRev,
       metricsStale: videoMetricsStale

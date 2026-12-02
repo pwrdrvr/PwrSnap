@@ -12,7 +12,13 @@ import {
   type VideoPreset,
   type VideoRange
 } from "@pwrsnap/shared";
-import { buildRenderCoordKey, type RenderQueueJobCoords } from "./video-render-queue-state";
+import {
+  buildRenderCoordKey,
+  resolveExcludedMp4AudioWarning,
+  type ExcludedMp4AudioWarning,
+  type RecordedAudioSnapshot,
+  type RenderQueueJobCoords
+} from "./video-render-queue-state";
 import type { VideoPresetMetricEntry } from "./useVideoPresetMetrics";
 
 export type VideoExportCardMode = "immediate" | "cached" | "render-first";
@@ -27,6 +33,9 @@ export type VideoExportContextMeta = {
   readonly segments?: readonly VideoRange[] | undefined;
   readonly audio?: VideoExportAudio | undefined;
   readonly hasRecordedAudio: boolean;
+  /** Per-track recorded audio flags so MP4 exports can warn when recorded
+   *  mic or system audio is omitted by the sticky export toggle. */
+  readonly recordedAudio?: RecordedAudioSnapshot | undefined;
   readonly hasPresenter: boolean;
   readonly presenterRevision?: string | null | undefined;
   /** True when the live range/cuts diverge from the persisted edit `metrics`
@@ -42,6 +51,7 @@ export type ResolvedVideoExportCardMeta = {
   readonly cacheKey: string | null;
   readonly coords: RenderQueueJobCoords;
   readonly detail: string;
+  readonly excludedAudio: ExcludedMp4AudioWarning | null;
 };
 
 export function videoCaptureLabel(
@@ -195,6 +205,8 @@ export function resolveVideoExportCardMeta(
     formatAudioSnapshot(format, effectiveAudio, meta.hasRecordedAudio)
   ].filter((part): part is string => part !== null && part.length > 0);
 
+  const excludedAudio = resolveExcludedMp4AudioWarning(format, meta.recordedAudio, effectiveAudio);
+
   return {
     mode,
     requiresExplicitRender,
@@ -202,6 +214,7 @@ export function resolveVideoExportCardMeta(
     coordKey,
     cacheKey,
     coords,
-    detail: detailParts.join(" · ")
+    detail: detailParts.join(" · "),
+    excludedAudio
   };
 }

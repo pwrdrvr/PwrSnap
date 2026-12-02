@@ -894,6 +894,49 @@ button.app-update-banner__notes {
   color: var(--danger-text);
 }
 
+/* Non-blocking high-visibility callout shown during queued/rendering and ready
+   states when an MP4 omits recorded mic or system audio tracks. */
+.render-queue-toast__audio-warning {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 58%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg-panel));
+  color: var(--warn-text);
+  font: 600 11px/1.3 var(--font-sans);
+}
+
+.render-queue-toast__audio-warning-icon {
+  flex: none;
+  color: var(--warn);
+}
+
+.render-queue-toast__audio-warning-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.render-queue-toast__audio-warning-btn {
+  appearance: none;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--warn-strong);
+  color: var(--button-text-on-warn);
+  font: 700 10.5px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 120ms ease;
+}
+
+.render-queue-toast__audio-warning-btn:hover {
+  filter: brightness(1.08);
+}
+
 .render-queue-toast__footer {
   display: flex;
   align-items: center;

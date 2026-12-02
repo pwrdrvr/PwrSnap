@@ -99,14 +99,16 @@ PATH or `~/.local/bin/loccount` and record `-V`. Use `--no-duplicates` to
 approximate `cloc`'s default duplicate handling, `-j` for JSON output, and
 `-k` when passing explicit paths inside a recognized Git checkout. Check
 argument limits before passing a large list. Splitting into separate runs
-loses global deduplication. If using directory mode, document the effective
-selection and any differences.
+loses global deduplication. If a large explicit-path run is impractical,
+copy the selected files into a temporary directory with their relative paths
+intact and run `loccount --no-duplicates -j .` from there. Record the input
+method and any differences in the effective selection.
 
 Even with identical paths, `loccount` can skip hidden paths, README files,
 symlinks, and generated files, and its language identification differs.
-Capture scanner warnings even on a successful exit. It has no comment or
-blank totals, and logical LOC support varies by language. Label any partial
-logical LOC result with the languages it covers.
+Capture scanner errors and warnings even on a successful exit. It has no
+comment or blank totals, and logical LOC support varies by language. Label
+any partial logical LOC result with the languages it covers.
 
 ## Report and compare
 

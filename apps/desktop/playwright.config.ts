@@ -26,7 +26,7 @@ export const portableRendererSpecs = [
 export const stillEditorSpecs = [
   "editor", "editor-activity-bar", "editor-border-outline", "editor-crop-clip",
   "editor-crop-drag", "editor-crop-hide", "editor-drag-undo", "editor-file-drop",
-  "editor-history-crop-roundtrip", "editor-shape-tool", "editor-source-hide",
+  "editor-history-crop-roundtrip", "editor-shape-tool",
   "editor-sticky-tool", "editor-text-outline", "editor-tool-styles",
   "editor-v2-capture-open", "editor-v2-edit-undo-redo",
 ];

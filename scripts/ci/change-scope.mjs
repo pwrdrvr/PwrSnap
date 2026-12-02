@@ -26,7 +26,6 @@ const unitTest = (path) => /^(?:apps\/desktop\/src\/(?:main|preload|renderer)\/|
 const portableModels = new Set([
   "features/burst/burst-review-model.ts",
   "features/library/enrichment-repair/enrichment-repair-model.ts",
-  "features/shared/video-range.ts",
   "features/shared/video-render-queue-state.ts",
 ].map((file) => "apps/desktop/src/renderer/src/" + file));
 // The shared edit model feeds both native export and the player's timeline.
@@ -92,7 +91,9 @@ export function classify(entries, { pullRequest = false,
   let e2eSelection = "full";
   if (specs.length && !specs.includes("smoke.spec.ts")) e2eSelection = [...specs, "smoke.spec.ts"];
   else if (videoEditOnly) e2eSelection = "video-edit";
-  else if (selectable && rendererOnly) e2eSelection = "renderer";
+  // The renderer and video profiles omit different specs. A mixed diff needs
+  // the native coverage of both, including Library trim and export checks.
+  else if (selectable && rendererOnly && !runtime.some((path) => videoEditSources.has(path))) e2eSelection = "renderer";
   const windowsUnit = paths.some((path) => !mac.test(path)) && !rendererInputs &&
     !(selectable && paths.every((path) => spec.test(path)));
   return {

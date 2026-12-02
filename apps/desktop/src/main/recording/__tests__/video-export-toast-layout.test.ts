@@ -455,6 +455,10 @@ describe.skipIf(!hasChromium)("VideoRenderQueueToast headless Chromium layout st
       expect(await page.locator('[data-testid="psl-copy-audio-warning"]').textContent()).toContain(
         "Mic & System audio are OFF — MP4 exports muted"
       );
+      // Verify visible breathing room between the warning callout and the MP4 preset cards below it.
+      const warningRect = await measure('[data-testid="psl-copy-audio-warning"]');
+      const mp4RowRect = await measure('[data-testid="psl-copy-row-video-mp4"]');
+      expect(mp4RowRect.y - (warningRect.y + warningRect.height)).toBeGreaterThanOrEqual(6);
 
       // Start muted High MP4 render → compact toast displays non-blocking audio warning while rendering.
       await highCardBtn.click();

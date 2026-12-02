@@ -6027,6 +6027,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  margin: 2px 0 8px;
   padding: 5px 8px;
   border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
   border-radius: var(--radius-sm);

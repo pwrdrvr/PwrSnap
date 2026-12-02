@@ -132,7 +132,7 @@ jobs:
       - name: Install Node.js and dependencies
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
-        with:
+        with: &windows-populate-inputs
           node-version: "^24.22.0"
           dependency-cache: node-modules
           cache-mode: populate
@@ -543,13 +543,23 @@ jobs:
       # assumptions) and activates the pnpm version pinned in package.json's
       # `packageManager` field via Corepack, so there's no second pnpm pin to
       # drift on upgrade.
+      # Populate probes only on a hit. Restore that tree before executing
+      # tests. A cold inline population already installed it on this runner.
+      - name: Populate dependencies for a single Windows job
+        id: local-deps
+        if: needs.windows-install-deps.result == 'skipped'
+        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        timeout-minutes: 10
+        with: *windows-populate-inputs
+
       - name: Install Node.js and dependencies
+        if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
           node-version: "^24.22.0"
           dependency-cache: node-modules
-          cache-mode: ${{ needs.windows-install-deps.result == 'success' && 'restore' || 'populate' }}
+          cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
           cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 
@@ -688,13 +698,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # Populate probes only on a hit. Restore that tree before executing
+      # tests. A cold inline population already installed it on this runner.
+      - name: Populate dependencies for a single Windows job
+        id: local-deps
+        if: needs.windows-install-deps.result == 'skipped'
+        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        timeout-minutes: 10
+        with: *windows-populate-inputs
+
       - name: Install Node.js and dependencies
+        if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
           node-version: "^24.22.0"
           dependency-cache: node-modules
-          cache-mode: ${{ needs.windows-install-deps.result == 'success' && 'restore' || 'populate' }}
+          cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
           cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 

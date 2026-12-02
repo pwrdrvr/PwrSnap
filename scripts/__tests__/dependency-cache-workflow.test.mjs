@@ -85,12 +85,14 @@ describe("CI dependency cache contract", () => {
       if (producer === "windows-install-deps") {
         const sibling = consumer === "windows" ? "windows_e2e" : "windows";
         expect(source).toContain("outputs.windows == 'true' && needs.changes.outputs.windows_e2e == 'true'");
-        expect(target).toContain("cache-mode: ${{ needs.windows-install-deps.result == 'success' && 'restore' || 'populate' }}");
+        expect(source).toContain("with: &windows-populate-inputs");
+        expect(target).toContain("with: *windows-populate-inputs");
+        expect(target).toContain("id: local-deps\n        if: needs.windows-install-deps.result == 'skipped'");
+        expect(target).toContain("if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'");
         expect(target).toContain("outputs." + sibling + " == 'false' && needs.windows-install-deps.result == 'skipped'");
         expect(target).toContain("outputs." + sibling + " == 'true' && needs.windows-install-deps.result == 'success'");
-      } else {
-        expect(target).toContain("cache-mode: restore");
       }
+      expect(target).toContain("cache-mode: restore");
       expect(target).toContain('PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"');
     }
     for (const name of [producer, ...consumers]) {

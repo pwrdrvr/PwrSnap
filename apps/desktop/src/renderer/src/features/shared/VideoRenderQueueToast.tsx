@@ -24,6 +24,7 @@ import { formatBytes } from "../../lib/format-bytes";
 import { FoIcon } from "../float-over/FoIcons";
 import { useVideoRenderQueue } from "./VideoRenderQueueContext";
 import {
+  formatExcludedMp4AudioBanner,
   isRenderJobActive,
   summarizeRenderQueue,
   type RenderQueueJob
@@ -101,6 +102,59 @@ function CloseIcon(): ReactElement {
     >
       <path d="M4 4l8 8M12 4l-8 8" />
     </svg>
+  );
+}
+
+function WarningIcon(): ReactElement {
+  return (
+    <svg
+      className="render-queue-toast__audio-warning-icon"
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 2.2 14.2 13.2a.9.9 0 0 1-.78 1.35H2.58a.9.9 0 0 1-.78-1.35L8 2.2Z" />
+      <path d="M8 6.2v3.3" />
+      <path d="M8 11.9h.01" />
+    </svg>
+  );
+}
+
+function ExcludedAudioWarningBanner({
+  job,
+  onIncludeAudio
+}: {
+  readonly job: RenderQueueJob;
+  readonly onIncludeAudio: () => void;
+}): ReactElement | null {
+  if (job.excludedAudio === null || job.cancelling) return null;
+  const active = isRenderJobActive(job);
+  if (!active && job.status !== "ready") return null;
+  const message = formatExcludedMp4AudioBanner(
+    job.excludedAudio,
+    active ? "active" : "ready"
+  );
+  return (
+    <div
+      className="render-queue-toast__audio-warning"
+      data-testid="render-queue-audio-warning"
+    >
+      <WarningIcon />
+      <span className="render-queue-toast__audio-warning-text">{message}</span>
+      <button
+        type="button"
+        className="render-queue-toast__audio-warning-btn"
+        onClick={onIncludeAudio}
+      >
+        {active ? "Include audio" : "Render with audio"}
+      </button>
+    </div>
   );
 }
 
@@ -218,6 +272,7 @@ export function VideoRenderQueueToast(): ReactElement | null {
     state,
     cancelJob,
     retryJob,
+    includeAudioAndRender,
     saveJob,
     revealJob,
     copyJob,
@@ -304,6 +359,10 @@ export function VideoRenderQueueToast(): ReactElement | null {
           >
             {statusMetaLine(focal)}
           </p>
+          <ExcludedAudioWarningBanner
+            job={focal}
+            onIncludeAudio={() => includeAudioAndRender(focal.id)}
+          />
         </div>
 
         <div className="render-queue-toast__footer">
@@ -489,6 +548,11 @@ export function VideoRenderQueueToast(): ReactElement | null {
               {job.error !== null ? (
                 <p className="render-queue-toast__item-error">{job.error}</p>
               ) : null}
+
+              <ExcludedAudioWarningBanner
+                job={job}
+                onIncludeAudio={() => includeAudioAndRender(job.id)}
+              />
 
               <div className="render-queue-toast__item-actions">
                 {active ? (

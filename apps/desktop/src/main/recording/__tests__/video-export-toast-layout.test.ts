@@ -103,141 +103,169 @@ describe.skipIf(!hasChromium)("VideoRenderQueueToast headless Chromium layout st
         console.error("Fixture pageerror:", err.message);
       });
 
-      await page.addInitScript((progressChannel: string) => {
-        const handlers = new Map<string, Set<(payload: unknown) => void>>();
-        const pendingExports = new Map<string, (value: unknown) => void>();
-        let highCached = false;
+      await page.addInitScript(
+        ({ progressChannel, settingsChannel }: { progressChannel: string; settingsChannel: string }) => {
+          const handlers = new Map<string, Set<(payload: unknown) => void>>();
+          const pendingExports = new Map<string, (value: unknown) => void>();
+          let highCached = false;
+          const recordingPrefs = { mp4IncludeMicrophone: true, mp4IncludeSystemAudio: true };
 
-        Object.assign(window, {
-          __emitRenderProgress: (payload: unknown) => {
-            const set = handlers.get(progressChannel);
-            if (!set) return;
-            for (const fn of set) fn(payload);
-          },
-          __finishExport: (runId: string, result: unknown) => {
-            if ((result as { ok?: boolean })?.ok) highCached = true;
-            const resolve = pendingExports.get(runId);
-            if (resolve) {
-              pendingExports.delete(runId);
-              resolve(result);
-            }
-          },
-          pwrsnapApi: {
-            platform: "darwin",
-            on: (channel: string, cb: (payload: unknown) => void) => {
-              let set = handlers.get(channel);
-              if (!set) {
-                set = new Set();
-                handlers.set(channel, set);
-              }
-              set.add(cb);
-              return () => set?.delete(cb);
+          Object.assign(window, {
+            __emitRenderProgress: (payload: unknown) => {
+              const set = handlers.get(progressChannel);
+              if (!set) return;
+              for (const fn of set) fn(payload);
             },
-            startVideoDrag: () => undefined,
-            dispatch: async (name: string, req: Record<string, unknown>) => {
-              if (name === "settings:read") {
-                return {
-                  ok: true,
-                  value: { recording: { mp4IncludeMicrophone: true, mp4IncludeSystemAudio: true } }
-                };
+            __finishExport: (runId: string, result: unknown) => {
+              if ((result as { ok?: boolean })?.ok) highCached = true;
+              const resolve = pendingExports.get(runId);
+              if (resolve) {
+                pendingExports.delete(runId);
+                resolve(result);
               }
-              if (name === "video:presetMetrics") {
-                return {
-                  ok: true,
-                  value: {
-                    metrics: [
-                      {
-                        format: "gif",
-                        preset: "low",
-                        widthPx: 480,
-                        heightPx: 312,
-                        byteSize: 28_400_000,
-                        fromCache: false,
-                        cacheKey: "ck-gif-low",
-                        estimatedRenderMs: 42_000,
-                        requiresExplicitRender: true
-                      },
-                      {
-                        format: "gif",
-                        preset: "med",
-                        widthPx: 540,
-                        heightPx: 350,
-                        byteSize: 51_200_000,
-                        fromCache: false,
-                        cacheKey: "ck-gif-med",
-                        estimatedRenderMs: 58_000,
-                        requiresExplicitRender: true
-                      },
-                      {
-                        format: "gif",
-                        preset: "high",
-                        widthPx: 720,
-                        heightPx: 468,
-                        byteSize: 89_500_000,
-                        fromCache: false,
-                        cacheKey: "ck-gif-high",
-                        estimatedRenderMs: 92_000,
-                        requiresExplicitRender: true
-                      },
-                      {
-                        format: "mp4",
-                        preset: "low",
-                        widthPx: 720,
-                        heightPx: 468,
-                        byteSize: 8_200_000,
-                        fromCache: false,
-                        cacheKey: "ck-mp4-low",
-                        estimatedRenderMs: 28_000,
-                        requiresExplicitRender: true
-                      },
-                      {
-                        format: "mp4",
-                        preset: "med",
-                        widthPx: 1080,
-                        heightPx: 702,
-                        byteSize: 16_400_000,
-                        fromCache: false,
-                        cacheKey: "ck-mp4-med",
-                        estimatedRenderMs: 36_000,
-                        requiresExplicitRender: true
-                      },
-                      {
-                        format: "mp4",
-                        preset: "high",
-                        widthPx: 1512,
-                        heightPx: 982,
-                        byteSize: highCached ? 18_900_000 : 21_500_000,
-                        fromCache: highCached,
-                        cacheKey: "ck-mp4-high",
-                        estimatedRenderMs: highCached ? 0 : 48_000,
-                        requiresExplicitRender: !highCached
-                      }
-                    ]
+            },
+            pwrsnapApi: {
+              platform: "darwin",
+              on: (channel: string, cb: (payload: unknown) => void) => {
+                let set = handlers.get(channel);
+                if (!set) {
+                  set = new Set();
+                  handlers.set(channel, set);
+                }
+                set.add(cb);
+                return () => set?.delete(cb);
+              },
+              startVideoDrag: () => undefined,
+              dispatch: async (name: string, req: Record<string, unknown>) => {
+                if (name === "settings:read") {
+                  return {
+                    ok: true,
+                    value: { recording: { ...recordingPrefs } }
+                  };
+                }
+                if (name === "settings:write") {
+                  const rec = (req.recording ?? {}) as Partial<typeof recordingPrefs>;
+                  if (rec.mp4IncludeMicrophone !== undefined) {
+                    recordingPrefs.mp4IncludeMicrophone = rec.mp4IncludeMicrophone;
                   }
-                };
-              }
-              if (name === "video:export") {
-                return new Promise((resolve) => {
-                  pendingExports.set(String(req.runId), resolve);
-                });
-              }
-              if (name === "video:cancelExport") {
-                const runId = String(req.runId);
-                const resolve = pendingExports.get(runId);
-                if (resolve) {
-                  pendingExports.delete(runId);
-                  resolve({
-                    ok: false,
-                    error: { kind: "render", code: "video_export_cancelled", message: "Cancelled" }
+                  if (rec.mp4IncludeSystemAudio !== undefined) {
+                    recordingPrefs.mp4IncludeSystemAudio = rec.mp4IncludeSystemAudio;
+                  }
+                  const set = handlers.get(settingsChannel);
+                  if (set) {
+                    for (const fn of set) fn({ settings: { recording: { ...recordingPrefs } } });
+                  }
+                  return { ok: true, value: undefined };
+                }
+                if (name === "video:presetMetrics") {
+                  const mp4Audio = {
+                    includeMicrophone: recordingPrefs.mp4IncludeMicrophone,
+                    includeSystemAudio: recordingPrefs.mp4IncludeSystemAudio
+                  };
+                  const audioSuffix = `s${mp4Audio.includeSystemAudio ? 1 : 0}m${mp4Audio.includeMicrophone ? 1 : 0}`;
+                  const isHighHit = highCached && mp4Audio.includeMicrophone && mp4Audio.includeSystemAudio;
+                  return {
+                    ok: true,
+                    value: {
+                      mp4Audio,
+                      metrics: [
+                        {
+                          format: "gif",
+                          preset: "low",
+                          widthPx: 480,
+                          heightPx: 312,
+                          byteSize: 28_400_000,
+                          fromCache: false,
+                          cacheKey: "ck-gif-low",
+                          estimatedRenderMs: 42_000,
+                          requiresExplicitRender: true
+                        },
+                        {
+                          format: "gif",
+                          preset: "med",
+                          widthPx: 540,
+                          heightPx: 350,
+                          byteSize: 51_200_000,
+                          fromCache: false,
+                          cacheKey: "ck-gif-med",
+                          estimatedRenderMs: 58_000,
+                          requiresExplicitRender: true
+                        },
+                        {
+                          format: "gif",
+                          preset: "high",
+                          widthPx: 720,
+                          heightPx: 468,
+                          byteSize: 89_500_000,
+                          fromCache: false,
+                          cacheKey: "ck-gif-high",
+                          estimatedRenderMs: 92_000,
+                          requiresExplicitRender: true
+                        },
+                        {
+                          format: "mp4",
+                          preset: "low",
+                          widthPx: 720,
+                          heightPx: 468,
+                          byteSize: 8_200_000,
+                          fromCache: false,
+                          cacheKey: `ck-mp4-low-${audioSuffix}`,
+                          estimatedRenderMs: 28_000,
+                          requiresExplicitRender: true
+                        },
+                        {
+                          format: "mp4",
+                          preset: "med",
+                          widthPx: 1080,
+                          heightPx: 702,
+                          byteSize: 16_400_000,
+                          fromCache: false,
+                          cacheKey: `ck-mp4-med-${audioSuffix}`,
+                          estimatedRenderMs: 36_000,
+                          requiresExplicitRender: true
+                        },
+                        {
+                          format: "mp4",
+                          preset: "high",
+                          widthPx: 1512,
+                          heightPx: 982,
+                          byteSize: isHighHit ? 18_900_000 : 21_500_000,
+                          fromCache: isHighHit,
+                          cacheKey: `ck-mp4-high-${audioSuffix}`,
+                          estimatedRenderMs: isHighHit ? 0 : 48_000,
+                          requiresExplicitRender: !isHighHit
+                        }
+                      ]
+                    }
+                  };
+                }
+                if (name === "video:export") {
+                  return new Promise((resolve) => {
+                    pendingExports.set(String(req.runId), resolve);
                   });
                 }
-                return { ok: true, value: undefined };
+                if (name === "video:cancelExport") {
+                  const runId = String(req.runId);
+                  const resolve = pendingExports.get(runId);
+                  if (resolve) {
+                    pendingExports.delete(runId);
+                    resolve({
+                      ok: false,
+                      error: { kind: "render", code: "video_export_cancelled", message: "Cancelled" }
+                    });
+                  }
+                  return { ok: true, value: undefined };
+                }
+                return { ok: true, value: { path: "/tmp/out.mp4" } };
               }
-              return { ok: true, value: { path: "/tmp/out.mp4" } };
             }
-          }
-        });
-      }, EVENT_CHANNELS.renderProgress);
+          });
+        },
+        {
+          progressChannel: EVENT_CHANNELS.renderProgress,
+          settingsChannel: EVENT_CHANNELS.settingsChanged
+        }
+      );
 
       await page.goto(`http://127.0.0.1:${addr.port}/`);
       await page.waitForSelector('[data-testid="psl-copy-row-video-mp4"]');
@@ -315,7 +343,7 @@ describe.skipIf(!hasChromium)("VideoRenderQueueToast headless Chromium layout st
               heightPx: 982,
               durationSec: 278,
               fromCache: false,
-              cacheKey: "ck-mp4-high"
+              cacheKey: "ck-mp4-high-s1m1"
             }
           });
         },
@@ -399,6 +427,97 @@ describe.skipIf(!hasChromium)("VideoRenderQueueToast headless Chromium layout st
       await page.waitForSelector('[data-testid="video-render-queue-toast"][data-state="compact"]');
       expectSameRect(await measure('[data-testid="fixture-stage"]'), stageBefore);
       expectSameRect(await measure('[data-testid="fixture-rail"]'), railBefore);
+
+      // Exercise muted MP4 warning callouts (sidebar + active toast + ready toast) with 0 px layout shift!
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __renderQueue: {
+            state: { jobs: Array<{ id: string; status: string }> };
+            cancelJob: (id: string) => void;
+            dismissToast: () => void;
+          };
+        };
+        for (const job of w.__renderQueue.state.jobs) {
+          if (job.status === "queued" || job.status === "rendering") {
+            w.__renderQueue.cancelJob(job.id);
+          }
+        }
+      });
+      await page.waitForTimeout(50);
+      await page.evaluate(() => {
+        (window as unknown as { __renderQueue: { dismissToast: () => void } }).__renderQueue.dismissToast();
+      });
+
+      // Turn Mic and System audio OFF → sidebar shows unmistakable warning callout.
+      await page.locator('button.psl__copy-audio-toggle[data-track="microphone"]').click();
+      await page.locator('button.psl__copy-audio-toggle[data-track="systemAudio"]').click();
+      await page.waitForSelector('[data-testid="psl-copy-audio-warning"]');
+      expect(await page.locator('[data-testid="psl-copy-audio-warning"]').textContent()).toContain(
+        "Mic & System audio are OFF — MP4 exports muted"
+      );
+      // Verify visible breathing room between the warning callout and the MP4 preset cards below it.
+      const warningRect = await measure('[data-testid="psl-copy-audio-warning"]');
+      const mp4RowRect = await measure('[data-testid="psl-copy-row-video-mp4"]');
+      expect(mp4RowRect.y - (warningRect.y + warningRect.height)).toBeGreaterThanOrEqual(6);
+
+      // Start muted High MP4 render → compact toast displays non-blocking audio warning while rendering.
+      await highCardBtn.click();
+      await page.waitForSelector('[data-testid="render-queue-audio-warning"]');
+      const mutedRunId = await page.evaluate(() => {
+        const q = (window as unknown as { __renderQueue: { state: { jobs: Array<{ runId: string }> } } }).__renderQueue;
+        return q.state.jobs[0]!.runId;
+      });
+      await page.evaluate(
+        ({ runId }) => {
+          (window as unknown as { __emitRenderProgress: (p: unknown) => void }).__emitRenderProgress({
+            runId,
+            captureId: "fixture-heavy-walkthrough",
+            format: "mp4",
+            preset: "high",
+            phase: "encoding",
+            ratio: 0.56
+          });
+        },
+        { runId: mutedRunId }
+      );
+      await page.waitForTimeout(180);
+      expectSameRect(await measure('[data-testid="fixture-stage"]'), stageBefore);
+      expectSameRect(await measure('[data-testid="fixture-rail"]'), railBefore);
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, "05-muted-rendering-warning.png") });
+      }
+
+      // Finish muted render → compact Ready toast keeps warning right above Copy/Save/Reveal/Drag.
+      await page.evaluate(
+        ({ runId }) => {
+          (window as unknown as { __finishExport: (id: string, res: unknown) => void }).__finishExport(
+            runId,
+            {
+              ok: true,
+              value: {
+                path: "/cache/demo-high-muted.mp4",
+                byteSize: 17_200_000,
+                widthPx: 1512,
+                heightPx: 982,
+                durationSec: 278,
+                fromCache: false,
+                cacheKey: "ck-mp4-high-s0m0"
+              }
+            }
+          );
+        },
+        { runId: mutedRunId }
+      );
+      await page.waitForTimeout(180);
+      expect(await page.locator('[data-testid="render-queue-audio-warning"]').textContent()).toContain(
+        "Mic & System audio were OFF — rendered muted"
+      );
+      expectSameRect(await measure('[data-testid="fixture-stage"]'), stageBefore);
+      expectSameRect(await measure('[data-testid="fixture-rail"]'), railBefore);
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, "06-muted-ready-warning.png") });
+      }
+      expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
       server.closeAllConnections();

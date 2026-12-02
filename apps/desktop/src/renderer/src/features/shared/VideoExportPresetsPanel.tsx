@@ -119,6 +119,10 @@ export function VideoExportPresetsPanel({
       segments,
       audio,
       hasRecordedAudio: audioTracks.microphone || audioTracks.systemAudio,
+      recordedAudio: {
+        microphone: audioTracks.microphone,
+        systemAudio: audioTracks.systemAudio
+      },
       hasPresenter: videoHasActivePresenter(record.video),
       presenterRevision
     };

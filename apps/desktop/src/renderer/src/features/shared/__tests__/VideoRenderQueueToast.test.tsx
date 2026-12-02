@@ -521,4 +521,296 @@ describe("VideoRenderQueueToast", () => {
     expect(queueApi!.state.jobs[0]?.runId).toBe(retryRunId);
     expect(queueApi!.state.jobs[0]?.error).toBeNull();
   });
+
+  test("warns on active and ready muted MP4 jobs without blocking actions, and Include audio / Render with audio re-enables and re-renders", async () => {
+    const exports = new Map<string, Deferred<unknown>>();
+    dispatchMock.mockImplementation((name: string, req: Record<string, unknown>) => {
+      if (name === "video:export") {
+        const d = deferred<unknown>();
+        exports.set(String(req.runId), d);
+        return d.promise;
+      }
+      if (name === "video:cancelExport") {
+        const d = exports.get(String(req.runId));
+        d?.resolve({
+          ok: false,
+          error: { kind: "render", code: "video_export_cancelled", message: "Cancelled" }
+        });
+        return Promise.resolve({ ok: true, value: undefined });
+      }
+      return Promise.resolve({ ok: true, value: { path: "/Users/demo/out.mp4" } });
+    });
+
+    const el = mountToast();
+    const mutedWarning = {
+      excludedMicrophone: true,
+      excludedSystemAudio: false,
+      allAudioExcluded: true,
+      tracksLabel: "Mic audio"
+    } as const;
+
+    let mutedJobId = "";
+    act(() => {
+      mutedJobId = queueApi!.enqueueRender({
+        coords: {
+          captureId: "cap-muted",
+          format: "mp4",
+          preset: "high",
+          range: { start: 0, end: 69 },
+          audio: { includeMicrophone: false, includeSystemAudio: false }
+        },
+        cacheKey: "ck-muted",
+        presenterRevision: "pres-v1",
+        captureLabel: "Pull request review",
+        detail: "1440 × 938 · 1:06 · 7 cuts · Muted",
+        excludedAudio: mutedWarning
+      });
+    });
+
+    // Active compact toast displays unmistakable warning banner.
+    const activeWarning = el.querySelector('[data-testid="render-queue-audio-warning"]');
+    expect(activeWarning).not.toBeNull();
+    expect(activeWarning?.textContent).toContain("Mic audio is OFF — rendering muted");
+    expect(activeWarning?.textContent).toContain("Include audio");
+
+    // Finish render → Ready compact toast keeps warning banner right above ready actions.
+    const firstRunId = queueApi!.state.jobs.find((j) => j.id === mutedJobId)!.runId;
+    await act(async () => {
+      exports.get(firstRunId)!.resolve({
+        ok: true,
+        value: {
+          path: "/cache/muted.mp4",
+          byteSize: 49_700_000,
+          widthPx: 1440,
+          heightPx: 938,
+          durationSec: 66,
+          fromCache: false,
+          cacheKey: "ck-muted"
+        }
+      });
+    });
+
+    const readyWarning = el.querySelector('[data-testid="render-queue-audio-warning"]');
+    expect(readyWarning).not.toBeNull();
+    expect(readyWarning?.textContent).toContain("Mic audio was OFF — rendered muted");
+    expect(readyWarning?.textContent).toContain("Render with audio");
+    // Non-blocking: Save/Copy/Reveal/Drag are still immediately usable.
+    expect(Array.from(el.querySelectorAll("button")).some((b) => b.textContent === "Save")).toBe(
+      true
+    );
+
+    // Expanded view also displays the warning banner on the muted item.
+    act(() => {
+      (el.querySelector('[data-testid="render-queue-toggle"]') as HTMLButtonElement).click();
+    });
+    expect(
+      el.querySelector(`[data-job-id="${mutedJobId}"] [data-testid="render-queue-audio-warning"]`)
+    ).not.toBeNull();
+
+    // Clicking "Render with audio" writes settings:write and launches a fresh render with mic ON.
+    const renderWithAudioBtn = el.querySelector(
+      `[data-job-id="${mutedJobId}"] .render-queue-toast__audio-warning-btn`
+    ) as HTMLButtonElement;
+    act(() => {
+      renderWithAudioBtn.click();
+    });
+
+    expect(dispatchMock).toHaveBeenCalledWith("settings:write", {
+      recording: { mp4IncludeMicrophone: true }
+    });
+    const exportCalls = dispatchMock.mock.calls.filter(([cmd]) => cmd === "video:export");
+    expect(exportCalls).toHaveLength(2);
+    expect(exportCalls[1]![1]).toMatchObject({
+      captureId: "cap-muted",
+      format: "mp4",
+      preset: "high",
+      audio: { includeMicrophone: true, includeSystemAudio: false }
+    });
+    const audioJob = queueApi!.state.jobs.find((j) => j.id !== mutedJobId)!;
+    expect(audioJob.excludedAudio).toBeNull();
+    expect(audioJob.detail).toContain("Mic");
+    expect(audioJob.detail).not.toContain("Muted");
+    expect(audioJob.presenterRevision).toBe("pres-v1");
+  });
+
+  test("Render with audio promotes an existing ready or restarted with-audio job ahead of the muted job in compact view", async () => {
+    const exports = new Map<string, Deferred<unknown>>();
+    dispatchMock.mockImplementation((name: string, req: Record<string, unknown>) => {
+      if (name === "video:export") {
+        const d = deferred<unknown>();
+        exports.set(String(req.runId), d);
+        return d.promise;
+      }
+      return Promise.resolve({ ok: true, value: { path: "/Users/demo/out.mp4" } });
+    });
+
+    const el = mountToast();
+    const mutedWarning = {
+      excludedMicrophone: true,
+      excludedSystemAudio: false,
+      allAudioExcluded: true,
+      tracksLabel: "Mic audio"
+    } as const;
+
+    // 1. User first renders with Mic ON → completes ready.
+    let audioJobId = "";
+    act(() => {
+      audioJobId = queueApi!.enqueueRender({
+        coords: {
+          captureId: "cap-promote",
+          format: "mp4",
+          preset: "high",
+          range: { start: 0, end: 69 },
+          audio: { includeMicrophone: true, includeSystemAudio: false }
+        },
+        cacheKey: "ck-audio",
+        captureLabel: "Demo",
+        detail: "1440 × 938 · 1:06 · Mic",
+        excludedAudio: null
+      });
+    });
+    const audioRun1 = queueApi!.state.jobs.find((j) => j.id === audioJobId)!.runId;
+    await act(async () => {
+      exports.get(audioRun1)!.resolve({
+        ok: true,
+        value: {
+          path: "/cache/audio.mp4",
+          byteSize: 50_000_000,
+          widthPx: 1440,
+          heightPx: 938,
+          durationSec: 66,
+          fromCache: false,
+          cacheKey: "ck-audio"
+        }
+      });
+    });
+
+    // 2. Later user renders muted → sits at index 0 ahead of audioJobId, showing muted warning.
+    let mutedJobId = "";
+    act(() => {
+      mutedJobId = queueApi!.enqueueRender({
+        coords: {
+          captureId: "cap-promote",
+          format: "mp4",
+          preset: "high",
+          range: { start: 0, end: 69 },
+          audio: { includeMicrophone: false, includeSystemAudio: false }
+        },
+        cacheKey: "ck-muted",
+        captureLabel: "Demo",
+        detail: "1440 × 938 · 1:06 · Muted",
+        excludedAudio: mutedWarning
+      });
+    });
+    const mutedRun = queueApi!.state.jobs.find((j) => j.id === mutedJobId)!.runId;
+    await act(async () => {
+      exports.get(mutedRun)!.resolve({
+        ok: true,
+        value: {
+          path: "/cache/muted.mp4",
+          byteSize: 49_000_000,
+          widthPx: 1440,
+          heightPx: 938,
+          durationSec: 66,
+          fromCache: false,
+          cacheKey: "ck-muted"
+        }
+      });
+    });
+
+    expect(el.querySelector('[data-testid="render-queue-audio-warning"]')).not.toBeNull();
+    expect(queueApi!.state.jobs[0]!.id).toBe(mutedJobId);
+
+    // 3. Clicking "Render with audio" on the compact toast must promote the existing ready
+    // with-audio job to index 0 so compact toast switches off the muted job immediately!
+    act(() => {
+      (el.querySelector(".render-queue-toast__audio-warning-btn") as HTMLButtonElement).click();
+    });
+    expect(queueApi!.state.jobs[0]!.id).toBe(audioJobId);
+    expect(el.querySelector('[data-testid="render-queue-audio-warning"]')).toBeNull();
+    expect(el.textContent).toContain("Mic");
+    expect(el.textContent).not.toContain("Muted");
+
+    // 4. Case 2: If a matching with-audio job was previously FAILED at index > 0 and gets
+    // restarted via "Render with audio", it moves to index 0 and stays focused when ready.
+    let failedAudioId = "";
+    act(() => {
+      failedAudioId = queueApi!.enqueueRender({
+        coords: {
+          captureId: "cap-promote-2",
+          format: "mp4",
+          preset: "med",
+          range: { start: 0, end: 69 },
+          audio: { includeMicrophone: true, includeSystemAudio: false }
+        },
+        cacheKey: "ck-audio-2",
+        captureLabel: "Demo 2",
+        detail: "1080 × 702 · 1:06 · Mic",
+        excludedAudio: null
+      });
+    });
+    const failedRun1 = queueApi!.state.jobs.find((j) => j.id === failedAudioId)!.runId;
+    await act(async () => {
+      exports.get(failedRun1)!.resolve({
+        ok: false,
+        error: { kind: "render", code: "video_export_failed", message: "boom" }
+      });
+    });
+
+    let mutedJob2Id = "";
+    act(() => {
+      mutedJob2Id = queueApi!.enqueueRender({
+        coords: {
+          captureId: "cap-promote-2",
+          format: "mp4",
+          preset: "med",
+          range: { start: 0, end: 69 },
+          audio: { includeMicrophone: false, includeSystemAudio: false }
+        },
+        cacheKey: "ck-muted-2",
+        captureLabel: "Demo 2",
+        detail: "1080 × 702 · 1:06 · Muted",
+        excludedAudio: mutedWarning
+      });
+    });
+    const mutedRun2 = queueApi!.state.jobs.find((j) => j.id === mutedJob2Id)!.runId;
+    await act(async () => {
+      exports.get(mutedRun2)!.resolve({
+        ok: true,
+        value: {
+          path: "/cache/muted-2.mp4",
+          byteSize: 20_000_000,
+          widthPx: 1080,
+          heightPx: 702,
+          durationSec: 66,
+          fromCache: false,
+          cacheKey: "ck-muted-2"
+        }
+      });
+    });
+
+    // Restart failedAudioId via includeAudioAndRender on mutedJob2Id → promoted to index 0.
+    act(() => {
+      queueApi!.includeAudioAndRender(mutedJob2Id);
+    });
+    expect(queueApi!.state.jobs[0]!.id).toBe(failedAudioId);
+    const restartedRun = queueApi!.state.jobs[0]!.runId;
+    await act(async () => {
+      exports.get(restartedRun)!.resolve({
+        ok: true,
+        value: {
+          path: "/cache/audio-2.mp4",
+          byteSize: 21_000_000,
+          widthPx: 1080,
+          heightPx: 702,
+          durationSec: 66,
+          fromCache: false,
+          cacheKey: "ck-audio-2"
+        }
+      });
+    });
+    // Compact toast stays on the ready with-audio job (not reverting to mutedJob2Id)!
+    expect(queueApi!.state.jobs[0]!.id).toBe(failedAudioId);
+    expect(el.querySelector('[data-testid="render-queue-audio-warning"]')).toBeNull();
+  });
 });

@@ -93,7 +93,8 @@ export function useLibraryVideoExportBinding(
         cacheKey: resolved.cacheKey,
         presenterRevision: context.presenterRevision,
         captureLabel: context.captureLabel,
-        detail: resolved.detail
+        detail: resolved.detail,
+        excludedAudio: resolved.excludedAudio
       });
     },
     [context, renderQueue, resolvedByKey]

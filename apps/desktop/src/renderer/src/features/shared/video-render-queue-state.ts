@@ -45,6 +45,94 @@ export type RenderQueueActionFeedback = {
   readonly label: string;
 };
 
+export type RecordedAudioSnapshot = {
+  readonly microphone: boolean;
+  readonly systemAudio: boolean;
+};
+
+/** Non-null when an MP4 export intentionally omits one or more audio tracks
+ *  that the source recording actually captured (e.g. sticky Mic toggle is OFF). */
+export type ExcludedMp4AudioWarning = {
+  readonly excludedMicrophone: boolean;
+  readonly excludedSystemAudio: boolean;
+  /** True when every recorded audio track is omitted (exported MP4 is completely silent). */
+  readonly allAudioExcluded: boolean;
+  /** Human-readable excluded track name(s), e.g. "Mic audio", "System audio", or "Mic & System audio". */
+  readonly tracksLabel: string;
+};
+
+export function resolveExcludedMp4AudioWarning(
+  format: "gif" | "mp4",
+  recorded: RecordedAudioSnapshot | undefined,
+  audio: VideoExportAudio | undefined
+): ExcludedMp4AudioWarning | null {
+  if (format !== "mp4" || recorded === undefined || audio === undefined) return null;
+  if (!recorded.microphone && !recorded.systemAudio) return null;
+  const excludedMicrophone = recorded.microphone && !audio.includeMicrophone;
+  const excludedSystemAudio = recorded.systemAudio && !audio.includeSystemAudio;
+  if (!excludedMicrophone && !excludedSystemAudio) return null;
+  const includedAny =
+    (recorded.microphone && audio.includeMicrophone) ||
+    (recorded.systemAudio && audio.includeSystemAudio);
+  const tracksLabel =
+    excludedMicrophone && excludedSystemAudio
+      ? "Mic & System audio"
+      : excludedMicrophone
+        ? "Mic audio"
+        : "System audio";
+  return {
+    excludedMicrophone,
+    excludedSystemAudio,
+    allAudioExcluded: !includedAny,
+    tracksLabel
+  };
+}
+
+export function formatExcludedMp4AudioBanner(
+  warning: ExcludedMp4AudioWarning,
+  context: "sidebar" | "active" | "ready"
+): string {
+  const verb = warning.excludedMicrophone && warning.excludedSystemAudio ? "are" : "is";
+  const pastVerb = warning.excludedMicrophone && warning.excludedSystemAudio ? "were" : "was";
+  if (context === "sidebar") {
+    return warning.allAudioExcluded
+      ? `${warning.tracksLabel} ${verb} OFF — MP4 exports muted`
+      : `${warning.tracksLabel} ${verb} OFF for MP4 exports`;
+  }
+  if (context === "active") {
+    return warning.allAudioExcluded
+      ? `${warning.tracksLabel} ${verb} OFF — rendering muted`
+      : `${warning.tracksLabel} ${verb} OFF — excluded from this MP4`;
+  }
+  return warning.allAudioExcluded
+    ? `${warning.tracksLabel} ${pastVerb} OFF — rendered muted`
+    : `${warning.tracksLabel} ${pastVerb} OFF — excluded from this MP4`;
+}
+
+const AUDIO_DETAIL_LABELS = new Set(["Muted", "Mic", "System audio", "Mic + System", "Audio"]);
+
+/** Replace or append the trailing audio label in a render job's detail line
+ *  (e.g. `"1440 × 938 · 1:06 · 7 cuts · Muted"` → `"1440 × 938 · 1:06 · 7 cuts · Mic"`). */
+export function withAudioLabelInDetail(detail: string, audio: VideoExportAudio): string {
+  const nextLabel =
+    audio.includeMicrophone && audio.includeSystemAudio
+      ? "Mic + System"
+      : audio.includeMicrophone
+        ? "Mic"
+        : audio.includeSystemAudio
+          ? "System audio"
+          : "Muted";
+  const parts = detail
+    .split(" · ")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length > 0 && AUDIO_DETAIL_LABELS.has(parts[parts.length - 1]!)) {
+    parts[parts.length - 1] = nextLabel;
+    return parts.join(" · ");
+  }
+  return [...parts, nextLabel].join(" · ");
+}
+
 export type RenderQueueJob = {
   readonly id: string;
   readonly runId: string;
@@ -52,6 +140,8 @@ export type RenderQueueJob = {
   readonly coordKey: string;
   /** Authoritative #858 cache identity from main (`video:presetMetrics` or `video:export`), or null until confirmed. */
   readonly cacheKey: string | null;
+  /** Presenter/avatar revision snapshot so one-click re-render with audio preserves presenter identity. */
+  readonly presenterRevision: string | null;
   readonly coords: RenderQueueJobCoords;
   /** Capture title / source app label. */
   readonly captureLabel: string;
@@ -59,6 +149,8 @@ export type RenderQueueJob = {
   readonly presetLabel: string;
   /** Immutable edit snapshot subtitle, e.g. "1512 × 982 · 4:32 · 100 cuts · Mic". */
   readonly detail: string;
+  /** Non-null when this MP4 job omits recorded mic/system audio tracks. */
+  readonly excludedAudio: ExcludedMp4AudioWarning | null;
   readonly status: RenderQueueJobStatus;
   readonly phase: VideoExportProgressPhase | null;
   /** 0..1 determinate progress, or null for indeterminate. */
@@ -154,9 +246,11 @@ export type EnqueueRenderRequest = {
   readonly runId: string;
   readonly coordKey: string;
   readonly cacheKey: string | null;
+  readonly presenterRevision?: string | null | undefined;
   readonly coords: RenderQueueJobCoords;
   readonly captureLabel: string;
   readonly detail: string;
+  readonly excludedAudio?: ExcludedMp4AudioWarning | null | undefined;
   readonly now: number;
 };
 
@@ -259,17 +353,26 @@ export function renderQueueReducer(
       if (existingIndex >= 0) {
         const existing = state.jobs[existingIndex]!;
         if ((isRenderJobActive(existing) && !existing.cancelling) || existing.status === "ready") {
-          return state.dismissed ? { ...state, dismissed: false } : state;
+          if (existingIndex === 0) {
+            return state.dismissed ? { ...state, dismissed: false } : state;
+          }
+          // Promote the coalesced job to the front so compact toast focus
+          // switches to the job the user just asked for (e.g. "Render with audio"
+          // matching an already-ready with-audio render behind a muted job).
+          const jobs = [existing, ...state.jobs.filter((_, idx) => idx !== existingIndex)];
+          return { ...state, jobs, dismissed: false };
         }
         const restarted: RenderQueueJob = {
           ...existing,
           runId: request.runId,
           coordKey: request.coordKey,
           cacheKey: request.cacheKey ?? existing.cacheKey,
+          presenterRevision: request.presenterRevision ?? existing.presenterRevision,
           coords: request.coords,
           captureLabel: request.captureLabel,
           presetLabel: formatVideoPresetLabel(request.coords.format, request.coords.preset),
           detail: request.detail,
+          excludedAudio: request.excludedAudio ?? null,
           status: "queued",
           phase: "queued",
           ratio: null,
@@ -279,7 +382,7 @@ export function renderQueueReducer(
           actionFeedback: null,
           updatedAt: request.now
         };
-        const jobs = state.jobs.map((job, idx) => (idx === existingIndex ? restarted : job));
+        const jobs = [restarted, ...state.jobs.filter((_, idx) => idx !== existingIndex)];
         return { ...state, jobs, dismissed: false };
       }
 
@@ -288,10 +391,12 @@ export function renderQueueReducer(
         runId: request.runId,
         coordKey: request.coordKey,
         cacheKey: request.cacheKey,
+        presenterRevision: request.presenterRevision ?? null,
         coords: request.coords,
         captureLabel: request.captureLabel,
         presetLabel: formatVideoPresetLabel(request.coords.format, request.coords.preset),
         detail: request.detail,
+        excludedAudio: request.excludedAudio ?? null,
         status: "queued",
         phase: "queued",
         ratio: null,

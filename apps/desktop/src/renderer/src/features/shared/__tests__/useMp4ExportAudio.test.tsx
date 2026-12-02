@@ -196,6 +196,25 @@ describe("useMp4ExportAudio", () => {
     expect(snapshot().control.kept).toEqual({ microphone: false, systemAudio: true });
   });
 
+  test("onSetTracks persists both MP4 audio flags in one atomic settings:write and rolls back both on failure", async () => {
+    const snapshot = mount();
+    await settle(take("settings:read"), { ok: true, value: settings(false, false) });
+
+    act(() => snapshot().control.onSetTracks?.({ microphone: true, systemAudio: true }));
+    expect(snapshot().control.kept).toEqual({ microphone: true, systemAudio: true });
+    expect(pending.filter((p) => p.name === "settings:write")).toHaveLength(1);
+    const write = take("settings:write");
+    expect(write.req).toEqual({
+      recording: { mp4IncludeMicrophone: true, mp4IncludeSystemAudio: true }
+    });
+
+    await settle(write, {
+      ok: false,
+      error: { kind: "settings", code: "write_failed", message: "disk full" }
+    });
+    expect(snapshot().control.kept).toEqual({ microphone: false, systemAudio: false });
+  });
+
   test("an initial read that resolves after a broadcast does not overwrite it", async () => {
     const snapshot = mount();
     const read = take("settings:read");

@@ -36,6 +36,8 @@ export type Mp4AudioControl = {
   /** `null` while the preference is still loading. */
   readonly kept: Mp4AudioTracks | null;
   readonly onToggle: (track: Mp4AudioTrack, keep: boolean) => void;
+  /** Atomic multi-track update (persists all specified flags in one `settings:write`). */
+  readonly onSetTracks?: (patch: Partial<Mp4AudioTracks>) => void;
 };
 
 /** The export choice: tracks the take has, narrowed to the ones kept.
@@ -84,6 +86,7 @@ type PendingWrite = { seq: number; value: Mp4AudioTracks } | null;
 export function useMp4AudioPreference(): {
   readonly kept: Mp4AudioTracks | null;
   readonly setKept: (track: Mp4AudioTrack, keep: boolean) => void;
+  readonly setTracks: (patch: Partial<Mp4AudioTracks>) => void;
 } {
   const [kept, setKeptState] = useState<Mp4AudioTracks | null>(null);
   // Mirrors `kept` for the write path, which must compose a toggle onto
@@ -138,11 +141,22 @@ export function useMp4AudioPreference(): {
     };
   }, [show]);
 
-  const setKept = useCallback(
-    (track: Mp4AudioTrack, keep: boolean): void => {
+  const setTracks = useCallback(
+    (patch: Partial<Mp4AudioTracks>): void => {
       const current = keptRef.current;
       if (current === null) return;
-      const next: Mp4AudioTracks = { ...current, [track]: keep };
+      const recordingPatch: {
+        mp4IncludeMicrophone?: boolean;
+        mp4IncludeSystemAudio?: boolean;
+      } = {
+        ...(patch.microphone === undefined ? {} : { mp4IncludeMicrophone: patch.microphone }),
+        ...(patch.systemAudio === undefined ? {} : { mp4IncludeSystemAudio: patch.systemAudio })
+      };
+      if (Object.keys(recordingPatch).length === 0) return;
+      const next: Mp4AudioTracks = {
+        microphone: patch.microphone ?? current.microphone,
+        systemAudio: patch.systemAudio ?? current.systemAudio
+      };
       writeSeq.current += 1;
       const seq = writeSeq.current;
       pending.current = { seq, value: next };
@@ -152,19 +166,21 @@ export function useMp4AudioPreference(): {
         pending.current = null;
         show(confirmedRef.current);
       };
-      void dispatch("settings:write", {
-        recording:
-          track === "microphone"
-            ? { mp4IncludeMicrophone: keep }
-            : { mp4IncludeSystemAudio: keep }
-      }).then((result) => {
+      void dispatch("settings:write", { recording: recordingPatch }).then((result) => {
         if (!result.ok) rollback();
       }, rollback);
     },
     [show]
   );
 
-  return { kept, setKept };
+  const setKept = useCallback(
+    (track: Mp4AudioTrack, keep: boolean): void => {
+      setTracks(track === "microphone" ? { microphone: keep } : { systemAudio: keep });
+    },
+    [setTracks]
+  );
+
+  return { kept, setKept, setTracks };
 }
 
 /**
@@ -176,7 +192,7 @@ export function useMp4ExportAudio(recorded: RecordedAudioTracks): {
   readonly audio: VideoExportAudio | undefined;
   readonly control: Mp4AudioControl;
 } {
-  const { kept, setKept } = useMp4AudioPreference();
+  const { kept, setKept, setTracks } = useMp4AudioPreference();
   const recordedMic = recorded.microphone;
   const recordedSystem = recorded.systemAudio;
   const keptMic = kept?.microphone;
@@ -203,9 +219,10 @@ export function useMp4ExportAudio(recorded: RecordedAudioTracks): {
         keptMic === undefined || keptSystem === undefined
           ? null
           : { microphone: keptMic, systemAudio: keptSystem },
-      onToggle: setKept
+      onToggle: setKept,
+      onSetTracks: setTracks
     }),
-    [keptMic, keptSystem, recordedMic, recordedSystem, setKept]
+    [keptMic, keptSystem, recordedMic, recordedSystem, setKept, setTracks]
   );
   return { audio, control };
 }

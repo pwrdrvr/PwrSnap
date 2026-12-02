@@ -3,11 +3,14 @@ import { describe, expect, test } from "vitest";
 import type { VideoPreset } from "@pwrsnap/shared";
 import {
   buildRenderCoordKey,
+  formatExcludedMp4AudioBanner,
   INITIAL_RENDER_QUEUE_STATE,
   isRenderJobActive,
   planEnqueueDecision,
   renderQueueReducer,
+  resolveExcludedMp4AudioWarning,
   summarizeRenderQueue,
+  withAudioLabelInDetail,
   type RenderQueueJobCoords,
   type RenderQueueState
 } from "../video-render-queue-state";
@@ -465,5 +468,73 @@ describe("video-render-queue-state properties and model", () => {
     });
     expect(afterStaleFeedback).toBe(state);
     expect(afterStaleFeedback.jobs[0]?.actionFeedback).toBeNull();
+  });
+
+  test("resolveExcludedMp4AudioWarning accurately flags omitted recorded tracks across all combinations", () => {
+    fc.assert(
+      fc.property(
+        formatArb,
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        (format, recMic, recSys, incMic, incSys) => {
+          const warning = resolveExcludedMp4AudioWarning(
+            format,
+            { microphone: recMic, systemAudio: recSys },
+            { includeMicrophone: incMic, includeSystemAudio: incSys }
+          );
+          const expectedExclMic = format === "mp4" && recMic && !incMic;
+          const expectedExclSys = format === "mp4" && recSys && !incSys;
+
+          if (!expectedExclMic && !expectedExclSys) {
+            expect(warning).toBeNull();
+            return;
+          }
+
+          expect(warning).not.toBeNull();
+          expect(warning!.excludedMicrophone).toBe(expectedExclMic);
+          expect(warning!.excludedSystemAudio).toBe(expectedExclSys);
+          const keptAny = (recMic && incMic) || (recSys && incSys);
+          expect(warning!.allAudioExcluded).toBe(!keptAny);
+
+          const sidebarMsg = formatExcludedMp4AudioBanner(warning!, "sidebar");
+          const activeMsg = formatExcludedMp4AudioBanner(warning!, "active");
+          const readyMsg = formatExcludedMp4AudioBanner(warning!, "ready");
+          expect(sidebarMsg).toContain(warning!.tracksLabel);
+          expect(activeMsg).toContain(warning!.tracksLabel);
+          expect(readyMsg).toContain(warning!.tracksLabel);
+          if (warning!.allAudioExcluded) {
+            expect(sidebarMsg).toContain("muted");
+            expect(activeMsg).toContain("muted");
+            expect(readyMsg).toContain("muted");
+          } else {
+            expect(activeMsg).toContain("excluded");
+            expect(readyMsg).toContain("excluded");
+          }
+        }
+      )
+    );
+  });
+
+  test("withAudioLabelInDetail replaces or appends the trailing audio snapshot label", () => {
+    expect(
+      withAudioLabelInDetail("1440 × 938 · 1:06 · 7 cuts · Muted", {
+        includeMicrophone: true,
+        includeSystemAudio: false
+      })
+    ).toBe("1440 × 938 · 1:06 · 7 cuts · Mic");
+    expect(
+      withAudioLabelInDetail("1440 × 938 · 1:06 · Mic", {
+        includeMicrophone: true,
+        includeSystemAudio: true
+      })
+    ).toBe("1440 × 938 · 1:06 · Mic + System");
+    expect(
+      withAudioLabelInDetail("1440 × 938 · 1:06", {
+        includeMicrophone: false,
+        includeSystemAudio: true
+      })
+    ).toBe("1440 × 938 · 1:06 · System audio");
   });
 });

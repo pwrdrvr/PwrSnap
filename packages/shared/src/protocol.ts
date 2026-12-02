@@ -20,6 +20,7 @@ import type { AiEnrichmentRateLimit } from "./ai-enrichment-rate-limit";
 import type { SizzleTimeline, SizzleTimelineInput, SizzleAsset } from "./sizzle-timeline";
 import type { SizzleNarrationCueInput } from "./sizzle-narration-alignment";
 import type { SizzleLaunchTemplateInput } from "./sizzle-launch-template";
+import type { VideoFillerAnalysisResult } from "./video-fillers";
 
 export type CaptureInvocationOrigin =
   | "global_hotkey.quick_capture"
@@ -287,6 +288,16 @@ export type VideoEditState = {
   cuts: VideoRange[];
   /** Length of the exported video. */
   keptDurationSec: number;
+};
+
+export type VideoFillerSuggestionsRequest = {
+  captureId: string;
+  /** Re-run transcription + classification instead of reading derived cache. */
+  force?: boolean | undefined;
+  /** Explicit operator opt-in to use configured OpenAI Whisper when on-device
+   *  transcription is unavailable. Main never sends audio off-device unless
+   *  this is `true`. */
+  allowCloudTranscription?: boolean | undefined;
 };
 
 /** `video:activity` — the raw per-sample activity track for the
@@ -5774,6 +5785,16 @@ export type Commands = {
   "video:activity": {
     req: { captureId: string };
     res: VideoActivityResult;
+  };
+  /**
+   * Optional speech-to-text filler cut suggestions for a video capture.
+   * On macOS 26+ runs on-device Apple Speech + Apple Foundation Models;
+   * off-device transcription is strictly opt-in via `allowCloudTranscription`.
+   * Cached under `<cacheRoot>/video/<id>/`.
+   */
+  "video:fillerSuggestions": {
+    req: VideoFillerSuggestionsRequest;
+    res: VideoFillerAnalysisResult;
   };
   /**
    * Filmstrip contact strip for the Library / float-over timeline.

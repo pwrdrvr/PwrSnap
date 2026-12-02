@@ -117,6 +117,7 @@ import {
   videoExportAudioError
 } from "../recording/video-export-validation";
 import { ensureVideoActivity } from "../recording/video-activity";
+import { ensureVideoFillerSuggestions } from "../recording/video-fillers";
 import { createVideoExportProgressObserver } from "../recording/video-export-progress";
 import { ensureVideoPoster } from "../recording/video-poster";
 import { ensureVideoFrames, videoAssetDir } from "../recording/video-frames";
@@ -1410,6 +1411,35 @@ export function registerRecordingHandlers(options?: { includeSaveExport?: boolea
       const message = cause instanceof Error ? cause.message : String(cause);
       log.error("video:activity failed", { captureId: record.id, message });
       return err({ kind: "render", code: "video_activity_failed", message, cause });
+    }
+  });
+
+  bus.register("video:fillerSuggestions", async (req) => {
+    const verb = "video:fillerSuggestions";
+    const resolved = videoRecordFor(req?.captureId, verb);
+    if (!resolved.ok) return resolved;
+    const { record, video } = resolved.value;
+    if (req.force !== undefined && typeof req.force !== "boolean") {
+      return err(validationError("invalid_request", `${verb}: force must be a boolean`));
+    }
+    if (
+      req.allowCloudTranscription !== undefined &&
+      typeof req.allowCloudTranscription !== "boolean"
+    ) {
+      return err(
+        validationError("invalid_request", `${verb}: allowCloudTranscription must be a boolean`)
+      );
+    }
+    try {
+      const result = await ensureVideoFillerSuggestions(record, video, {
+        force: req.force,
+        allowCloudTranscription: req.allowCloudTranscription
+      });
+      return ok(result);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      log.error("video:fillerSuggestions failed", { captureId: record.id, message });
+      return err({ kind: "render", code: "video_fillers_failed", message, cause });
     }
   });
 

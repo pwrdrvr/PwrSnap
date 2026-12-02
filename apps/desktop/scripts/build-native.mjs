@@ -105,6 +105,15 @@ const targets = [
     output: join(buildRoot, "pasteboard-writer")
   },
   {
+    // On-device speech transcription (macOS 26+ SpeechAnalyzer) and
+    // Apple Foundation Models contextual filler verification for the
+    // Library video editor. Weak-links against macOS 14 deployment target
+    // with runtime `#available(macOS 26.0, *)` guards.
+    name: "speech-transcriber",
+    sources: [join(nativeRoot, "speech-transcriber", "main.swift")],
+    output: join(buildRoot, "speech-transcriber")
+  },
+  {
     // Diagnostic + test harness for the Quick Look Thumbnail
     // Extension. Reuses the same ZIP-reader + entry-extraction logic
     // (main.swift) the .appex uses at runtime, wired to a stdout /

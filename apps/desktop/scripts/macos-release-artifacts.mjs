@@ -16,6 +16,7 @@ export const NATIVE_RESOURCES = {
   recorder: "PwrSnapRecorder",
   "pasteboard-writer": "PwrSnapPasteboardWriter",
   "apple-caption": "PwrSnapAppleCaption",
+  "speech-transcriber": "PwrSnapSpeechTranscriber",
   "pwrsnap-thumbnail-cli": "PwrSnapThumbnailCli"
 };
 export const EXTENSIONS = ["PwrSnapThumbnailExtension", "PwrSnapPreviewExtension"];

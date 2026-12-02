@@ -249,7 +249,21 @@ already found. A stretch counts as still only if the picture holds AND the
 recorded audio stays below speech level, because a static screen with someone
 talking over it is content, not idle. One cached ffmpeg pass per capture
 (`recording/video-activity.ts`), a derived-cache lane like the filmstrip
-and waveform.
+and waveform. Optional speech-to-text filler cut suggestions
+(`video:fillerSuggestions`, `recording/video-fillers.ts`) layer cleanly on top
+of the same non-destructive segment model: manual editing never depends on
+transcription, nothing runs automatically on open, and nothing cuts speech
+until the user accepts a proposal (every accept or batch apply commits through
+`video:edit` and reverts with `⌘Z`). On macOS 26+ the bundled
+`PwrSnapSpeechTranscriber` helper runs on-device Apple `SpeechAnalyzer`
+transcription (preferring the microphone track when present) and verifies
+contextual discourse fillers and false starts with a fresh, tool-less Apple
+Foundation Models (`SystemLanguageModel.default`) before/after grammar check,
+degrading cleanly to deterministic hesitation and stutter detection when Apple
+Intelligence is unavailable. Off-device OpenAI Whisper transcription is never
+triggered automatically and requires explicit operator opt-in. Derived filler
+analyses cache under `<cacheRoot>/video/<id>/` through the derived-cache
+admission gate.
 
 **A frame of a video becomes an ordinary snap.** Copy Frame and Save Frame
 as Snap (the video stage's right-click menu and the export panel's FRAME

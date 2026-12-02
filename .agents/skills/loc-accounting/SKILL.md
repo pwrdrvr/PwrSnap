@@ -12,17 +12,28 @@ completeness, test coverage, quality, and effort separately when requested.
 
 ## Pin and select the input
 
-- Record the repository path, full and short commit IDs, and tool versions.
+- Resolve the repository root with `git rev-parse --show-toplevel`. Run Git
+  commands that select or verify snapshot files with `git -C "$repo_root"`
+  so the file paths are relative to the repository root. Record that root,
+  the full and short commit IDs, and tool versions.
   State whether you verified a requested remote tip. A local `origin/main`
   records the last fetched tip. Keep any checkout or ref changes within the
   user's authorization.
 - Use the requested commit's tracked files. Verify that the index and tracked
   contents match it before counting a checkout. For a dirty checkout or a
-  historical commit, use a temporary `git archive` snapshot and compare it
-  with `git ls-tree -r -z` for that commit. Account for archive attributes,
-  missing paths, and LFS pointers. Skip symlinks such as `.claude/skills` and
+  historical commit, run both commands below with the pinned `commit` and an
+  absolute `scratch` directory. Compare the archive's extracted paths against
+  the tree inventory and account for archive attributes, missing paths, and
+  LFS pointers. Skip symlinks such as `.claude/skills` and
   `CLAUDE.md` aliases to avoid counting their targets twice. Account for
   gitlinks separately and say whether submodule contents were included.
+
+  ```sh
+  repo_root=$(git rev-parse --show-toplevel) &&
+    git -C "$repo_root" archive --format=tar --output="$scratch/snapshot.tar" "$commit" &&
+    git -C "$repo_root" ls-tree -r -z "$commit" > "$scratch/tracked-tree"
+  ```
+
 - Exclude lockfiles, including `pnpm-lock.yaml` and `crates/pwrsnap-mcp/Cargo.lock`,
   and the generated `THIRD_PARTY_LICENSES` report. Check historical snapshots
   for other lockfile names. Keep documentation, design, and other tracked

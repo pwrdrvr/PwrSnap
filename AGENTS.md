@@ -300,6 +300,11 @@ as correct (#604, #715).
 [docs/property-model-oracle-testing.md](docs/property-model-oracle-testing.md)
 says what each kind is and how to write one.
 
+Use the [model-based bug-hunt skill](.agents/skills/model-based-bug-hunt/SKILL.md)
+to reproduce these bugs and explore related operation sequences. Use the
+[PwrSnap scaling audit skill](.agents/skills/pwrsnap-scaling-audit/SKILL.md)
+when investigating work that may multiply with input size or event count.
+
 ## React act warnings fail renderer tests
 
 The renderer Vitest project uses `act-warning-runner.ts` and

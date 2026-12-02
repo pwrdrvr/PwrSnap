@@ -115,7 +115,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    # Share a producer only when there are two consumers. A single Windows
+    # job can restore or populate the same completed tree itself.
+    if: needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_e2e == 'true'
     steps:
       # Hosted Windows system-drive temp I/O can stall; use the runner work volume.
       - name: Move temporary files to runner temp
@@ -518,7 +520,10 @@ jobs:
     # Windows GUI coverage runs independently in windows-e2e.
     runs-on: windows-latest
     needs: [changes, windows-install-deps]
-    if: needs.changes.outputs.windows == 'true'
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows == 'true' &&
+      ((needs.changes.outputs.windows_e2e == 'true' && needs.windows-install-deps.result == 'success') ||
+       (needs.changes.outputs.windows_e2e == 'false' && needs.windows-install-deps.result == 'skipped'))
     timeout-minutes: 30
     env:
       # Prevent pnpm 12 run commands from implicitly repairing a restored tree.
@@ -544,7 +549,7 @@ jobs:
         with:
           node-version: "^24.22.0"
           dependency-cache: node-modules
-          cache-mode: restore
+          cache-mode: ${{ needs.windows-install-deps.result == 'success' && 'restore' || 'populate' }}
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
           cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 
@@ -661,7 +666,10 @@ jobs:
     name: Windows Desktop E2E
     runs-on: windows-latest
     needs: [changes, windows-install-deps]
-    if: needs.changes.outputs.windows_e2e == 'true'
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows_e2e == 'true' &&
+      ((needs.changes.outputs.windows == 'true' && needs.windows-install-deps.result == 'success') ||
+       (needs.changes.outputs.windows == 'false' && needs.windows-install-deps.result == 'skipped'))
     timeout-minutes: 40
     env:
       PWRSNAP_CI_RETRY_DIR: .local/ci/retry
@@ -686,7 +694,7 @@ jobs:
         with:
           node-version: "^24.22.0"
           dependency-cache: node-modules
-          cache-mode: restore
+          cache-mode: ${{ needs.windows-install-deps.result == 'success' && 'restore' || 'populate' }}
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
           cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 
@@ -773,13 +781,18 @@ jobs:
     # satisfied — the gate would silently stop gating.
     name: Desktop E2E
     runs-on: ubuntu-latest
-    needs: [changes, desktop-e2e, desktop-e2e-macos, windows-e2e, windows]
-    if: >-
-      always() && (needs.changes.result != 'success' || needs.changes.outputs.code_impacting != 'false')
+    needs: [changes, install-deps, windows-install-deps, lint, build, test, desktop-e2e, desktop-e2e-macos, windows-e2e, windows]
+    if: always()
     timeout-minutes: 5
     steps:
-      - name: Require every Desktop E2E platform
+      - name: Require every selected CI job
         env:
+          CODE_SELECTED: ${{ needs.changes.outputs.code_impacting }}
+          INSTALL_RESULT: ${{ needs.install-deps.result }}
+          WINDOWS_INSTALL_RESULT: ${{ needs.windows-install-deps.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          TEST_RESULT: ${{ needs.test.result }}
           CLASSIFIED: ${{ needs.changes.result }}
           LINUX_SELECTED: ${{ needs.changes.outputs.linux_e2e }}
           MACOS_SELECTED: ${{ needs.changes.outputs.macos_e2e }}
@@ -813,7 +826,14 @@ jobs:
             fi
           }
 
-          say "### Desktop platform results"
+          say "### Required CI results"
+          require "Linux install" "$INSTALL_RESULT" "$CODE_SELECTED"
+          require "Lint" "$LINT_RESULT" "$CODE_SELECTED"
+          require "Build" "$BUILD_RESULT" "$CODE_SELECTED"
+          require "Test" "$TEST_RESULT" "$CODE_SELECTED"
+          windows_install=false
+          if [[ "$WINDOWS_UNIT_SELECTED" == true && "$WINDOWS_SELECTED" == true ]]; then windows_install=true; fi
+          require "Windows install" "$WINDOWS_INSTALL_RESULT" "$windows_install"
           require "Linux" "$LINUX_RESULT" "$LINUX_SELECTED"
           require "macOS" "$MACOS_RESULT" "$MACOS_SELECTED"
           require "Windows" "$WINDOWS_RESULT" "$WINDOWS_SELECTED"

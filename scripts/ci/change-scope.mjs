@@ -21,6 +21,28 @@ const renderer = (path) => /^apps\/desktop\/src\/renderer\/src\/.*\.(?:tsx?|css)
 const unitSource = (path) => renderer(path) ||
   /^(?:apps\/desktop\/src\/(?:main|preload)\/|packages\/shared\/src\/).*\.ts$/.test(path);
 const unitTest = (path) => /^(?:apps\/desktop\/src\/(?:main|preload|renderer)\/|packages\/shared\/src\/).*\.test\.tsx?$/.test(path);
+// These renderer modules calculate view state. Changes to their consumers
+// (including window chrome, input handlers and platform bridges) keep native E2E.
+const portableModels = new Set([
+  "features/burst/burst-review-model.ts",
+  "features/library/enrichment-repair/enrichment-repair-model.ts",
+  "features/shared/video-range.ts",
+  "features/shared/video-render-queue-state.ts",
+].map((file) => "apps/desktop/src/renderer/src/" + file));
+// The shared edit model feeds both native export and the player's timeline.
+// Keep capture, recording, export, clipboard, Sizzle and window checks on
+// their hosts. Only the reviewed still-image editor scenarios move to Linux.
+const videoEditSources = new Set([
+  "packages/shared/src/video-segments.ts",
+  ...[
+    "features/camera/CameraLane.tsx", "features/library/VideoStage.tsx",
+    "features/library/VideoTransport.tsx", "features/library/video-transport-keys.ts",
+    "features/shared/VideoTimeline.tsx", "features/shared/ZoomableWaveform.tsx",
+    "features/shared/useVideoTrimRange.ts", "features/shared/video-range.ts", "styles/video-timeline.css",
+  ].map((file) => "apps/desktop/src/renderer/src/" + file),
+]);
+const desktopScriptTest = (path) => /^apps\/desktop\/scripts\/[\w-]+\.test\.mjs$/.test(path);
+const applePublicationTest = "apps/desktop/scripts/native-apple-search-text.test.mjs";
 const spec = /^apps\/desktop\/e2e\/([\w-]+\.spec\.ts)$/;
 // New helper families default to every OS until their build targets are known.
 const mac = /^apps\/desktop\/native\/(?:apple-caption|pasteboard-writer|preview-extension|recorder|speech-transcriber|thumbnail-extension|window-list)\//;
@@ -38,39 +60,54 @@ export function classify(entries, { pullRequest = false,
     return linkTargets.some((target) => path === target || path.startsWith(target + "/"));
   });
   const paths = changed.map(({ path }) => path);
-  const runtime = paths.filter((path) => !unitTest(path) && !distributionContract(path) && !documentation(path));
-  const rendererOnly = runtime.length > 0 && runtime.every(renderer);
+  if (paths.some((path) => path.startsWith(".github/") || path.startsWith("scripts/ci/") ||
+    (!pullRequest && ["CHANGELOG.md", "apps/desktop/package.json"].includes(path)))) return full;
   // Job outputs also become environment variables on Windows. Bound their size.
   const withinPathBudget = JSON.stringify(paths).length < 8000;
   const safeInputs = changed.every(({ status, path }) =>
     ["A", "M"].includes(status) && /^[\w./-]+$/.test(path));
-  const selectable = pullRequest && withinPathBudget && safeInputs;
+  const selectable = withinPathBudget && safeInputs && paths.length <= 100;
+  const runtime = paths.filter((path) => !unitTest(path) && !(selectable && desktopScriptTest(path)) &&
+    !distributionContract(path) && !documentation(path));
+  const rendererOnly = runtime.length > 0 && runtime.every(renderer);
+  const videoEditOnly = selectable && runtime.length > 0 && runtime.every((path) => videoEditSources.has(path));
+  const rendererInputs = selectable && paths.length > 0 && paths.every(renderer);
+  const portable = rendererInputs && runtime.every((path) => portableModels.has(path));
+  // An edited script suite has its own Vitest entry. Keep the native Apple
+  // publication probe in its macOS job, where the helper has been compiled.
+  const scriptSuites = selectable && paths.length > 0 && paths.every(desktopScriptTest);
   const specOnly = selectable && runtime.length > 0 && runtime.every((path) => spec.test(path));
   const testsOnly = changed.length > 0 && runtime.length === 0;
   const eligible = pullRequest && safeInputs && paths.length > 0 && paths.every(unitSource);
   const unitScope = { changedInputs: paths.length };
   if (eligible && paths.length > 100) unitScope.reason = "file-count-limit";
   else if (eligible && !withinPathBudget) unitScope.reason = "path-size-limit";
-  const related = eligible && !unitScope.reason ? paths : [];
+  if (scriptSuites) unitScope.exactSuites = true;
+  const related = scriptSuites || (eligible && !unitScope.reason) ? paths : [];
 
   // The spec edit itself may change a platform guard. Only the separate CI
   // config can exclude a host. Smoke keeps runtime skips from emptying a run.
   const specs = specOnly ? runtime.map((path) => path.match(spec)[1]) : [];
-  const namedSpecs = specs.length > 0 && !specs.includes("smoke.spec.ts");
+  let e2eSelection = "full";
+  if (specs.length && !specs.includes("smoke.spec.ts")) e2eSelection = [...specs, "smoke.spec.ts"];
+  else if (videoEditOnly) e2eSelection = "video-edit";
+  else if (selectable && rendererOnly) e2eSelection = "renderer";
+  const windowsUnit = paths.some((path) => !mac.test(path)) && !rendererInputs &&
+    !(selectable && paths.every((path) => spec.test(path)));
   return {
     code: paths.length > 0,
-    windows: paths.some((path) => !mac.test(path)),
+    windows: windowsUnit,
     linux_e2e: runtime.some((path) => !mac.test(path) && !windows.test(path)) &&
       !(specOnly && specs.every((file) => file === "visual-regression.spec.ts")),
-    macos_e2e: runtime.some((path) => !windows.test(path)),
-    windows_e2e: runtime.some((path) => !mac.test(path)),
+    macos_e2e: paths.includes(applePublicationTest) || (!portable && runtime.some((path) => !windows.test(path))),
+    windows_e2e: !portable && runtime.some((path) => !mac.test(path)),
     // Cargo reads the crate, ancestor config, manifests and toolchain, and the
     // workflow itself. Unknown top-level inputs conservatively run the matrix.
     transport: runtime.some((path) => !/^(?:apps\/|packages\/|design\/|docs\/|\.agents\/skills\/|scripts\/(?!ci\/change-scope\.mjs$|lib\/(?:cli-entrypoint|release-document-links)\.mjs$))/.test(path)),
     ffmpeg: (paths.length > 0 && !(rendererOnly || specOnly || testsOnly)) ||
       paths.some((path) => path.endsWith("/recording-exporter-audio-ffmpeg.test.ts")),
     related, unit_scope: unitScope,
-    e2e_selection: namedSpecs ? [...specs, "smoke.spec.ts"] : selectable && rendererOnly ? "renderer" : "full",
+    e2e_selection: e2eSelection,
   };
 }
 
@@ -81,7 +118,7 @@ export function scopeEvent(event, name, ref, head, git) {
   if (name === "pull_request") {
     if (!pr?.base?.ref || !Array.isArray(pr.labels) || pr.base.ref.startsWith("releases/") ||
         pr.labels.some((label) => label.name === "ci:full")) return full;
-  } else if (name !== "push" || ref !== "refs/heads/main" || event.forced || pr) {
+  } else if (name !== "push" || ref !== "refs/heads/main" || event.forced !== false || pr) {
     return full;
   }
   const base = pr ? pr.base?.sha : event.before;

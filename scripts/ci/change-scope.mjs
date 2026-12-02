@@ -41,8 +41,11 @@ const videoEditSources = new Set([
     "features/shared/useVideoTrimRange.ts", "features/shared/video-range.ts", "styles/video-timeline.css",
   ].map((file) => "apps/desktop/src/renderer/src/" + file),
 ]);
-const desktopScriptTest = (path) => /^apps\/desktop\/scripts\/[\w-]+\.test\.mjs$/.test(path);
-const applePublicationTest = "apps/desktop/scripts/native-apple-search-text.test.mjs";
+// All three contain runnable cases on Linux and Windows. Other script suites
+// may be entirely platform-gated or exercise release/native contracts.
+const runtimeCacheSuites = new Set([
+  "dev-electron-runtime-cache.test.mjs", "electron-runtime-lifecycle.test.mjs", "ensure-electron-runtime.test.mjs",
+].map((file) => "apps/desktop/scripts/" + file));
 const spec = /^apps\/desktop\/e2e\/([\w-]+\.spec\.ts)$/;
 // New helper families default to every OS until their build targets are known.
 const mac = /^apps\/desktop\/native\/(?:apple-caption|pasteboard-writer|preview-extension|recorder|speech-transcriber|thumbnail-extension|window-list)\//;
@@ -67,15 +70,13 @@ export function classify(entries, { pullRequest = false,
   const safeInputs = changed.every(({ status, path }) =>
     ["A", "M"].includes(status) && /^[\w./-]+$/.test(path));
   const selectable = withinPathBudget && safeInputs && paths.length <= 100;
-  const runtime = paths.filter((path) => !unitTest(path) && !(selectable && desktopScriptTest(path)) &&
+  const runtime = paths.filter((path) => !unitTest(path) && !(selectable && runtimeCacheSuites.has(path)) &&
     !distributionContract(path) && !documentation(path));
   const rendererOnly = runtime.length > 0 && runtime.every(renderer);
   const videoEditOnly = selectable && runtime.length > 0 && runtime.every((path) => videoEditSources.has(path));
   const rendererInputs = selectable && paths.length > 0 && paths.every(renderer);
   const portable = rendererInputs && runtime.every((path) => portableModels.has(path));
-  // An edited script suite has its own Vitest entry. Keep the native Apple
-  // publication probe in its macOS job, where the helper has been compiled.
-  const scriptSuites = selectable && paths.length > 0 && paths.every(desktopScriptTest);
+  const scriptSuites = selectable && paths.length > 0 && paths.every((path) => runtimeCacheSuites.has(path));
   const specOnly = selectable && runtime.length > 0 && runtime.every((path) => spec.test(path));
   const testsOnly = changed.length > 0 && runtime.length === 0;
   const eligible = pullRequest && safeInputs && paths.length > 0 && paths.every(unitSource);
@@ -99,7 +100,7 @@ export function classify(entries, { pullRequest = false,
     windows: windowsUnit,
     linux_e2e: runtime.some((path) => !mac.test(path) && !windows.test(path)) &&
       !(specOnly && specs.every((file) => file === "visual-regression.spec.ts")),
-    macos_e2e: paths.includes(applePublicationTest) || (!portable && runtime.some((path) => !windows.test(path))),
+    macos_e2e: !portable && runtime.some((path) => !windows.test(path)),
     windows_e2e: !portable && runtime.some((path) => !mac.test(path)),
     // Cargo reads the crate, ancestor config, manifests and toolchain, and the
     // workflow itself. Unknown top-level inputs conservatively run the matrix.

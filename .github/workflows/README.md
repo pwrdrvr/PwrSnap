@@ -23,7 +23,7 @@ the changelog or desktop manifest also select the full matrix.
 | Change | Validation |
 |---|---|
 | Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, shipped changelog, distribution runbooks and manifests used by tests also select the app checks. Removing a local target linked from a release README selects unit coverage. |
-| Unit tests only | Renderer suites run on Linux. Main, preload and shared suites keep Windows coverage. Edits confined to desktop script suites run the named files on Linux and Windows. The Apple caption publication suite also selects its macOS job. |
+| Unit tests only | Renderer suites run on Linux. Main, preload and shared suites keep Windows coverage. Edits confined to the three reviewed Electron runtime-cache test suites run the named files on Linux and Windows. Other script suites retain full discovery and native E2E. |
 | Ordinary app TypeScript or renderer CSS on a PR | Vitest import-related tests plus source-reading guards. Deletes, unfamiliar inputs and oversized selections run the full workspace. Main runs full units for product changes. |
 | Renderer-only PR or main push | Linux lint, build, units and full E2E. For reviewed view-state calculations, Linux covers the change. Other renderer sources select native E2E. macOS and Windows retain platform-specific checks, including clipboard, keyboard shortcuts and macOS visual regression. Portable editor/library specs run on Linux. |
 | Video timeline and shared segment math | Linux runs all E2E. macOS and Windows omit the listed still-image editor scenarios and retain recording, capture, permissions, clipboard, export and visual checks wherever supported. Shared code keeps Windows build and units. |

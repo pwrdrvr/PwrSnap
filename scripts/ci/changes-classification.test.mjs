@@ -203,7 +203,11 @@ it("chooses native coverage by all changed inputs on verified PRs and main", () 
     const suites = plan(toolTest);
     expect(unitSelection(suites.related, suites.unit_scope)).toMatchObject({ mode: "suites", args: ["run", "--config", "vitest.workspace.ts", toolTest] });
     expect(suites).toMatchObject({ windows: true, macos_e2e: false, windows_e2e: false, linux_e2e: false });
-    expect(plan("apps/desktop/scripts/native-apple-search-text.test.mjs").macos_e2e).toBe(true);
+    for (const name of ["native-apple-search-text", "app-icon", "unknown"]) {
+      expect(plan("apps/desktop/scripts/" + name + ".test.mjs")).toMatchObject({
+        windows: true, linux_e2e: true, macos_e2e: true, windows_e2e: true, related: [],
+      });
+    }
     for (const checkpoint of [".github/workflows/ci.yml", "scripts/ci/run-unit-selection.mjs"]) {
       expect(plan(checkpoint, model)).toEqual(classify([]));
     }

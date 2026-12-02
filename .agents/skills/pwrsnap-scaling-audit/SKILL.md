@@ -18,10 +18,22 @@ Follow a user action from its entry point through the work it triggers. Name the
 
 ## Run two probes on the same path
 
-1. **Explore valid operations.** Use the [model-based bug-hunt skill](../model-based-bug-hunt/SKILL.md) to exercise sequences the user can produce. Compare with an independent result or model and assert a budget at the work boundary where practical. Vary stale updates, overlapping operations, batching, and cache states the path actually supports. Use synthetic fixtures, run bulk exploration locally, and save the exact sequence or seed and shrink path for each failure.
+1. **Explore valid operations.** Use the [model-based bug-hunt skill](../model-based-bug-hunt/SKILL.md) to exercise sequences the user can produce. Compare with an independent result or model and assert a budget at the work boundary where practical. Vary stale updates, overlapping operations, batching, and cache states the path actually supports. Use synthetic fixtures, run bulk exploration locally, and save the exact sequence or full fast-check replay parameters for each failure.
 2. **Measure growth.** Replay the same workload at `n`, `2n`, and `4n`, with a starting size large enough to exercise the suspected path. For two dimensions, vary each alone and then both together. Compare the same counters on the base and candidate with matched fixtures, seeds, runtime, delivery schedule, and cache state. Measure across a complete gesture, page sequence, playback window, or export. Keep cold and warm conditions distinct. Use repeated timings or profiles for costs outside your counters, such as SQLite, FFmpeg, Chromium layout, or GPU work.
 
-Keep temporary probes and raw artifacts in an ignored working directory such as `.local/` or in scratch space. For a live app run, follow the [profiling guide](../../../docs/agents/profiling.md) and the repository's native build instructions. Use a fresh scratch root for `PWRSNAP_USER_DATA` with `PWRSNAP_E2E=1` to redirect both userData and the capture library. Keep GPU configuration consistent and use the [lab workflow](../../../docs/agents/ci-and-e2e.md) for headed desktop E2E.
+Keep temporary probes and raw artifacts in an ignored working directory such
+as `.local/` or in scratch space. For a live app run, follow the
+[profiling guide](../../../docs/agents/profiling.md) and the repository's
+native build instructions. Set `PWRSNAP_USER_DATA` and `PWRSNAP_DATA_ROOT` to
+separate scratch directories to isolate the app profile and capture library.
+Use the [lab workflow](../../../docs/agents/ci-and-e2e.md) for headed desktop
+E2E.
+
+For GPU-sensitive probes, leave `PWRSNAP_E2E` unset. Linux E2E mode disables
+hardware acceleration. Use a GPU-capable desktop session where PwrSnap's
+default profile lock is free, since startup takes the lock before applying
+the userData override. Verify hardware rendering and keep the GPU
+configuration consistent across the base and candidate.
 
 - For startup, use `PWRSNAP_STARTUP_PROFILE=1` to compare paint milestones and main and renderer costs. The [Library startup investigation](../../../docs/solutions/2026-06-12-library-startup-black-window-profiling.md) shows how to check that a measured cost explains the reported symptom.
 - For renderer update churn, use the React DevTools setup in the profiling guide. Use the profiling build for absolute React timings.

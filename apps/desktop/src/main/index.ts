@@ -261,6 +261,7 @@ import {
 } from "./persistence/e2e-capture-seed";
 import { failOrphanedRunsOnBoot } from "./persistence/ai-runs-repo";
 import { migrateLegacyCaptureSources } from "./persistence/capture-source-maintenance";
+import { repairBaseSourceDriftOnBoot } from "./persistence/capture-base-source-repair";
 import { migrateLegacyRenderCache } from "./persistence/render-cache-maintenance";
 import {
   cancelScheduledRepacks,
@@ -2014,6 +2015,19 @@ export function bootstrapApp(): void {
       const orphanedRuns = failOrphanedRunsOnBoot();
       if (orphanedRuns > 0) {
         log.info("reset orphaned enrichment runs on boot", { count: orphanedRuns });
+      }
+      // Rows whose base hash no layer uses (the late-May v1→v2 sweep
+      // re-encoded some sources) can never re-extract their source, so
+      // enrichment, export and duplicate fail on them. Database only.
+      try {
+        const repairedBaseSources = repairBaseSourceDriftOnBoot();
+        if (repairedBaseSources > 0) {
+          log.info("repaired drifted base source hashes on boot", { count: repairedBaseSources });
+        }
+      } catch (cause) {
+        log.warn("base source drift repair failed; sources re-extract lazily", {
+          message: cause instanceof Error ? cause.message : String(cause)
+        });
       }
       await migrateLegacyCaptureSources();
       markStartup("main: legacy source migration done");

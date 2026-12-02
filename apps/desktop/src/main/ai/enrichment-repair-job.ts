@@ -28,18 +28,28 @@
 // and PwrSnap does not infer pricing from a URL. A user who wants a backlog
 // to go faster raises the rate limit in Settings → AI Features.
 //
+// Before a capture's turn at the pace, the job checks that its source can
+// be read. A snap whose file cannot be read is listed as `unreadable` with
+// the reason, never reaches the model, and never holds up the pace: running
+// it again cannot help until the file is fixed. A run that starts and fails
+// is listed as `failed` with the run's own error. Either way the job says
+// WHICH snaps did not come back, not just how many.
+//
 // The job lives in the process that owns `codex:*` (the agent, when the
 // process split is on) and in memory only: a restart forgets it, and the
 // boot sweep fails whatever run it had in flight.
 
 import { IterableMapper } from "@shutterstock/p-map-iterable";
-import type {
-  AiRunStatus,
-  EnrichmentRepairCriteria,
-  EnrichmentRepairJob,
-  EnrichmentRepairStatus,
-  PwrSnapError,
-  Result
+import {
+  MAX_REPAIR_FAILURES_LISTED,
+  type AiRunStatus,
+  type EnrichmentRepairCriteria,
+  type EnrichmentRepairFailure,
+  type EnrichmentRepairFailureSnap,
+  type EnrichmentRepairJob,
+  type EnrichmentRepairStatus,
+  type PwrSnapError,
+  type Result
 } from "@pwrsnap/shared";
 
 /** Most snaps one repair keeps in flight. A connection's own limit
@@ -47,6 +57,9 @@ import type {
 export const MAX_REPAIR_CONCURRENCY = 8;
 /** Longest single sleep while waiting out the pace. */
 export const MAX_PACE_SLICE_MS = 5_000;
+
+/** Longest failure message a job carries. */
+export const MAX_FAILURE_MESSAGE_LENGTH = 300;
 
 /** Enqueue errors that end the job rather than one capture. */
 const STOP_CODES: Record<string, string> = {
@@ -59,15 +72,24 @@ const STOP_CODES: Record<string, string> = {
 export type EnrichmentRepairDeps = {
   listCaptureIds: (criteria: EnrichmentRepairCriteria) => string[];
   statusOf: (captureId: string) => EnrichmentRepairStatus | "other" | "gone";
+  /** Null when the capture's source can be read; otherwise why not, as a
+   *  sentence for the user. Runs before the pace, so an unreadable file
+   *  costs no run and no wait. */
+  checkSource: (captureId: string) => Promise<string | null>;
+  /** What the failure list names a capture by; null when it is gone. */
+  describe: (captureId: string) => EnrichmentRepairFailureSnap | null;
   /** Least time between two starts; read before each one, so a rate-limit
    *  change in Settings applies to the rest of the job. */
   dispatchIntervalMs: () => Promise<number>;
   /** Enqueue one capture outside the live budget. */
   enrich: (captureId: string) => Promise<Result<{ runId: string }, PwrSnapError>>;
   cancelRun: (runId: string) => Promise<void>;
-  /** Resolves with the run's terminal status, or null if `signal` aborts
-   *  first. */
-  waitForRun: (runId: string, signal: AbortSignal) => Promise<AiRunStatus | null>;
+  /** Resolves with the run's terminal status and error, or null if
+   *  `signal` aborts first. */
+  waitForRun: (
+    runId: string,
+    signal: AbortSignal
+  ) => Promise<{ status: AiRunStatus; error: string | null } | null>;
   publish: (job: EnrichmentRepairJob | null) => void;
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   now: () => number;
@@ -89,7 +111,16 @@ type ActiveJob = {
   stopReason: string | null;
 };
 
-type Outcome = { kind: "succeeded" | "failed" | "skipped" } | { kind: "stop"; reason: string };
+type Outcome =
+  | { kind: "succeeded" | "skipped" }
+  | { kind: "failed" | "unreadable"; captureId: string; message: string }
+  | { kind: "stop"; reason: string };
+
+function failureMessage(message: string | null | undefined, fallback: string): string {
+  const text = (message ?? "").trim();
+  if (text === "") return fallback;
+  return text.length > MAX_FAILURE_MESSAGE_LENGTH ? `${text.slice(0, MAX_FAILURE_MESSAGE_LENGTH - 1)}…` : text;
+}
 
 export class EnrichmentRepairRunner {
   private active: ActiveJob | null = null;
@@ -115,7 +146,9 @@ export class EnrichmentRepairRunner {
       processed: 0,
       succeeded: 0,
       failed: 0,
+      unreadable: 0,
       skipped: 0,
+      failures: [],
       inFlight: [],
       waitingUntil: null,
       stopReason: null,
@@ -172,6 +205,15 @@ export class EnrichmentRepairRunner {
         if (status === "gone" || status === "other" || !active.job.criteria.statuses.includes(status)) {
           return { kind: "skipped" };
         }
+        const unreadable = await this.deps.checkSource(captureId);
+        if (signal.aborted) return null;
+        if (unreadable !== null) {
+          return {
+            kind: "unreadable",
+            captureId,
+            message: failureMessage(unreadable, "The snap's file could not be read.")
+          };
+        }
         const outcome = await this.runOne(active, captureId);
         if (signal.aborted) return null;
         // Set here, not when the result is read: the mapper may pull the
@@ -184,14 +226,7 @@ export class EnrichmentRepairRunner {
     try {
       for await (const outcome of runs) {
         if (outcome === null || outcome.kind === "stop" || signal.aborted) continue;
-        this.update(active, {
-          processed: active.job.processed + 1,
-          ...(outcome.kind === "succeeded"
-            ? { succeeded: active.job.succeeded + 1 }
-            : outcome.kind === "skipped"
-              ? { skipped: active.job.skipped + 1 }
-              : { failed: active.job.failed + 1 })
-        });
+        this.update(active, { processed: active.job.processed + 1, ...this.tally(active.job, outcome) });
       }
       if (signal.aborted) return;
       if (active.stopReason !== null) this.finish(active, "stopped", active.stopReason);
@@ -217,7 +252,13 @@ export class EnrichmentRepairRunner {
       const code = dispatched.error.code;
       const stopReason = STOP_CODES[code];
       if (stopReason !== undefined) return { kind: "stop", reason: stopReason };
-      return code === "not_found" ? { kind: "skipped" } : { kind: "failed" };
+      return code === "not_found"
+        ? { kind: "skipped" }
+        : {
+            kind: "failed",
+            captureId,
+            message: failureMessage(dispatched.error.message, "The run could not start.")
+          };
     }
 
     const runId = dispatched.value.runId;
@@ -226,7 +267,51 @@ export class EnrichmentRepairRunner {
     const terminal = await this.deps.waitForRun(runId, signal);
     active.runs.delete(captureId);
     this.update(active, { inFlight: active.job.inFlight.filter((run) => run.captureId !== captureId) });
-    return { kind: terminal === "completed" ? "succeeded" : "failed" };
+    if (terminal?.status === "completed") return { kind: "succeeded" };
+    return {
+      kind: "failed",
+      captureId,
+      message: failureMessage(
+        terminal?.error,
+        terminal?.status === "cancelled" ? "The run was cancelled." : "The run ended without a result."
+      )
+    };
+  }
+
+  /** A failure is still listed when its capture cannot be described. */
+  private describeSafely(captureId: string): EnrichmentRepairFailureSnap | null {
+    try {
+      return this.deps.describe(captureId);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The counters (and failure list) one finished capture moves. */
+  private tally(
+    job: EnrichmentRepairJob,
+    outcome: Exclude<Outcome, { kind: "stop" }>
+  ): Partial<EnrichmentRepairJob> {
+    switch (outcome.kind) {
+      case "succeeded":
+        return { succeeded: job.succeeded + 1 };
+      case "skipped":
+        return { skipped: job.skipped + 1 };
+      case "failed":
+      case "unreadable": {
+        const failure: EnrichmentRepairFailure = {
+          captureId: outcome.captureId,
+          reason: outcome.kind,
+          message: outcome.message,
+          snap: this.describeSafely(outcome.captureId)
+        };
+        const failures =
+          job.failures.length < MAX_REPAIR_FAILURES_LISTED ? [...job.failures, failure] : job.failures;
+        return outcome.kind === "failed"
+          ? { failed: job.failed + 1, failures }
+          : { unreadable: job.unreadable + 1, failures };
+      }
+    }
   }
 
   /** Wait out the pace, then dispatch, one worker at a time. Null when the

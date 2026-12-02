@@ -7,6 +7,7 @@ import {
   repairAppRowState,
   repairAppsToken,
   repairBarSegments,
+  repairFailuresUnlisted,
   repairJobCount,
   repairJobHeadline,
   repairJobRecap,
@@ -140,7 +141,9 @@ describe("job copy", () => {
     processed: 34,
     succeeded: 30,
     failed: 3,
+    unreadable: 0,
     skipped: 1,
+    failures: [],
     concurrency: 2,
     inFlight: [{ captureId: "c", startedAt: "2026-10-07T12:00:30.000Z" }],
     waitingUntil: null,
@@ -168,6 +171,27 @@ describe("job copy", () => {
     expect(repairOutcome({ ...job, state: "completed", total: 0 })).toBe("empty");
     expect(repairOutcome({ ...job, state: "cancelled" })).toBe("cancelled");
     expect(repairOutcome({ ...job, state: "stopped" })).toBe("stopped");
+  });
+
+  test("a snap whose file could not be read is its own result, never a clean finish", () => {
+    const done = { ...job, state: "completed" as const, processed: 128, succeeded: 126, failed: 0, skipped: 0 };
+    // Property: any unreadable snap makes the outcome mixed, whatever else.
+    for (const unreadable of [1, 2, 7]) {
+      const withUnreadable = { ...done, succeeded: 128 - unreadable, unreadable };
+      expect(repairOutcome(withUnreadable)).toBe("mixed");
+      expect(repairJobHeadline(withUnreadable)).toBe("AI re-run done");
+      expect(repairJobCount(withUnreadable)).toBe("128 / 128");
+      expect(repairJobTally(withUnreadable)).toContain(`${unreadable} can't read file`);
+      const seg = repairBarSegments(withUnreadable);
+      expect(seg.unreadable).toBeCloseTo(unreadable / 128);
+      expect(seg.ok + seg.bad + seg.unreadable + seg.skip).toBeCloseTo(1);
+    }
+  });
+
+  test("failures past the listed cap are counted as unlisted", () => {
+    const failure = { captureId: "x", reason: "failed" as const, message: "m", snap: null };
+    expect(repairFailuresUnlisted({ ...job, failed: 3, unreadable: 0, failures: [] })).toBe(3);
+    expect(repairFailuresUnlisted({ ...job, failed: 1, unreadable: 1, failures: [failure, failure] })).toBe(0);
   });
 
   test("the recap reads what the job was asked to do", () => {

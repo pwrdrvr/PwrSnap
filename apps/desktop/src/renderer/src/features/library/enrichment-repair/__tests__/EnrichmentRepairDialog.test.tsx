@@ -37,6 +37,7 @@ let preview: EnrichmentRepairPreview;
 let onJobChange: ReturnType<typeof vi.fn<(job: EnrichmentRepairJob | null) => void>>;
 let onClose: ReturnType<typeof vi.fn<() => void>>;
 let onEnableAi: ReturnType<typeof vi.fn<() => void>>;
+let onShowCapture: ReturnType<typeof vi.fn<(captureId: string) => void>>;
 
 function job(criteria: EnrichmentRepairCriteria, overrides: Partial<EnrichmentRepairJob> = {}): EnrichmentRepairJob {
   return {
@@ -47,7 +48,9 @@ function job(criteria: EnrichmentRepairCriteria, overrides: Partial<EnrichmentRe
     processed: 0,
     succeeded: 0,
     failed: 0,
+    unreadable: 0,
     skipped: 0,
+    failures: [],
     concurrency: 1,
     inFlight: [],
     waitingUntil: null,
@@ -72,6 +75,7 @@ beforeEach(() => {
   onJobChange = vi.fn<(job: EnrichmentRepairJob | null) => void>();
   onClose = vi.fn<() => void>();
   onEnableAi = vi.fn<() => void>();
+  onShowCapture = vi.fn<(captureId: string) => void>();
   Object.defineProperty(window, "pwrsnapApi", {
     configurable: true,
     value: {
@@ -125,6 +129,7 @@ async function mount(
         altModifierLabel: "⌥",
         onJobChange,
         onEnableAi,
+        onShowCapture,
         onClose
       })
     );
@@ -355,6 +360,7 @@ describe("EnrichmentRepairDialog — between views", () => {
           altModifierLabel: "⌥",
           onJobChange,
           onEnableAi,
+          onShowCapture,
           onClose
         })
       );
@@ -375,6 +381,7 @@ describe("EnrichmentRepairDialog — between views", () => {
             altModifierLabel: "⌥",
             onJobChange,
             onEnableAi,
+            onShowCapture,
             onClose
           })
         );
@@ -442,5 +449,55 @@ describe("EnrichmentRepairDialog — outcome", () => {
     await flushPreview();
     expect(onJobChange).toHaveBeenCalledWith(null);
     expect(container.querySelector(".ps-repair-tiles")).not.toBeNull();
+  });
+
+  test("lists which snaps failed or could not be read, and why, and shows one in the Library", async () => {
+    await mount({
+      job: job(ALL_FAILED, {
+        ...finished,
+        state: "completed",
+        succeeded: 38,
+        failed: 1,
+        unreadable: 2,
+        skipped: 1,
+        failures: [
+          {
+            captureId: "cap-unreadable",
+            reason: "unreadable",
+            message: "The image could not be read from its .pwrsnap file.",
+            snap: { kind: "image", capturedAt: "2026-10-07T11:00:00.000Z", appName: "Safari", windowTitle: "Docs" }
+          },
+          {
+            captureId: "cap-failed",
+            reason: "failed",
+            message: "Model timed out.",
+            snap: { kind: "video", capturedAt: "2026-10-07T11:05:00.000Z", appName: null, windowTitle: null }
+          }
+        ]
+      })
+    });
+    expect(container.textContent).toContain("2 can't read file");
+    expect(container.textContent).toContain("had a file PwrSnap could not read");
+    expect(container.querySelector(".ps-repair-fails__list")).toBeNull();
+
+    const toggle = button("Show which 3 snaps and why");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".ps-repair-fail")];
+    expect(rows.map((row) => row.querySelector(".ps-repair-fail__reason")?.textContent)).toEqual([
+      "Can't read file",
+      "Failed again"
+    ]);
+    expect(rows[0]!.textContent).toContain("Safari · screenshot");
+    expect(rows[0]!.textContent).toContain("The image could not be read from its .pwrsnap file.");
+    expect(rows[1]!.textContent).toContain("recording");
+    expect(rows[1]!.textContent).toContain("Model timed out.");
+    // One of the three was past what the job listed.
+    expect(container.querySelector(".ps-repair-fails__more")?.textContent).toContain("1 more snap");
+
+    await act(async () => rows[0]!.click());
+    expect(onShowCapture).toHaveBeenCalledWith("cap-unreadable");
   });
 });

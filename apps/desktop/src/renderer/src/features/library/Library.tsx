@@ -3669,6 +3669,36 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     [runLatestTimelineJump, setActiveSetMemberId, viewDispatch]
   );
 
+  // A snap the AI re-run lists as failed: show it in the grid, selected,
+  // with the Info tab open (where its AI status lives). Fetched by id
+  // because it may be far outside the loaded window.
+  const showRepairFailure = useCallback(
+    (captureId: string): void => {
+      setEnrichmentRepair(null);
+      void (async () => {
+        const result = await dispatch("library:byId", { id: captureId });
+        if (!result.ok || result.value === null || result.value.deleted_at !== null) return;
+        retainOpenedRecord(result.value);
+        const cur = viewRef.current;
+        if (cur.kind === "focus") {
+          viewDispatch({ type: "CLOSE_FOCUS" });
+        } else if (cur.kind === "reel") {
+          viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
+        }
+        if (!dayIdGroupsRef.current.flat().includes(captureId)) {
+          activeFilterRef.current = initialLibraryFilter;
+          setActiveFilter(initialLibraryFilter);
+          setSearchQuery("");
+          setFamilyFilterId(null);
+        }
+        setGridActiveTab("info");
+        viewDispatch({ type: "SELECT_IN_GRID", recordId: captureId }, { history: "replace" });
+        cartJumpTargetRef.current = captureId;
+      })();
+    },
+    [retainOpenedRecord, viewDispatch]
+  );
+
   // Family tab ▸ a family: show it in the grid.
   const filterToFamily = useCallback(
     (familyId: string): void => {
@@ -5944,6 +5974,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           altModifierLabel={altModifierLabel}
           onJobChange={setEnrichmentRepairJob}
           onEnableAi={toggleAiEnabled}
+          onShowCapture={showRepairFailure}
           onClose={() => setEnrichmentRepair(null)}
         />
       ) : enrichmentRepairJob !== null ? (

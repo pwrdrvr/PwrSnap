@@ -318,7 +318,7 @@ async function rematerializeBundleSource(
 ): Promise<void> {
   // Lazy import to avoid a top-of-module dependency on bundle-store
   // (and the yauzl/sharp surface it pulls in) just for the cold path.
-  const { readSourceFromBundle } = await import("./bundle-store");
+  const { BundleSourceMissingError, readSourceFromBundle } = await import("./bundle-store");
 
   // v2 stores sources at `sources/<sha>.png`, keyed by content hash.
   // The original capture's source bytes match `captures.sha256`.
@@ -327,7 +327,19 @@ async function rematerializeBundleSource(
       `source-store: cannot re-extract source for ${record.id} — record.sha256 missing`
     );
   }
-  const bytes = await readSourceFromBundle(record.bundlePath, record.sha256);
+  let bytes: Buffer;
+  try {
+    bytes = await readSourceFromBundle(record.bundlePath, record.sha256);
+  } catch (cause) {
+    // The row's hash may name a base no layer uses (see
+    // capture-base-source-repair.ts). Re-read under the hash the layers
+    // do use; anything else is a real miss.
+    if (!(cause instanceof BundleSourceMissingError)) throw cause;
+    const { repairCaptureBaseSourceSha } = await import("./capture-base-source-repair");
+    const healed = repairCaptureBaseSourceSha(record.id);
+    if (healed === null) throw cause;
+    bytes = await readSourceFromBundle(record.bundlePath, healed);
+  }
 
   // Atomic write — concurrent compose() calls reading the same path
   // never see a partial file. Shared protocol — see writeSourceCacheAtomic.

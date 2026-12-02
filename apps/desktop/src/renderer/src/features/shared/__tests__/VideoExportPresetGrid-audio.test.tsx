@@ -167,7 +167,28 @@ describe("VideoExportPresetGrid MP4 audio toggles", () => {
     expect(onToggle).toHaveBeenCalledWith("microphone", true);
   });
 
-  test("Turn on enables both tracks when Mic and System audio are both recorded and off", () => {
+  test("Turn on uses atomic onSetTracks when available to enable both tracks in one patch", () => {
+    const onToggle = vi.fn();
+    const onSetTracks = vi.fn();
+    const el = render(
+      control({
+        recorded: { microphone: true, systemAudio: true },
+        kept: { microphone: false, systemAudio: false },
+        onToggle,
+        onSetTracks
+      })
+    );
+
+    const warning = el.querySelector('[data-testid="psl-copy-audio-warning"]');
+    expect(warning?.textContent).toContain("Mic & System audio are OFF — MP4 exports muted");
+
+    act(() => (warning!.querySelector("button") as HTMLButtonElement).click());
+    expect(onSetTracks).toHaveBeenCalledTimes(1);
+    expect(onSetTracks).toHaveBeenCalledWith({ microphone: true, systemAudio: true });
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  test("Turn on falls back to onToggle when onSetTracks is omitted", () => {
     const onToggle = vi.fn();
     const el = render(
       control({
@@ -178,8 +199,6 @@ describe("VideoExportPresetGrid MP4 audio toggles", () => {
     );
 
     const warning = el.querySelector('[data-testid="psl-copy-audio-warning"]');
-    expect(warning?.textContent).toContain("Mic & System audio are OFF — MP4 exports muted");
-
     act(() => (warning!.querySelector("button") as HTMLButtonElement).click());
     expect(onToggle.mock.calls).toEqual([
       ["microphone", true],

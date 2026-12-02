@@ -231,6 +231,13 @@ function Mp4ExcludedAudioCallout({
   });
   if (warning === null) return null;
   const handleTurnOn = (): void => {
+    if (control.onSetTracks !== undefined) {
+      control.onSetTracks({
+        ...(warning.excludedMicrophone ? { microphone: true } : {}),
+        ...(warning.excludedSystemAudio ? { systemAudio: true } : {})
+      });
+      return;
+    }
     if (warning.excludedMicrophone) control.onToggle("microphone", true);
     if (warning.excludedSystemAudio) control.onToggle("systemAudio", true);
   };

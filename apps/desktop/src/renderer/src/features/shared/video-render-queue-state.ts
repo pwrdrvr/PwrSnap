@@ -353,7 +353,14 @@ export function renderQueueReducer(
       if (existingIndex >= 0) {
         const existing = state.jobs[existingIndex]!;
         if ((isRenderJobActive(existing) && !existing.cancelling) || existing.status === "ready") {
-          return state.dismissed ? { ...state, dismissed: false } : state;
+          if (existingIndex === 0) {
+            return state.dismissed ? { ...state, dismissed: false } : state;
+          }
+          // Promote the coalesced job to the front so compact toast focus
+          // switches to the job the user just asked for (e.g. "Render with audio"
+          // matching an already-ready with-audio render behind a muted job).
+          const jobs = [existing, ...state.jobs.filter((_, idx) => idx !== existingIndex)];
+          return { ...state, jobs, dismissed: false };
         }
         const restarted: RenderQueueJob = {
           ...existing,
@@ -375,7 +382,7 @@ export function renderQueueReducer(
           actionFeedback: null,
           updatedAt: request.now
         };
-        const jobs = state.jobs.map((job, idx) => (idx === existingIndex ? restarted : job));
+        const jobs = [restarted, ...state.jobs.filter((_, idx) => idx !== existingIndex)];
         return { ...state, jobs, dismissed: false };
       }
 

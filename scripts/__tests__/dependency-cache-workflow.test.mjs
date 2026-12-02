@@ -82,6 +82,16 @@ describe("CI dependency cache contract", () => {
       expect(target).toContain(`needs: [changes, ${producer}]`);
       expect(target.match(/^    runs-on: (.+)$/m)?.[1]).toBe(source.match(/^    runs-on: (.+)$/m)?.[1]);
       expect(policy(target)).toEqual(policy(source));
+      if (producer === "windows-install-deps") {
+        const sibling = consumer === "windows" ? "windows_e2e" : "windows";
+        expect(source).toContain("outputs.windows == 'true' && needs.changes.outputs.windows_e2e == 'true'");
+        expect(source).toContain("with: &windows-populate-inputs");
+        expect(target).toContain("with: *windows-populate-inputs");
+        expect(target).toContain("id: local-deps\n        if: needs.windows-install-deps.result == 'skipped'");
+        expect(target).toContain("if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'");
+        expect(target).toContain("outputs." + sibling + " == 'false' && needs.windows-install-deps.result == 'skipped'");
+        expect(target).toContain("outputs." + sibling + " == 'true' && needs.windows-install-deps.result == 'success'");
+      }
       expect(target).toContain("cache-mode: restore");
       expect(target).toContain('PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"');
     }
@@ -175,15 +185,29 @@ describe("CI dependency cache contract", () => {
 describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () => {
   const script = jobs["desktop-e2e-result"].match(/        run: \|\n([\s\S]*)$/)[1]
     .replace(/^          /gm, "");
+  const docs = {
+    CODE_SELECTED: "false", LINUX_SELECTED: "false", MACOS_SELECTED: "false",
+    WINDOWS_SELECTED: "false", WINDOWS_UNIT_SELECTED: "false", INSTALL_RESULT: "skipped",
+    WINDOWS_INSTALL_RESULT: "skipped", LINT_RESULT: "skipped", BUILD_RESULT: "skipped", TEST_RESULT: "skipped",
+    LINUX_RESULT: "skipped", MACOS_RESULT: "skipped", WINDOWS_RESULT: "skipped", WINDOWS_UNIT_RESULT: "skipped",
+  };
+  test("runs even when the classifier fails or selects documentation only", () => {
+    expect(jobs["desktop-e2e-result"]).toMatch(/^    if: always\(\)$/m);
+  });
   const scenarios = [
+    ["docs-only skips", docs, 0],
+    ["unexpected docs-only job failure", { ...docs, TEST_RESULT: "failure" }, 1],
     ["all platforms pass", {}, 0],
+    ["both Windows consumers omitted", { WINDOWS_UNIT_SELECTED: "false", WINDOWS_UNIT_RESULT: "skipped",
+      WINDOWS_SELECTED: "false", WINDOWS_RESULT: "skipped", WINDOWS_INSTALL_RESULT: "skipped" }, 0],
     ["classifier failed", { CLASSIFIED: "failure" }, 1],
     ...["LINUX", "MACOS", "WINDOWS", "WINDOWS_UNIT"].flatMap((os) =>
       ["success", "skipped", "cancelled", "failure", ""].map((result) => [
-        os + " outside scope, " + result, { [os + "_SELECTED"]: "false", [os + "_RESULT"]: result }, result === "skipped" ? 0 : 1
+        os + " outside scope, " + result, { [os + "_SELECTED"]: "false", [os + "_RESULT"]: result,
+          ...(os.startsWith("WINDOWS") ? { WINDOWS_INSTALL_RESULT: "skipped" } : {}) }, result === "skipped" ? 0 : 1
       ])
     ),
-    ...["LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT", "WINDOWS_UNIT_RESULT"].flatMap((platform) =>
+    ...["LINT_RESULT", "BUILD_RESULT", "TEST_RESULT", "INSTALL_RESULT", "WINDOWS_INSTALL_RESULT", "LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT", "WINDOWS_UNIT_RESULT"].flatMap((platform) =>
       ["failure", "skipped", "cancelled", ""].map((result) => [
         `${platform} is ${result || "missing"}`, { [platform]: result }, 1
       ])
@@ -196,7 +220,9 @@ describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () =
       const result = spawnSync("bash", ["-c", script], {
         env: {
           ...process.env,
-          CLASSIFIED: "success", WINDOWS_UNIT_SELECTED: "true", WINDOWS_UNIT_RESULT: "success",
+          CLASSIFIED: "success", CODE_SELECTED: "true", INSTALL_RESULT: "success",
+          WINDOWS_INSTALL_RESULT: "success", LINT_RESULT: "success", BUILD_RESULT: "success", TEST_RESULT: "success",
+          WINDOWS_UNIT_SELECTED: "true", WINDOWS_UNIT_RESULT: "success",
           LINUX_SELECTED: "true", MACOS_SELECTED: "true", WINDOWS_SELECTED: "true",
           LINUX_RESULT: "success",
           MACOS_RESULT: "success",

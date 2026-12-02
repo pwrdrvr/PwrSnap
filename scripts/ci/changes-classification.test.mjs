@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { expect, it, vi } from "vitest";
-import { portableRendererSpecs } from "../../apps/desktop/playwright.config.ts";
+import { portableRendererSpecs, stillEditorSpecs } from "../../apps/desktop/playwright.config.ts";
 import { classify, scopeEvent } from "./change-scope.mjs";
 import { unitSelection } from "./run-unit-selection.mjs";
 import { expectedSlices } from "./flake-report.mjs";
@@ -42,7 +42,7 @@ it("narrows only reviewed PR inputs and keeps deleted paths and unknown helpers 
   const visual = "apps/desktop/e2e/visual-regression.spec.ts";
   const plan = (path, status = "M", pullRequest = true) => classify([{ path, status }], { pullRequest });
   expect(plan(renderer)).toMatchObject({ related: [renderer], e2e_selection: "renderer", ffmpeg: false });
-  expect(plan(renderer, "M", false)).toMatchObject({ related: [], e2e_selection: "full" });
+  expect(plan(renderer, "M", false)).toMatchObject({ related: [], e2e_selection: "renderer" });
   expect(plan(spec).e2e_selection).toEqual(["editor-crop-clip.spec.ts", "smoke.spec.ts"]);
   expect(plan("apps/desktop/e2e/smoke.spec.ts").e2e_selection).toBe("full");
   expect(plan(spec, "D").e2e_selection).toBe("full");
@@ -82,9 +82,9 @@ it("compares actual Git trees, including both ends of a rename, with full covera
     writeFileSync(join(dir, "docs/guide.md"), "changed\n");
     git(["-c", "commit.gpgSign=false", "commit", "-qam", "docs"]);
     const after = git(["rev-parse", "HEAD"]);
-    const push = (event, ref = "refs/heads/main") => scopeEvent(event, "push", ref, after, git);
+    const push = (event, ref = "refs/heads/main") => scopeEvent({ forced: false, ...event }, "push", ref, after, git);
     expect(push({ before: head, after }).code).toBe(false);
-    for (const plan of [push({ before: "a".repeat(40), after }), push({ before: head, after, forced: true }),
+    for (const plan of [push({ before: "a".repeat(40), after }), push({ before: head, after, forced: true }), push({ before: head, after, forced: undefined }),
       push({ before: head, after }, "refs/heads/releases/v1"), check({ ...pr, labels: [{ name: "ci:full" }] }),
       check({ ...pr, head: { sha: base } }), scopeEvent({}, "workflow_dispatch", "", after, git)]) {
       expect(plan).toEqual(classify([]));
@@ -98,7 +98,7 @@ it("compares actual Git trees, including both ends of a rename, with full covera
     git(["mv", "docs/guide.md", "docs/renamed.md"]);
     git(["-c", "commit.gpgSign=false", "commit", "-qm", "rename checked target"]);
     const removal = git(["rev-parse", "HEAD"]);
-    expect(scopeEvent({ before: beforeRemoval, after: removal }, "push", "refs/heads/main", removal, git)).toMatchObject({
+    expect(scopeEvent({ before: beforeRemoval, after: removal, forced: false }, "push", "refs/heads/main", removal, git)).toMatchObject({
       code: true, windows: true, linux_e2e: false, macos_e2e: false, windows_e2e: false, transport: false,
     });
   } finally {
@@ -184,5 +184,91 @@ it("keeps system clipboard and native keyboard modifier cases on their host plat
   for (const name of portableRendererSpecs) {
     const source = readFileSync("apps/desktop/e2e/" + name + ".spec.ts", "utf8");
     expect(source, name).not.toMatch(/\bclipboard\.|ControlOrMeta\+|Meta\+|\baccel\(\)/);
+  }
+});
+
+it("chooses native coverage by all changed inputs on verified PRs and main", () => {
+  const model = "apps/desktop/src/renderer/src/features/burst/burst-review-model.ts";
+  const view = "apps/desktop/src/renderer/src/features/library/Library.tsx";
+  const viewTest = view.replace(".tsx", ".test.tsx");
+  const toolTest = "apps/desktop/scripts/ensure-electron-runtime.test.mjs";
+  for (const pullRequest of [false, true]) {
+    const plan = (...paths) => classify(paths.map((path) => ({ path, status: "M" })), { pullRequest });
+    for (const paths of [[model], [model, viewTest], [viewTest]]) {
+      expect(plan(...paths)).toMatchObject({ windows: false, macos_e2e: false, windows_e2e: false,
+        linux_e2e: paths.includes(model) });
+    }
+    expect(plan(view, viewTest)).toMatchObject({ windows: false, macos_e2e: true, windows_e2e: true, e2e_selection: "renderer" });
+    expect(plan(view, toolTest)).toMatchObject({ windows: true, macos_e2e: true, windows_e2e: true });
+    const suites = plan(toolTest);
+    expect(unitSelection(suites.related, suites.unit_scope)).toMatchObject({ mode: "suites", args: ["run", "--config", "vitest.workspace.ts", toolTest] });
+    expect(suites).toMatchObject({ windows: true, macos_e2e: false, windows_e2e: false, linux_e2e: false });
+    for (const name of ["native-apple-search-text", "app-icon", "unknown"]) {
+      expect(plan("apps/desktop/scripts/" + name + ".test.mjs")).toMatchObject({
+        windows: true, linux_e2e: true, macos_e2e: true, windows_e2e: true, related: [],
+      });
+    }
+    for (const checkpoint of [".github/workflows/ci.yml", "scripts/ci/run-unit-selection.mjs"]) {
+      expect(plan(checkpoint, model)).toEqual(classify([]));
+    }
+    expect(plan("apps/desktop/src/main/clipboard/write.ts", model)).toMatchObject({
+      windows: true, linux_e2e: true, macos_e2e: true, windows_e2e: true, e2e_selection: "full"
+    });
+  }
+});
+
+it("keeps native video integrations and defaults to native coverage for unreviewed specs", () => {
+  const files = readdirSync("apps/desktop/e2e").filter((name) => name.endsWith(".spec.ts"));
+  const omitted = stillEditorSpecs.map((name) => name + ".spec.ts");
+  expect(omitted.every((name) => files.includes(name))).toBe(true);
+  expect(omitted.every((name) => name === "editor.spec.ts" || name.startsWith("editor-"))).toBe(true);
+  for (const path of ["CHANGELOG.md", "apps/desktop/package.json"]) {
+    expect(classify([{ path, status: "M" }])).toEqual(classify([]));
+  }
+  const inputs = ["packages/shared/src/video-segments.ts", "apps/desktop/src/renderer/src/features/library/VideoStage.tsx"];
+  const plan = (files) => classify(files.map((path) => ({ path, status: "M" })));
+  expect(plan(inputs)).toMatchObject({ windows: true, linux_e2e: true, macos_e2e: true, windows_e2e: true,
+    ffmpeg: true, e2e_selection: "video-edit" });
+  expect(plan([...inputs, "apps/desktop/src/main/recording/recording-exporter.ts"]).e2e_selection).toBe("full");
+});
+
+it("keeps every editor spec that exercises the system clipboard on native video-edit runs", () => {
+  for (const name of stillEditorSpecs) {
+    const source = readFileSync("apps/desktop/e2e/" + name + ".spec.ts", "utf8");
+    expect(source, name).not.toMatch(/\bclipboard\.|capture:pasteFromClipboard/);
+  }
+});
+
+it("schedules the native decoded-frame oracle for changes to the preview frame step", () => {
+  const path = "apps/desktop/src/renderer/src/features/shared/video-range.ts";
+  for (const pullRequest of [true, false]) {
+    expect(classify([{ path, status: "M" }], { pullRequest })).toMatchObject({
+      macos_e2e: true, windows_e2e: true, e2e_selection: "video-edit",
+    });
+  }
+  expect(stillEditorSpecs).not.toContain("recording-flow");
+});
+
+it("adding a renderer path preserves every already-selected native spec", () => {
+  const features = "apps/desktop/src/renderer/src/features/";
+  const paths = ["library/VideoStage.tsx", "burst/burst-review-model.ts", "library/Library.tsx",
+    "shared/video-range.ts", "shared/__tests__/video-range.test.ts"].map((file) => features + file);
+  const all = readdirSync("apps/desktop/e2e").filter((file) => file.endsWith(".spec.ts"))
+    .map((file) => file.slice(0, -".spec.ts".length));
+  const excluded = { full: [], renderer: portableRendererSpecs, "video-edit": stillEditorSpecs };
+  const inventory = (plan, job) => new Set(plan[job] ? all.filter((name) => !excluded[plan.e2e_selection].includes(name)) : []);
+  for (const pullRequest of [true, false]) {
+    const plan = (files) => classify(files.map((path) => ({ path, status: "M" })), { pullRequest });
+    for (let mask = 1; mask < 2 ** paths.length; mask++) {
+      const changed = paths.filter((_, index) => mask & (1 << index));
+      const before = plan(changed);
+      for (const added of paths.filter((path) => !changed.includes(path))) {
+        const after = plan([...changed, added]);
+        for (const job of ["macos_e2e", "windows_e2e"]) {
+          const lost = inventory(before, job).difference(inventory(after, job));
+          expect([...lost], job + ": " + changed.join(", ") + " + " + added).toEqual([]);
+        }
+      }
+    }
   }
 });

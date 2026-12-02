@@ -21,13 +21,21 @@ export const portableRendererSpecs = [
   "library-day-header-overlap", "library-layers-panel", "library-right-rail",
   "library-seeded-thumbnails", "library-select-all-chrome"
 ];
+// Video edits still exercise every native integration scenario. These cases
+// exclusively edit still images. Unlisted and newly added specs run everywhere.
+export const stillEditorSpecs = [
+  "editor", "editor-activity-bar", "editor-border-outline", "editor-crop-clip",
+  "editor-crop-drag", "editor-crop-hide", "editor-drag-undo", "editor-file-drop",
+  "editor-history-crop-roundtrip", "editor-shape-tool",
+  "editor-sticky-tool", "editor-text-outline", "editor-tool-styles",
+  "editor-v2-capture-open", "editor-v2-edit-undo-redo",
+];
 const selection = process.env.PWRSNAP_E2E_SELECTION ?? "full";
 const testIgnore = skipLinuxVisualRegression ? ["**/visual-regression.spec.ts"] : [];
-const filterPortableSpecs = selection === "renderer" && process.platform !== "linux";
-if (filterPortableSpecs) {
-  testIgnore.push(...portableRendererSpecs.map((name) => "**/" + name + ".spec.ts"));
-}
-const selectedSpecs: string[] | undefined = selection === "full" || selection === "renderer"
+const nativeExclusions = selection === "video-edit" ? stillEditorSpecs : selection === "renderer" ? portableRendererSpecs : [];
+const filterNative = nativeExclusions.length > 0 && process.platform !== "linux";
+if (filterNative) testIgnore.push(...nativeExclusions.map((name) => "**/" + name + ".spec.ts"));
+const selectedSpecs: string[] | undefined = selection === "full" || nativeExclusions.length > 0
   ? undefined : JSON.parse(selection);
 if (selectedSpecs && (!Array.isArray(selectedSpecs) || !selectedSpecs.length ||
     !selectedSpecs.every((name) => typeof name === "string" && /^[\w-]+\.spec\.ts$/.test(name)))) {
@@ -36,7 +44,7 @@ if (selectedSpecs && (!Array.isArray(selectedSpecs) || !selectedSpecs.length ||
 
 export default defineConfig({
   testDir: "./e2e",
-  metadata: { ciSelection: selectedSpecs ? "specs" : filterPortableSpecs ? "renderer" : "full" },
+  metadata: { ciSelection: selectedSpecs ? "specs" : filterNative ? selection : "full" },
   testIgnore,
   ...(selectedSpecs ? { testMatch: selectedSpecs.map((name) => "**/" + name) } : {}),
   fullyParallel: false,

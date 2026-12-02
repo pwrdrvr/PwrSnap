@@ -17,26 +17,31 @@ If another label changes workflow behavior, document it here in the same change.
 Both classifiers diff the checked-out PR merge against its verified base parent.
 On main they compare the push's before and after commits. Git reports renames
 as deletions and additions. Missing history, forced pushes, release branches
-and manual dispatches select full coverage.
+and manual dispatches select full coverage. CI changes and main pushes touching
+the changelog or desktop manifest also select the full matrix.
 
 | Change | Validation |
 |---|---|
 | Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, shipped changelog, distribution runbooks and manifests used by tests also select the app checks. Removing a local target linked from a release README selects unit coverage. |
-| App unit tests only | Lint, build, Linux and Windows units, Windows clipboard smoke. |
+| Unit tests only | Renderer suites run on Linux. Main, preload and shared suites keep Windows coverage. Edits confined to the three reviewed Electron runtime-cache test suites run the named files on Linux and Windows. Other script suites retain full discovery and native E2E. |
 | Ordinary app TypeScript or renderer CSS on a PR | Vitest import-related tests plus source-reading guards. Deletes, unfamiliar inputs and oversized selections run the full workspace. Main runs full units for product changes. |
-| Renderer-only PR | Full Linux E2E. macOS and Windows retain platform-specific checks, including clipboard, keyboard shortcuts and macOS visual regression. Portable editor/library specs run on Linux. |
-| Edits to individual E2E specs on a PR | Each host runs the changed specs alongside the smoke spec, so edits to platform guards take effect in the same PR. Linux omits its disabled visual golden suite. Changes to the smoke spec, fixtures or config select the full suite. |
+| Renderer-only PR or main push | Linux lint, build, units and full E2E. For reviewed view-state calculations, Linux covers the change. Other renderer sources select native E2E. macOS and Windows retain platform-specific checks, including clipboard, keyboard shortcuts and macOS visual regression. Portable editor/library specs run on Linux. |
+| Video timeline and shared segment math | Linux runs all E2E. macOS and Windows omit the listed still-image editor scenarios and retain recording, capture, permissions, clipboard, export and visual checks wherever supported. Changes to the preview frame step select native video checks. Mixing video-edit and other renderer runtime sources selects full E2E. Shared code keeps Windows build and units. |
+| Edits to individual E2E specs | Each host runs the changed specs alongside the smoke spec, so edits to platform guards take effect in the same PR. Linux omits its disabled visual golden suite. Changes to the smoke spec, fixtures or config select the full suite. |
 | Known macOS or Windows helper sources only | E2E on the owning platform. Unknown helpers and shared runtime changes select all platforms. |
 | Native transport | The Rust format, Clippy and lifecycle matrix runs for crate/build configuration and unknown top-level changes. |
 
 The required Desktop E2E check compares each platform's job result with the
-classifier's selection and also gates the Windows lint/build/unit job. Missing
+classifier's selection and verifies Linux lint/build/test, Windows lint/build/unit,
+and the selected dependency producers. Missing
 selected jobs fail. The retry report expects the same selected slices.
 
 ## Dependency caches
 
 `ci.yml` uses configure-nodejs completed pnpm trees: `install-deps` populates
-Linux, and `windows-install-deps` populates Windows. Their consumers require an
+Linux, and `windows-install-deps` populates Windows when both Windows jobs are
+selected. A sole Windows consumer populates or restores its own tree using the
+same action and key. Consumers of a dedicated producer require an
 exact restore and disable pnpm's implicit dependency verification. A missing or
 incompatible tree fails instead of installing. Each producer runs the normal
 frozen install, including Electron setup and lifecycle scripts. Native helpers

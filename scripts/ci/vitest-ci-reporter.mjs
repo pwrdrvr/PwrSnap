@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { unitCompletionProblems } from "./retry-failures.mjs";
+import { sameTestIds, unitCompletionProblems } from "./retry-failures.mjs";
 
 const maxLoggedFailures = 20;
 
@@ -43,6 +43,7 @@ function testKey(module, id) {
 // Keep this report separate from the JSON timings report and from console logs.
 export default class CiRetryReporter {
   loggedFailures = 0;
+  requestedSuitesMatch = true;
   planned = [];
   finished = [];
   collected = [];
@@ -58,6 +59,10 @@ export default class CiRetryReporter {
     // Vitest announces the full workspace here, then applies the configured
     // sequencer's shard inside the pool. Use that same selection so the
     // completeness check covers this lane rather than every lane.
+    if (process.env.PWRSNAP_UNIT_SELECTION === "suites") {
+      const files = specifications.map((spec) => path.relative(process.cwd(), spec.moduleId).split(path.sep).join("/"));
+      this.requestedSuitesMatch = sameTestIds(JSON.parse(process.env.PWRSNAP_RELATED_FILES), files);
+    }
     const selected = this.context.config.shard
       ? await new this.context.config.sequence.sequencer(this.context).shard([...specifications])
       : specifications;
@@ -130,10 +135,11 @@ export default class CiRetryReporter {
     mkdirSync(path.dirname(destination), { recursive: true });
     const completedModules = new Set(this.finished);
     const problems = unitCompletionProblems({ reason, planned: this.planned, finished: this.finished, modules: suites, collected: this.collected });
+    if (!this.requestedSuitesMatch) problems.push("Discovered suites differ from the requested files");
     const selection = process.env.PWRSNAP_WINDOWS_NATIVE_CLIPBOARD_SMOKE === "1" ? { mode: "native-clipboard-smoke" }
       : process.env.PWRSNAP_UNIT_SELECTION
         ? { ...JSON.parse(process.env.PWRSNAP_UNIT_SCOPE ?? "{}"), mode: process.env.PWRSNAP_UNIT_SELECTION } : { mode: "unknown" };
-    if (selection.mode === "related" || selection.mode === "native-clipboard-smoke") {
+    if (selection.mode === "related" || selection.mode === "suites" || selection.mode === "native-clipboard-smoke") {
       const files = this.planned.map((key) => path.relative(process.cwd(), JSON.parse(key)[1]).split(path.sep).join("/"));
       selection.files = [...new Set(files)].sort();
     }

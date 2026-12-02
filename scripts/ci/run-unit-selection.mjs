@@ -6,6 +6,7 @@ import { isCliEntrypoint } from "../lib/cli-entrypoint.mjs";
 export function unitSelection(files, scope = { changedInputs: files.length }) {
   const fullArgs = ["run", "--config", "vitest.workspace.ts"];
   if (!files.length) return { ...scope, mode: scope.reason ? "full-fallback" : "full", args: fullArgs };
+  if (scope.exactSuites) return { ...scope, mode: "suites", args: [...fullArgs, ...files] };
   const selection = testArguments(files);
   if (selection[2] !== "related") return { ...scope, mode: "full-fallback", reason: "unsupported-input", args: fullArgs };
   // Use Node directly to bypass cmd.exe's 8191-character limit. Leave room

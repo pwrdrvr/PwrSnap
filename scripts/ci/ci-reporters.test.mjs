@@ -66,6 +66,24 @@ describe("CI completion reporters", () => {
     }
   });
 
+  it("rejects an exact-suite filter that discovered a different inventory", async () => {
+    vi.stubEnv("PWRSNAP_UNIT_SELECTION", "suites");
+    const file = "apps/desktop/scripts/staged-pnpm-config.test.mjs";
+    const spec = { moduleId: path.resolve(file), project: { name: "desktop-main" } };
+    for (const expected of [[file], [], [file, "missing.test.mjs"]]) {
+      vi.stubEnv("PWRSNAP_RELATED_FILES", JSON.stringify(expected));
+      const reporter = new VitestReporter();
+      reporter.onInit({ config: {} });
+      await reporter.onTestRunStart([spec]);
+      const module = { ...spec, errors: () => [], children: { allSuites: () => [], allTests: () => [] } };
+      reporter.onTestModuleCollected(module);
+      reporter.onTestModuleEnd(module);
+      const destination = reportFile();
+      reporter.onTestRunEnd([module], [], "passed");
+      expect(JSON.parse(readFileSync(destination, "utf8")).complete).toBe(expected.length === 1);
+    }
+  });
+
   it("distinguishes intentional Playwright skips from tests that never ran", () => {
     for (const [outcome, expectedStatus, results, complete] of [
       ["expected", "passed", [{ status: "passed" }], true],

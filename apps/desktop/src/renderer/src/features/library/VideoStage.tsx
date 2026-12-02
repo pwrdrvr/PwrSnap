@@ -248,6 +248,7 @@ export function VideoStage({
   const splitTrailRef = useRef<{ prev: number | null; last: number | null }>({ prev: null, last: null });
   const auditionStopRef = useRef<number | null>(null);
   const auditionSpansRef = useRef<readonly VideoRange[] | null>(null);
+  const [auditioning, setAuditioning] = useState(false);
   const lastAuditionRef = useRef<{ cutStart: number; cutEnd: number; stopSec: number } | null>(null);
   const shuttleRef = useRef<{ direction: -1 | 1; rate: number; raf: number; last: number } | null>(
     null
@@ -322,8 +323,12 @@ export function VideoStage({
   // still gets it; anything hand-trimmed falls to the wrap + the
   // `ended` recovery below.
   //
-  // And never with cuts: the element's loop plays straight through them.
-  const nativeLoop = loopInRange && !hasCuts && range.start <= 0 && range.end >= durationSec;
+  // And never with cuts or an active join/filler audition: the element's
+  // native loop plays straight through cuts and wraps at EOF without firing
+  // `ended`, preventing an audition near the end of an uncut clip from
+  // auto-stopping.
+  const nativeLoop =
+    !auditioning && loopInRange && !hasCuts && range.start <= 0 && range.end >= durationSec;
   const nativeLoopRef = useRef(nativeLoop);
   nativeLoopRef.current = nativeLoop;
 
@@ -393,22 +398,26 @@ export function VideoStage({
     [durationSec, playhead]
   );
 
+  const clearAudition = useCallback((): void => {
+    auditionStopRef.current = null;
+    auditionSpansRef.current = null;
+    setAuditioning(false);
+  }, []);
+
   const seek = useCallback(
     (sec: number, options?: { reveal?: boolean }): void => {
-      auditionStopRef.current = null;
-      auditionSpansRef.current = null;
+      clearAudition();
       const el = videoRef.current;
       const t = roundTime(clampTime(sec, durationSec));
       if (el !== null) el.currentTime = t;
       publishTime(t);
       if (options?.reveal === true) revealInTimeline(t, 0.5);
     },
-    [durationSec, publishTime, revealInTimeline]
+    [clearAudition, durationSec, publishTime, revealInTimeline]
   );
 
   const pause = useCallback((): void => {
-    auditionStopRef.current = null;
-    auditionSpansRef.current = null;
+    clearAudition();
     stopShuttle();
     const el = videoRef.current;
     if (el !== null) {
@@ -417,11 +426,10 @@ export function VideoStage({
     }
     setPlaying(false);
     settleTime();
-  }, [settleTime, stopShuttle]);
+  }, [clearAudition, settleTime, stopShuttle]);
 
   const play = useCallback((): void => {
-    auditionStopRef.current = null;
-    auditionSpansRef.current = null;
+    clearAudition();
     stopShuttle();
     const el = videoRef.current;
     if (el === null) return;
@@ -441,7 +449,7 @@ export function VideoStage({
     el.playbackRate = 1;
     settleTime();
     void el.play().catch(() => undefined);
-  }, [settleTime, stopShuttle]);
+  }, [clearAudition, settleTime, stopShuttle]);
 
   /** Audition the active or nearest cut join: plays 1.5 s of kept audio
    *  leading into the cut, skips across the cut, plays 1.5 s after, and
@@ -468,17 +476,18 @@ export function VideoStage({
     const stop = roundTime(clampTime(win.stopSec, durationSec));
     auditionStopRef.current = stop;
     auditionSpansRef.current = null;
+    setAuditioning(true);
     lastAuditionRef.current = { cutStart: cut.start, cutEnd: cut.end, stopSec: stop };
     if (el.error) el.load();
+    el.loop = false;
     el.currentTime = start;
     el.playbackRate = 1;
     publishTime(start);
     revealInTimeline(cut.start, 0.5);
     void el.play().catch(() => {
-      auditionStopRef.current = null;
-      auditionSpansRef.current = null;
+      clearAudition();
     });
-  }, [durationSec, publishTime, revealInTimeline, stopShuttle]);
+  }, [clearAudition, durationSec, publishTime, revealInTimeline, stopShuttle]);
 
   // ── speech-to-text filler suggestions ──────────────────────────────
 
@@ -520,14 +529,12 @@ export function VideoStage({
   );
 
   const toggleFillerPanel = useCallback((): void => {
-    setFillerPanelOpen((wasOpen) => {
-      const next = !wasOpen;
-      if (next && fillerResult === null && !fillerLoading) {
-        runFillerScan();
-      }
-      return next;
-    });
-  }, [fillerLoading, fillerResult, runFillerScan]);
+    const next = !fillerPanelOpen;
+    setFillerPanelOpen(next);
+    if (next && fillerResult === null && !fillerLoading) {
+      runFillerScan();
+    }
+  }, [fillerLoading, fillerPanelOpen, fillerResult, runFillerScan]);
 
   const annotatedFillers = useMemo<AnnotatedFillerSuggestion[]>(() => {
     if (fillerResult === null || fillerResult.status !== "ok") return [];
@@ -578,17 +585,18 @@ export function VideoStage({
       }
       auditionSpansRef.current = videoExportSpans(plan.previewSegments);
       auditionStopRef.current = plan.stopSec;
+      setAuditioning(true);
       if (el.error) el.load();
+      el.loop = false;
       el.currentTime = plan.startSec;
       el.playbackRate = 1;
       publishTime(plan.startSec);
       revealInTimeline(suggestion.startSec, 0.5);
       void el.play().catch(() => {
-        auditionStopRef.current = null;
-        auditionSpansRef.current = null;
+        clearAudition();
       });
     },
-    [durationSec, publishTime, revealInTimeline, seek, stopShuttle]
+    [clearAudition, durationSec, publishTime, revealInTimeline, seek, stopShuttle]
   );
 
   const acceptFiller = useCallback(
@@ -767,7 +775,7 @@ export function VideoStage({
           pause();
           return;
         case "shuttle":
-          auditionStopRef.current = null;
+          clearAudition();
           shuttle(intent.direction);
           return;
         case "step":
@@ -869,6 +877,7 @@ export function VideoStage({
     },
     [
       auditionJoin,
+      clearAudition,
       commitMarkedCut,
       currentTime,
       durationSec,
@@ -965,8 +974,7 @@ export function VideoStage({
       // encoded media duration is shorter than persisted wall-clock
       // `durationSec`) rather than wrapping back to the in-point.
       if (auditionStopRef.current !== null) {
-        auditionStopRef.current = null;
-        auditionSpansRef.current = null;
+        clearAudition();
         setPlaying(false);
         stopShuttle();
         settleTime();
@@ -1020,7 +1028,7 @@ export function VideoStage({
       el.removeEventListener("ended", onEnded);
       el.removeEventListener("loadedmetadata", onLoaded);
     };
-  }, [captureId, playhead, settleTime, stopShuttle]);
+  }, [captureId, clearAudition, playhead, settleTime, stopShuttle]);
 
   // Smooth playhead: a frame loop while playing (timeupdate is ~4 Hz),
   // plus the loop-in-range wrap.
@@ -1065,8 +1073,7 @@ export function VideoStage({
       }
       const auditionStop = auditionStopRef.current;
       if (auditionStop !== null && t >= auditionStop - 0.015) {
-        auditionStopRef.current = null;
-        auditionSpansRef.current = null;
+        clearAudition();
         el.pause();
         return;
       }
@@ -1080,8 +1087,7 @@ export function VideoStage({
           : videoEditPlaybackStep(previewSpans ?? spansRef.current, t);
       if (step.kind === "end") {
         if (auditionStop !== null) {
-          auditionStopRef.current = null;
-          auditionSpansRef.current = null;
+          clearAudition();
           el.pause();
           return;
         }
@@ -1134,12 +1140,11 @@ export function VideoStage({
         el.cancelVideoFrameCallback(vfc);
       }
     };
-  }, [playhead, playing]);
+  }, [clearAudition, playhead, playing]);
 
   // Capture switch: reset transient state.
   useEffect(() => {
-    auditionStopRef.current = null;
-    auditionSpansRef.current = null;
+    clearAudition();
     lastAuditionRef.current = null;
     splitTrailRef.current = { prev: null, last: null };
     fillerReqSeqRef.current += 1;
@@ -1158,7 +1163,7 @@ export function VideoStage({
     setPlaying(false);
     setCurrentTime(0);
     playhead.set(0);
-  }, [captureId, durationSec, playhead, stopShuttle]);
+  }, [captureId, clearAudition, durationSec, playhead, stopShuttle]);
 
   // Focus the stage on mount so the keyboard model is live immediately
   // — Focus mode ONLY. Focus is a single-capture surface with nothing

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { CaptureRecord, VideoCaptureMetadata } from "@pwrsnap/shared";
 import {
   assertSpeechTranscriberArgs,
+  buildCloudSpeechAudioArgs,
   createSpeechHelperRunner,
   ensureVideoFillerSuggestions,
   selectSpeechAudioStreams,
@@ -244,22 +245,50 @@ describe("video-fillers main service", () => {
     expect(result.suggestions.map((s) => s.text)).toEqual(["Uh,"]);
   });
 
+  test("buildCloudSpeechAudioArgs uses bundled AAC (.m4a), never MP3/libmp3lame", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom([0], [1], [0, 1]),
+        fc.stringMatching(/^[a-z0-9_-]{1,12}$/),
+        (streams, stem) => {
+          const destPath = `/tmp/${stem}.m4a`;
+          const args = buildCloudSpeechAudioArgs({
+            sourcePath: "/tmp/input.mp4",
+            streams,
+            destPath
+          });
+          const codecIdx = args.indexOf("-c:a");
+          expect(codecIdx).toBeGreaterThan(-1);
+          expect(args[codecIdx + 1]).toBe("aac");
+          expect(args.at(-1)).toBe(destPath);
+          expect(args.join(" ")).not.toMatch(/mp3|libmp3lame/i);
+        }
+      ),
+      { numRuns: 30 }
+    );
+  });
+
   test("never decrypts OpenAI key or sends audio off-device unless allowCloudTranscription is explicitly true", async () => {
     const dir = await makeTempDir();
     const { record, video } = makeVideoRecord("vid_win_privacy");
     const getOpenAiApiKey = vi.fn(async () => "sk-test-secret");
-    const transcribeOpenAi = vi.fn(async () => [
-      { word: "Um", startSec: 1.0, endSec: 1.5 },
-      { word: "hello", startSec: 1.7, endSec: 2.2 }
-    ]);
+    const extractedPaths: string[] = [];
+    const transcribeOpenAi = vi.fn(async ({ audioPath }: { audioPath: string }) => {
+      expect(audioPath.endsWith(".m4a")).toBe(true);
+      return [
+        { word: "Um", startSec: 1.0, endSec: 1.5 },
+        { word: "hello", startSec: 1.7, endSec: 2.2 }
+      ];
+    });
 
     const deps = {
       platform: "win32" as const,
       macosVersion: null,
       resolveHelper: async () => null,
       probeStreams: async () => 1,
-      extractMp3: async ({ destPath }: { destPath: string }) => {
-        await writeFile(destPath, "fake-mp3");
+      extractM4a: async ({ destPath }: { destPath: string }) => {
+        extractedPaths.push(destPath);
+        await writeFile(destPath, "fake-m4a");
       },
       hasOpenAiApiKey: async () => true,
       getOpenAiApiKey,
@@ -274,7 +303,7 @@ describe("video-fillers main service", () => {
     expect(getOpenAiApiKey).not.toHaveBeenCalled();
     expect(transcribeOpenAi).not.toHaveBeenCalled();
 
-    // Explicit opt-in runs OpenAI Whisper and caches the result.
+    // Explicit opt-in runs OpenAI Whisper with AAC .m4a and caches the result.
     const optedIn = await ensureVideoFillerSuggestions(
       record,
       video,
@@ -284,6 +313,8 @@ describe("video-fillers main service", () => {
     expect(optedIn.status).toBe("ok");
     expect(optedIn.transcriptBackend).toBe("openai-whisper");
     expect(optedIn.suggestions.map((s) => s.text)).toEqual(["Um"]);
+    expect(extractedPaths).toHaveLength(1);
+    expect(extractedPaths[0]!.endsWith(".m4a")).toBe(true);
     expect(getOpenAiApiKey).toHaveBeenCalledTimes(1);
     expect(transcribeOpenAi).toHaveBeenCalledTimes(1);
   });

@@ -874,11 +874,14 @@
 
 /* ── Speech-to-text filler suggestions ────────────────────────────── */
 
+/* Keep filler proposal bands at z-index: 2 (matching .vtl__idle-preview) so
+   trim handles / splits (3), playhead (4), and hover chips / tips (5) always
+   stack above them and remain draggable. */
 .vtl__filler-band {
   position: absolute;
   top: 0;
   bottom: 0;
-  z-index: 5;
+  z-index: 2;
   padding: 0;
   border: 0;
   border-left: 1px dashed color-mix(in srgb, var(--accent) 85%, transparent);
@@ -889,7 +892,6 @@
 
 .vtl__filler-band:hover,
 .vtl__filler-band.is-active {
-  z-index: 6;
   background: color-mix(in srgb, var(--accent) 34%, transparent);
   border-left-style: solid;
   border-right-style: solid;
@@ -899,7 +901,6 @@
 .vtl__filler-band:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
-  z-index: 7;
 }
 
 .vtl__overview-filler {

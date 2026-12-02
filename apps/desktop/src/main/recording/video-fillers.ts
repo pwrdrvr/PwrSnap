@@ -109,7 +109,7 @@ export type VideoFillersDeps = {
     destPath: string;
     signal: AbortSignal;
   }) => Promise<void>;
-  extractMp3?: (args: {
+  extractM4a?: (args: {
     sourcePath: string;
     streams: readonly number[];
     destPath: string;
@@ -362,30 +362,42 @@ async function extractMonoWav(args: {
   );
 }
 
-async function extractSpeechMp3(args: {
+/** Bundled PwrSnapFFmpeg ships `aac` as its audio encoder (no MP3 encoder);
+ *  mono 16 kHz 32 kbps AAC in `.m4a` stays well under OpenAI's 24 MiB limit
+ *  even for 30-minute recordings and works on every packaged platform. */
+export function buildCloudSpeechAudioArgs(args: {
+  sourcePath: string;
+  streams: readonly number[];
+  destPath: string;
+}): string[] {
+  return [
+    "-y",
+    "-i",
+    args.sourcePath,
+    "-vn",
+    "-sn",
+    ...buildRecordingAudioArgs(args.streams),
+    "-ac",
+    "1",
+    "-ar",
+    "16000",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "32k",
+    "-movflags",
+    "+faststart",
+    args.destPath
+  ];
+}
+
+async function extractSpeechM4a(args: {
   sourcePath: string;
   streams: readonly number[];
   destPath: string;
   signal: AbortSignal;
 }): Promise<void> {
-  await runAudioFfmpeg(
-    [
-      "-y",
-      "-i",
-      args.sourcePath,
-      "-vn",
-      "-sn",
-      ...buildRecordingAudioArgs(args.streams),
-      "-ac",
-      "1",
-      "-ar",
-      "16000",
-      "-b:a",
-      "32k",
-      args.destPath
-    ],
-    { signal: args.signal }
-  );
+  await runAudioFfmpeg(buildCloudSpeechAudioArgs(args), { signal: args.signal });
 }
 
 async function transcribeWithOpenAiWhisper(args: {
@@ -399,7 +411,7 @@ async function transcribeWithOpenAiWhisper(args: {
   }
   const bytes = await readFile(args.audioPath);
   const form = new FormData();
-  form.append("file", new Blob([bytes], { type: "audio/mpeg" }), "recording.mp3");
+  form.append("file", new Blob([bytes], { type: "audio/mp4" }), "recording.m4a");
   form.append("model", "whisper-1");
   form.append("response_format", "verbose_json");
   form.append("timestamp_granularities[]", "word");
@@ -713,23 +725,23 @@ async function analyzeOrReadCache(
     }
 
     await mkdir(spec.assetDir, { recursive: true });
-    const mp3Path = join(spec.assetDir, `speech-in-${randomUUID()}.mp3`);
+    const m4aPath = join(spec.assetDir, `speech-in-${randomUUID()}.m4a`);
     try {
-      await (deps.extractMp3 ?? extractSpeechMp3)({
+      await (deps.extractM4a ?? extractSpeechM4a)({
         sourcePath,
         streams: selected.streams,
-        destPath: mp3Path,
+        destPath: m4aPath,
         signal
       });
       signal.throwIfAborted();
       rawWords = await (deps.transcribeOpenAi ?? transcribeWithOpenAiWhisper)({
         apiKey,
-        audioPath: mp3Path,
+        audioPath: m4aPath,
         signal
       });
       transcriptBackend = "openai-whisper";
     } finally {
-      await rm(mp3Path, { force: true }).catch(() => undefined);
+      await rm(m4aPath, { force: true }).catch(() => undefined);
     }
   }
 

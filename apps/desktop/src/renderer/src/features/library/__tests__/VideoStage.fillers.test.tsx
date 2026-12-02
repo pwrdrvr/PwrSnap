@@ -1,4 +1,6 @@
-import { act, createElement } from "react";
+import { StrictMode, act, createElement } from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import type {
@@ -115,7 +117,8 @@ type HarnessHandle = {
 
 async function mountWithRealTrim(
   video: VideoCaptureMetadata,
-  captureId = "cap_audio"
+  captureId = "cap_audio",
+  options: { strictMode?: boolean } = {}
 ): Promise<{ stage: HTMLElement; handle: HarnessHandle }> {
   const record = {
     id: captureId,
@@ -141,8 +144,11 @@ async function mountWithRealTrim(
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  const tree = options.strictMode
+    ? createElement(StrictMode, null, createElement(Harness))
+    : createElement(Harness);
   await act(async () => {
-    root!.render(createElement(Harness));
+    root!.render(tree);
   });
   const stage = container.querySelector<HTMLElement>('[data-testid="video-stage"]');
   if (stage === null) throw new Error("stage missing");
@@ -357,5 +363,126 @@ describe("VideoStage speech-to-text filler suggestions", () => {
     expect(stage.querySelector('[data-testid="filler-suggestions-backend"]')?.textContent).toBe(
       "OpenAI Whisper"
     );
+  });
+
+  test("under React.StrictMode, opening the filler panel dispatches video:fillerSuggestions exactly once", async () => {
+    const requests: unknown[] = [];
+    currentDispatch = async (name, req) => {
+      if (name === "video:fillerSuggestions") {
+        requests.push(req);
+        return { ok: true, value: sampleAnalysis };
+      }
+      return { ok: false, error: { kind: "validation", code: "stub", message: "stub" } };
+    };
+
+    const { stage } = await mountWithRealTrim(audioVideo, "cap_audio", { strictMode: true });
+    const toggleBtn = stage.querySelector<HTMLButtonElement>('[data-testid="video-transport-fillers"]')!;
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(requests).toEqual([{ captureId: "cap_audio" }]);
+  });
+
+  test("filler preview on an uncut looping clip disables native video.loop and stops cleanly on ended", async () => {
+    const endFillerAnalysis: VideoFillerAnalysisResult = {
+      ...sampleAnalysis,
+      suggestions: [
+        {
+          id: "hesitation-end",
+          startSec: 10.6,
+          endSec: 11.1,
+          wordStartIndex: 1,
+          wordEndIndex: 1,
+          text: "um,",
+          contextBefore: "finally",
+          contextAfter: "done.",
+          category: "hesitation",
+          confidence: "high",
+          source: "lexical",
+          reason: "Verbal hesitation"
+        }
+      ]
+    };
+    currentDispatch = async (name) => {
+      if (name === "video:fillerSuggestions") {
+        return { ok: true, value: endFillerAnalysis };
+      }
+      return { ok: false, error: { kind: "validation", code: "stub", message: "stub" } };
+    };
+
+    const { stage } = await mountWithRealTrim(audioVideo, "cap_audio");
+    const videoEl = stage.querySelector("video") as HTMLVideoElement;
+    // Uncut clip with default loopInRange=true starts with native loop enabled.
+    expect(videoEl.loop).toBe(true);
+
+    let clock = 0;
+    Object.defineProperty(videoEl, "currentTime", {
+      configurable: true,
+      get: () => clock,
+      set: (v: number) => {
+        clock = v;
+      }
+    });
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event("play"));
+      return Promise.resolve();
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event("pause"));
+    });
+
+    await act(async () => {
+      stage.querySelector<HTMLButtonElement>('[data-testid="video-transport-fillers"]')!.click();
+    });
+
+    const previewBtn = stage.querySelector<HTMLButtonElement>(
+      '[data-testid="filler-preview-hesitation-end"]'
+    )!;
+    await act(async () => {
+      previewBtn.click();
+    });
+
+    // Native loop MUST be off while previewing so EOF fires `ended` instead of looping to 0.
+    expect(videoEl.loop).toBe(false);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // Media reaches EOF before wall-clock durationSec: must stop cleanly without wrapping or replaying.
+    clock = 11.7;
+    await act(async () => {
+      videoEl.dispatchEvent(new Event("ended"));
+    });
+    expect(clock).toBe(11.7);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    // Once the audition ends, native loop returns to true for ordinary playback.
+    expect(videoEl.loop).toBe(true);
+  });
+
+  test("filler suggestion timeline bands stay strictly below handles, splits, playhead, and chips in CSS z-index", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../../../styles/video-timeline.css"),
+      "utf8"
+    );
+    const zIndexOf = (selector: string): number[] => {
+      const blocks = css.matchAll(/([^{}]+)\{([^{}]*)\}/g);
+      const found: number[] = [];
+      for (const [, rawSel, body] of blocks) {
+        if (!rawSel!.includes(selector)) continue;
+        const m = /\bz-index\s*:\s*(\d+)/.exec(body!);
+        if (m !== null) found.push(Number(m[1]));
+      }
+      return found;
+    };
+    const fillerZ = zIndexOf(".vtl__filler-band");
+    const handleZ = Math.min(...zIndexOf(".vtl__handle"));
+    const splitZ = Math.min(...zIndexOf(".vtl__split"));
+    const playheadZ = Math.min(...zIndexOf(".vtl__playhead"));
+    const chipZ = Math.min(...zIndexOf(".vtl__piece-chip"));
+    expect(fillerZ.length).toBeGreaterThan(0);
+    for (const z of fillerZ) {
+      expect(z).toBeLessThan(handleZ);
+      expect(z).toBeLessThan(splitZ);
+      expect(z).toBeLessThan(playheadZ);
+      expect(z).toBeLessThan(chipZ);
+    }
   });
 });

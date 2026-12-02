@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.7 - 2026-12-02
+
+- Video Editing - Added optional on-device filler-word cut suggestions on
+  macOS 26 and later. Review the suggested cuts and apply the ones you want.
+- MP4 Export - Added a warning when your export settings would leave out
+  recorded audio, with a shortcut to turn audio back on.
+
 ## v1.4.6 - 2026-12-01
 
 - Video Editing - Improved editing long recordings with timeline zoom and pan,

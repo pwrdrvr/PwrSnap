@@ -5,11 +5,13 @@
 
 import { BrowserWindow, ipcMain, nativeImage } from "electron";
 import {
+  IPC_BURST_DRAG_START,
   IPC_CAPTURE_DRAG_START,
   IPC_CART_ZIP_DRAG_START,
   IPC_CMD,
   IPC_PERMISSION_GUIDE_DRAG_START,
-  IPC_VIDEO_DRAG_START
+  IPC_VIDEO_DRAG_START,
+  type BurstDragPayload
 } from "@pwrsnap/shared";
 import {
   CONTACT_SHEET_SIZES,
@@ -244,6 +246,45 @@ export function registerIpcDispatcher(): void {
       }
     })();
   });
+
+  // Burst Review drag-out bridge — drags a contact sheet, separate PNGs, or a
+  // Zip straight from a burst session without persisting anything to Library.
+  ipcMain.on(IPC_BURST_DRAG_START, (event, req: unknown) => {
+    void (async () => {
+      const parsed = parseBurstDragRequest(req);
+      if (parsed === null) {
+        log.warn("burst drag: invalid request");
+        return;
+      }
+      const prepared = await bus.dispatch("burst:prepareDrag", parsed, { principal: "ipc" });
+      if (!prepared.ok) {
+        log.warn("burst drag: prepare failed", {
+          kind: parsed.kind,
+          count: parsed.frameIndexes.length,
+          code: prepared.error.code,
+          message: prepared.error.message
+        });
+        return;
+      }
+      if (event.sender.isDestroyed() || prepared.value.paths.length === 0) return;
+      const raw =
+        prepared.value.iconPath !== null
+          ? nativeImage.createFromPath(prepared.value.iconPath)
+          : nativeImage.createEmpty();
+      const icon = raw.isEmpty()
+        ? nativeImage.createEmpty()
+        : raw.resize({ width: CART_DRAG_ICON_WIDTH, quality: "better" });
+      if (prepared.value.paths.length === 1) {
+        event.sender.startDrag({ file: prepared.value.paths[0]!, icon });
+      } else {
+        event.sender.startDrag({
+          file: prepared.value.paths[0]!,
+          files: prepared.value.paths,
+          icon
+        });
+      }
+    })();
+  });
 }
 
 type CartDragPrepared =
@@ -301,6 +342,51 @@ export function disposeIpcDispatcher(): void {
   ipcMain.removeAllListeners(IPC_CAPTURE_DRAG_START);
   ipcMain.removeAllListeners(IPC_VIDEO_DRAG_START);
   ipcMain.removeAllListeners(IPC_CART_ZIP_DRAG_START);
+  ipcMain.removeAllListeners(IPC_BURST_DRAG_START);
+}
+
+/** Shape-check a Burst Review drag payload. `burst:prepareDrag` validates deeply. */
+export function parseBurstDragRequest(req: unknown): BurstDragPayload | null {
+  if (typeof req !== "object" || req === null) return null;
+  const value = req as {
+    kind?: unknown;
+    burstId?: unknown;
+    frameIndexes?: unknown;
+    stampTime?: unknown;
+    pointer?: unknown;
+    size?: unknown;
+    layout?: unknown;
+    preset?: unknown;
+  };
+  if (typeof value.burstId !== "string" || value.burstId.length === 0) return null;
+  if (
+    !Array.isArray(value.frameIndexes) ||
+    value.frameIndexes.length === 0 ||
+    !value.frameIndexes.every((i) => Number.isInteger(i) && i >= 0)
+  ) {
+    return null;
+  }
+  if (typeof value.stampTime !== "boolean") return null;
+  if (value.pointer !== undefined && typeof value.pointer !== "boolean") return null;
+  const base = {
+    burstId: value.burstId,
+    frameIndexes: value.frameIndexes as number[],
+    stampTime: value.stampTime,
+    ...(value.pointer !== undefined ? { pointer: value.pointer } : {})
+  };
+  if (value.kind === "sheet") {
+    if (!(CONTACT_SHEET_SIZES as readonly unknown[]).includes(value.size)) return null;
+    if (typeof value.layout !== "object" || value.layout === null) return null;
+    return {
+      ...base,
+      kind: "sheet",
+      size: value.size as ContactSheetSize,
+      layout: value.layout as ContactSheetLayout
+    };
+  }
+  if (value.kind !== "files" && value.kind !== "zip") return null;
+  if (value.preset !== "low" && value.preset !== "med" && value.preset !== "high") return null;
+  return { ...base, kind: value.kind, preset: value.preset };
 }
 
 type CartDragRequest =

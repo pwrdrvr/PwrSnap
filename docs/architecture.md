@@ -289,12 +289,18 @@ Cursor layer a screenshot has. It records no sound or camera,
 and `recording:start` refuses a burst that asks for them. At Stop the
 recording service hands the temp directory to a burst session
 (`burst/burst-session.ts`), which owns it from then on. The Burst Review
-window shows the stills from that directory. Keep turns the chosen ones into
-ordinary snaps: each is captured at its frame's own time and tagged `burst`.
-Optionally it gets a removable text layer giving that time and the offset
-from the first kept still, as data, not pixels. Everything not kept is
-deleted, because a burst is a way to catch a moment, not a new kind of
-capture. Bursts are macOS-only (`outputs.burst` in the recording
+window shows the stills from that directory, lets the user cull unwanted
+stills with undo/redo, preview the chosen stills as a live contact sheet, and
+export them directly (contact sheet copy/save/drag, multi-file clipboard
+copy/drag, or Zip) without saving anything to the Library. Exported clipboard
+files stage outside the burst temp directory (`pwrsnap-burst-clipboard`) so
+pasting survives closing the burst, and once exported, Done/closing discards
+the burst without a confirmation prompt. Keep turns the chosen stills into
+either individual ordinary snaps (each captured at its frame's own time,
+tagged `burst`, with optional removable time-label and Cursor layers) or a
+single contact sheet snap tagged `burst` and `contact-sheet`. Everything not
+kept is deleted, because a burst is a way to catch a moment, not a new kind
+of capture. Bursts are macOS-only (`outputs.burst` in the recording
 capabilities) until another backend can write stills.
 
 **A duplicate is an independent capture; the family is only a label.**

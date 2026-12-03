@@ -1645,6 +1645,12 @@ export function showBurstReviewWindow(
   return window;
 }
 
+/** Look up an open Burst Review window by id, for window-modal Save sheets. */
+export function findBurstReviewWindow(burstId: string): BrowserWindow | null {
+  const window = burstReviewWindows.get(burstId);
+  return window !== undefined && !window.isDestroyed() ? window : null;
+}
+
 /** Close a burst's review window without asking (the session ended). */
 export function closeBurstReviewWindow(burstId: string): void {
   const window = burstReviewWindows.get(burstId);

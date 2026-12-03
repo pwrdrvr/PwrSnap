@@ -52,6 +52,29 @@ export type CartDragPayload =
       suggestedName?: string;
     };
 
+/** Renderer -> main native file drag bridge for Burst Review direct exports
+ *  (contact sheet, separate PNGs, or Zip) without saving to the Library. */
+export const IPC_BURST_DRAG_START = "burst:drag-start" as const;
+
+export type BurstDragPayload =
+  | {
+      kind: "sheet";
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+    }
+  | {
+      kind: "files" | "zip";
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      preset: RenderPreset;
+    };
+
 /** Permission guide → main: start dragging the running app bundle. No
  *  payload; main drags the path it resolved itself, and only for the guide
  *  window's own WebContents. */

@@ -118,4 +118,36 @@ describe("bakeContactSheet", () => {
     ).rejects.toThrow();
     await expect(sharp(join(dir, "sheet.png")).metadata()).rejects.toThrow();
   });
+
+  test("tileLabels adds a caption band beneath each tile matching planContactSheet", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pwrsnap-sheet-"));
+    roots.push(dir);
+    const paths = [
+      await solidPng(dir, "a.png", 800, 600, [220, 50, 50]),
+      await solidPng(dir, "b.png", 800, 600, [50, 180, 70])
+    ];
+    const bareDest = join(dir, "bare.png");
+    const capDest = join(dir, "captioned.png");
+    const bare = await bakeContactSheet({
+      imagePaths: paths,
+      size: "s",
+      layout: { columns: 2, spacing: "tight", background: "white" },
+      destPath: bareDest
+    });
+    const captioned = await bakeContactSheet({
+      imagePaths: paths,
+      size: "s",
+      layout: { columns: 2, spacing: "tight", background: "white" },
+      tileLabels: ["18:37:18.291 (+0.000 s)", "18:37:19.933 (+1.642 s)"],
+      destPath: capDest
+    });
+    const meta = await sharp(capDest).metadata();
+    expect([meta.width, meta.height]).toEqual([captioned.plan.width, captioned.plan.height]);
+    expect(captioned.plan.captionHeight).toBeGreaterThan(0);
+    expect(captioned.plan.height).toBe(bare.plan.height + captioned.plan.captionHeight);
+    // Light caption bar (#f1f1f3) painted in the caption gutter on a white sheet.
+    const cap0 = captioned.plan.tiles[0]!.caption!;
+    const bgSample = await pixel(capDest, cap0.x + cap0.width - 4, cap0.y + Math.floor(cap0.height / 2));
+    expect(bgSample).toEqual([0xf1, 0xf1, 0xf3, 255]);
+  });
 });

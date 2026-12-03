@@ -5709,6 +5709,100 @@ export type Commands = {
     req: { burstId: string; frameIndexes: number[]; stampTime: boolean; pointer?: boolean };
     res: { captureIds: string[] };
   };
+  /**
+   * Compose the chosen burst stills into ONE contact sheet snap in the Library
+   * (tagged `burst` and `contact-sheet`), then discard the rest and end the
+   * session.
+   */
+  "burst:keepSheet": {
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+    };
+    res: {
+      captureId: string;
+      width: number;
+      height: number;
+      imageCount: number;
+      scaledDown: boolean;
+    };
+  };
+  /**
+   * Export the chosen burst stills as a contact sheet (copied to the clipboard
+   * or saved to a user-picked PNG) WITHOUT saving anything to the Library or
+   * closing the burst. Marks the session exported so Done / closing skips the
+   * discard warning.
+   */
+  "burst:exportSheet": {
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+      action: "copy" | "save";
+    };
+    res: {
+      width: number;
+      height: number;
+      imageCount: number;
+      scaledDown: boolean;
+      path: string;
+    };
+  };
+  /**
+   * Export the chosen burst stills as separate PNGs (copied as multi-file
+   * clipboard or saved as a flat Zip) WITHOUT saving anything to the Library
+   * or closing the burst.
+   */
+  "burst:exportImages": {
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      preset: RenderPreset;
+      action: "copy" | "zip";
+    };
+    res: {
+      fileCount: number;
+      path?: string;
+    };
+  };
+  /**
+   * Prepare file(s) + badged drag cursor icon for native drag-out from Burst
+   * Review (`IPC_BURST_DRAG_START`). Does not save to the Library or close
+   * the burst; marks the session exported.
+   */
+  "burst:prepareDrag": {
+    req:
+      | {
+          kind: "sheet";
+          burstId: string;
+          frameIndexes: number[];
+          stampTime: boolean;
+          pointer?: boolean;
+          size: ContactSheetSize;
+          layout: ContactSheetLayout;
+        }
+      | {
+          kind: "files" | "zip";
+          burstId: string;
+          frameIndexes: number[];
+          stampTime: boolean;
+          pointer?: boolean;
+          preset: RenderPreset;
+        };
+    res: {
+      paths: string[];
+      iconPath: string | null;
+    };
+  };
   /** Delete every still and end the session. Idempotent. */
   "burst:discard": { req: { burstId: string }; res: void };
   /**

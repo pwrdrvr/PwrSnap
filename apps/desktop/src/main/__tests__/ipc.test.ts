@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { IPC_CART_ZIP_DRAG_START, IPC_VIDEO_DRAG_START, ok } from "@pwrsnap/shared";
+import { IPC_BURST_DRAG_START, IPC_CART_ZIP_DRAG_START, IPC_VIDEO_DRAG_START, ok } from "@pwrsnap/shared";
 
 const electronMock = vi.hoisted(() => ({
   handler: null as
@@ -308,5 +308,82 @@ describe("cart drag-out bridge", () => {
     const { verb, startDrag } = await drag(payload);
     expect(verb).toBeNull();
     expect(startDrag).not.toHaveBeenCalled();
+  });
+});
+
+describe("burst drag-out bridge", () => {
+  afterEach(() => {
+    disposeIpcDispatcher();
+    bus.unregister("burst:prepareDrag");
+    vi.clearAllMocks();
+  });
+
+  async function burstDrag(payload: unknown) {
+    let seenKind: string | null = null;
+    bus.register("burst:prepareDrag", async (req) => {
+      seenKind = req.kind;
+      return req.kind === "files"
+        ? ok({ paths: ["/tmp/b1.png", "/tmp/b2.png"], iconPath: null })
+        : ok({ paths: [`/tmp/burst.${req.kind === "zip" ? "zip" : "png"}`], iconPath: null });
+    });
+    registerIpcDispatcher();
+    const call = electronMock.on.mock.calls.find(([channel]) => channel === IPC_BURST_DRAG_START);
+    const listener = call?.[1] as ((event: unknown, req: unknown) => void) | undefined;
+    if (listener === undefined) throw new Error("no burst drag listener registered");
+    const startDrag = vi.fn();
+    listener({ sender: { isDestroyed: () => false, startDrag } }, payload);
+    await new Promise((resolve) => setImmediate(resolve));
+    return { seenKind, startDrag };
+  }
+
+  test("routes sheet drag payload to burst:prepareDrag", async () => {
+    const sheet = await burstDrag({
+      kind: "sheet",
+      burstId: "burst-abc123",
+      frameIndexes: [0, 1],
+      stampTime: true,
+      pointer: true,
+      size: "m",
+      layout: { columns: "auto", spacing: "tight", background: "hatch" }
+    });
+    expect(sheet.seenKind).toBe("sheet");
+    expect(sheet.startDrag.mock.calls[0]?.[0]).toMatchObject({ file: "/tmp/burst.png" });
+  });
+
+  test("routes files drag payload to burst:prepareDrag", async () => {
+    const files = await burstDrag({
+      kind: "files",
+      burstId: "burst-abc123",
+      frameIndexes: [0, 1],
+      stampTime: false,
+      preset: "high"
+    });
+    expect(files.seenKind).toBe("files");
+    expect(files.startDrag.mock.calls[0]?.[0]).toMatchObject({ files: ["/tmp/b1.png", "/tmp/b2.png"] });
+  });
+
+  test("routes zip drag payload to burst:prepareDrag", async () => {
+    const zip = await burstDrag({
+      kind: "zip",
+      burstId: "burst-abc123",
+      frameIndexes: [0, 1],
+      stampTime: true,
+      preset: "med"
+    });
+    expect(zip.seenKind).toBe("zip");
+    expect(zip.startDrag.mock.calls[0]?.[0]).toMatchObject({ file: "/tmp/burst.zip" });
+  });
+
+  test("rejects malformed burst drag payloads before dispatching", async () => {
+    const bad = await burstDrag({
+      kind: "sheet",
+      burstId: "burst-abc123",
+      frameIndexes: [],
+      stampTime: true,
+      size: "m",
+      layout: { columns: "auto", spacing: "tight", background: "hatch" }
+    });
+    expect(bad.seenKind).toBeNull();
+    expect(bad.startDrag).not.toHaveBeenCalled();
   });
 });

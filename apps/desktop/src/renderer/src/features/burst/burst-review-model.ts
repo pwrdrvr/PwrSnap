@@ -10,11 +10,19 @@ import type { BurstFrame } from "@pwrsnap/shared";
 /** Indexes chosen to export or keep, as a sorted array (stable for React + equality). */
 export type Selection = readonly number[];
 
+/** One undoable delta applied to the culled set (in the forward direction). */
+export type CullDelta = {
+  /** Frames added to `culled` when moving forward (sorted). */
+  readonly added: readonly number[];
+  /** Frames removed from `culled` when moving forward (sorted). */
+  readonly removed: readonly number[];
+};
+
 /** Undoable in-session culling state (frames hidden from the strip to narrow down). */
 export type CullHistory = {
   readonly culled: readonly number[];
-  readonly undoStack: readonly (readonly number[])[];
-  readonly redoStack: readonly (readonly number[])[];
+  readonly undoStack: readonly CullDelta[];
+  readonly redoStack: readonly CullDelta[];
 };
 
 export const EMPTY_CULL_HISTORY: CullHistory = {
@@ -72,7 +80,8 @@ export function toggleAll(
   kept: ReadonlySet<number>
 ): Selection {
   const keepable = frames.map((f) => f.index).filter((i) => !kept.has(i));
-  const all = keepable.every((i) => selection.includes(i));
+  const selected = new Set(selection);
+  const all = keepable.every((i) => selected.has(i));
   return all ? [] : normalize(keepable);
 }
 
@@ -141,11 +150,11 @@ export function nextFocusAfterCull(
 /** Record a batch cull onto the undo stack; clears redo. No-op if nothing new. */
 export function applyCull(history: CullHistory, removing: readonly number[]): CullHistory {
   const existing = new Set(history.culled);
-  const added = removing.filter((i) => !existing.has(i));
+  const added = normalize(removing.filter((i) => !existing.has(i)));
   if (added.length === 0) return history;
   return {
     culled: normalize([...history.culled, ...added]),
-    undoStack: [...history.undoStack, history.culled],
+    undoStack: [...history.undoStack, { added, removed: [] }],
     redoStack: []
   };
 }
@@ -161,16 +170,19 @@ export type CullStepDiff = {
 /** Undo the last cull/restore step, returning both restored and re-culled diffs. */
 export function undoCull(history: CullHistory): CullStepDiff {
   if (history.undoStack.length === 0) return { history, restored: [], removed: [] };
-  const prev = history.undoStack.at(-1)!;
-  const prevSet = new Set(prev);
-  const curSet = new Set(history.culled);
-  const restored = history.culled.filter((i) => !prevSet.has(i));
-  const removed = prev.filter((i) => !curSet.has(i));
+  const delta = history.undoStack.at(-1)!;
+  const restored = delta.added;
+  const removed = delta.removed;
+  const restoredSet = new Set(restored);
+  const nextCulled =
+    removed.length === 0
+      ? history.culled.filter((i) => !restoredSet.has(i))
+      : normalize([...history.culled.filter((i) => !restoredSet.has(i)), ...removed]);
   return {
     history: {
-      culled: prev,
+      culled: nextCulled,
       undoStack: history.undoStack.slice(0, -1),
-      redoStack: [...history.redoStack, history.culled]
+      redoStack: [...history.redoStack, delta]
     },
     restored,
     removed
@@ -180,15 +192,18 @@ export function undoCull(history: CullHistory): CullStepDiff {
 /** Redo an undone cull/restore step, returning both restored and re-culled diffs. */
 export function redoCull(history: CullHistory): CullStepDiff {
   if (history.redoStack.length === 0) return { history, restored: [], removed: [] };
-  const next = history.redoStack.at(-1)!;
-  const nextSet = new Set(next);
-  const curSet = new Set(history.culled);
-  const restored = history.culled.filter((i) => !nextSet.has(i));
-  const removed = next.filter((i) => !curSet.has(i));
+  const delta = history.redoStack.at(-1)!;
+  const removed = delta.added;
+  const restored = delta.removed;
+  const restoredSet = new Set(restored);
+  const nextCulled =
+    removed.length === 0
+      ? history.culled.filter((i) => !restoredSet.has(i))
+      : normalize([...history.culled.filter((i) => !restoredSet.has(i)), ...removed]);
   return {
     history: {
-      culled: next,
-      undoStack: [...history.undoStack, history.culled],
+      culled: nextCulled,
+      undoStack: [...history.undoStack, delta],
       redoStack: history.redoStack.slice(0, -1)
     },
     restored,
@@ -199,13 +214,14 @@ export function redoCull(history: CullHistory): CullStepDiff {
 /** Restore every culled still as one undoable step. */
 export function restoreAllCulled(history: CullHistory): CullStepDiff {
   if (history.culled.length === 0) return { history, restored: [], removed: [] };
+  const restored = history.culled;
   return {
     history: {
       culled: [],
-      undoStack: [...history.undoStack, history.culled],
+      undoStack: [...history.undoStack, { added: [], removed: restored }],
       redoStack: []
     },
-    restored: history.culled,
+    restored,
     removed: []
   };
 }
@@ -258,27 +274,49 @@ export function applyCullStepToView(args: {
   };
 }
 
-/** Drop culled indexes that are gone or already kept (e.g. after a partial keep). */
+/** Drop culled indexes that are gone or already kept (e.g. after a partial keep),
+ *  and prune any stack deltas that become no-ops so Undo/Redo never stall. */
 export function reconcileCullHistory(
   history: CullHistory,
   frames: readonly Pick<BurstFrame, "index">[],
   kept: ReadonlySet<number>
 ): CullHistory {
   const present = new Set(frames.map((f) => f.index));
-  const keep = (list: readonly number[]): readonly number[] =>
+  const keepList = (list: readonly number[]): readonly number[] =>
     list.filter((i) => present.has(i) && !kept.has(i));
-  const nextCulled = keep(history.culled);
-  if (
-    nextCulled.length === history.culled.length &&
-    history.undoStack.every((s) => keep(s).length === s.length) &&
-    history.redoStack.every((s) => keep(s).length === s.length)
-  ) {
-    return history;
-  }
+
+  let changed = false;
+  const nextCulled = keepList(history.culled);
+  if (nextCulled.length !== history.culled.length) changed = true;
+
+  const filterStack = (stack: readonly CullDelta[]): readonly CullDelta[] => {
+    const out: CullDelta[] = [];
+    for (const delta of stack) {
+      const added = keepList(delta.added);
+      const removed = keepList(delta.removed);
+      if (added.length !== delta.added.length || removed.length !== delta.removed.length) {
+        changed = true;
+      }
+      if (added.length === 0 && removed.length === 0) {
+        changed = true;
+        continue;
+      }
+      out.push(
+        added.length === delta.added.length && removed.length === delta.removed.length
+          ? delta
+          : { added, removed }
+      );
+    }
+    return out;
+  };
+
+  const nextUndo = filterStack(history.undoStack);
+  const nextRedo = filterStack(history.redoStack);
+  if (!changed) return history;
   return {
     culled: nextCulled,
-    undoStack: history.undoStack.map(keep),
-    redoStack: history.redoStack.map(keep)
+    undoStack: nextUndo,
+    redoStack: nextRedo
   };
 }
 

@@ -101,6 +101,9 @@ type ExitingCell = {
 type BannerNotice = { kind: "note" | "error"; text: string };
 
 const EXIT_ANIMATION_MS = 160;
+/** Load full-res PNGs in Contact Sheet preview only when few tiles are shown;
+ *  larger grids use 360px thumbnails so Chromium never decodes gigabytes of 5K RGBA. */
+const SHEET_PREVIEW_FULL_RES_MAX = 6;
 
 // Remembered across bursts in this session (same pattern as CartExportPanel).
 let rememberedExportMode: BurstExportMode = "sheet";
@@ -179,7 +182,16 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   const exportSurfaceRef = useRef<HTMLDivElement | null>(null);
   const keepTriggerRef = useRef<HTMLButtonElement | null>(null);
   const keepMenuRef = useRef<HTMLDivElement | null>(null);
-  const exitTimersRef = useRef<Set<number>>(new Set());
+  const exitTimersRef = useRef<Map<number, number>>(new Map());
+  // Mirrors culling/selection/focus synchronously so rapid same-render key
+  // presses (double Delete, double Cmd+Z, Space+Delete) never read stale state.
+  const reviewRef = useRef({
+    cullHistory,
+    selection,
+    focusIndex,
+    anchor
+  });
+  reviewRef.current = { cullHistory, selection, focusIndex, anchor };
 
   // The first centring (on open, at the newest still) jumps; later ones
   // glide with the strip's own `scroll-behavior`.
@@ -195,7 +207,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   useEffect(() => {
     const timers = exitTimersRef.current;
     return () => {
-      for (const id of timers) window.clearTimeout(id);
+      for (const id of timers.values()) window.clearTimeout(id);
       timers.clear();
     };
   }, []);
@@ -241,17 +253,44 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   const frames = useMemo(() => visibleFrames(allFrames, culledSet), [allFrames, culledSet]);
   const gaps = useMemo(() => stillGaps(frames, BURST_FPS), [frames]);
 
+  const commitReview = useCallback(
+    (next: {
+      cullHistory: CullHistory;
+      selection: Selection;
+      focusIndex: number | null;
+      anchor: number | null;
+    }) => {
+      reviewRef.current = next;
+      setCullHistory(next.cullHistory);
+      setSelection(next.selection);
+      setFocusIndex(next.focusIndex);
+      setAnchor(next.anchor);
+    },
+    []
+  );
+
   // A fresh view (first load, or after a partial keep) settles the stage on
   // the newest visible still and drops choices/culls that are no longer valid.
   useEffect(() => {
     if (view === null) return;
     const keptSet = new Set(view.keptIndexes);
-    setCullHistory((prev) => reconcileCullHistory(prev, view.frames, keptSet));
-    setSelection((prev) => reconcileSelection(prev, view.frames, keptSet));
-    setFocusIndex((prev) =>
-      prev !== null && view.frames.some((f) => f.index === prev) ? prev : view.frames.at(-1)?.index ?? null
-    );
-  }, [view]);
+    const cur = reviewRef.current;
+    const nextHistory = reconcileCullHistory(cur.cullHistory, view.frames, keptSet);
+    const nextVisible = visibleFrames(view.frames, new Set(nextHistory.culled));
+    const nextSelection = reconcileSelection(cur.selection, nextVisible, keptSet);
+    const nextFocus =
+      cur.focusIndex !== null && nextVisible.some((f) => f.index === cur.focusIndex)
+        ? cur.focusIndex
+        : nextVisible.at(-1)?.index ?? null;
+    const nextAnchor =
+      cur.anchor !== null && nextVisible.some((f) => f.index === cur.anchor) ? cur.anchor : nextFocus;
+    commitReview({
+      cullHistory: nextHistory,
+      selection: nextSelection,
+      focusIndex: nextFocus,
+      anchor: nextAnchor
+    });
+  }, [view, commitReview]);
 
   const focusPos = frames.findIndex((f) => f.index === focusIndex);
   const focused = focusPos >= 0 ? frames[focusPos]! : null;
@@ -283,17 +322,20 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   }, [effectiveStageMode, chosenFrames, sheetSize, sheetLayout.columns, sheetLayout.spacing, stamp]);
 
   // Merge visible frames with any currently-collapsing exiting ghosts in capture order.
+  // Carry each live frame's visible index so strip rendering stays O(N), not O(N²).
   const stripItems = useMemo(() => {
     if (exiting.length === 0) {
-      return frames.map((frame) => ({ kind: "live" as const, frame }));
+      return frames.map((frame, pos) => ({ kind: "live" as const, frame, pos }));
     }
     const exitingByIndex = new Map(exiting.map((e) => [e.index, e.frame]));
-    const visibleByIndex = new Map(frames.map((f) => [f.index, f]));
-    const merged: Array<{ kind: "live" | "exiting"; frame: BurstFrame }> = [];
+    const visibleByIndex = new Map(frames.map((f, pos) => [f.index, { frame: f, pos }]));
+    const merged: Array<
+      { kind: "live"; frame: BurstFrame; pos: number } | { kind: "exiting"; frame: BurstFrame }
+    > = [];
     for (const f of allFrames) {
       const live = visibleByIndex.get(f.index);
       if (live !== undefined) {
-        merged.push({ kind: "live", frame: live });
+        merged.push({ kind: "live", frame: live.frame, pos: live.pos });
       } else {
         const ghost = exitingByIndex.get(f.index);
         if (ghost !== undefined) merged.push({ kind: "exiting", frame: ghost });
@@ -335,36 +377,48 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
 
   const moveFocus = useCallback(
     (toPos: number, extend: boolean) => {
-      const target = frames[Math.max(0, Math.min(frames.length - 1, toPos))];
+      const cur = reviewRef.current;
+      const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
+      const target = curVisible[Math.max(0, Math.min(curVisible.length - 1, toPos))];
       if (target === undefined) return;
       follow.current = "center";
-      setFocusIndex(target.index);
+      let nextSelection = cur.selection;
+      let nextAnchor = target.index;
       if (extend) {
-        const from = anchor ?? focusIndex ?? target.index;
-        setSelection((prev) => selectRange(prev, frames, from, target.index, kept));
-        if (anchor === null) setAnchor(from);
-      } else {
-        setAnchor(target.index);
+        const from = cur.anchor ?? cur.focusIndex ?? target.index;
+        nextSelection = selectRange(cur.selection, curVisible, from, target.index, kept);
+        nextAnchor = cur.anchor ?? from;
       }
+      commitReview({
+        cullHistory: cur.cullHistory,
+        selection: nextSelection,
+        focusIndex: target.index,
+        anchor: nextAnchor
+      });
     },
-    [frames, anchor, focusIndex, kept]
+    [allFrames, kept, commitReview]
   );
 
-  // Fast subtractive culling: commits state immediately so rapid Delete taps
-  // advance the stage with zero lag while ghost cells collapse over 160 ms.
+  // Fast subtractive culling: commits state synchronously via reviewRef so
+  // rapid Delete taps (even within one render) advance with zero lag while
+  // per-frame ghost collapse timers clean up cleanly over 160 ms.
   const cullSelected = useCallback(() => {
     if (busy !== null) return;
-    const targets = cullTargets(selection, focusIndex, frames, kept);
+    const cur = reviewRef.current;
+    const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
+    const targets = cullTargets(cur.selection, cur.focusIndex, curVisible, kept);
     if (targets.length === 0) return;
     const removingSet = new Set(targets);
-    const removedFrames = frames.filter((f) => removingSet.has(f.index));
-    const nextFocus = nextFocusAfterCull(frames, focusIndex, removingSet);
+    const removedFrames = curVisible.filter((f) => removingSet.has(f.index));
+    const nextFocus = nextFocusAfterCull(curVisible, cur.focusIndex, removingSet);
 
-    setCullHistory((prev) => applyCull(prev, targets));
-    setSelection((prev) => prev.filter((i) => !removingSet.has(i)));
     follow.current = "reveal";
-    setFocusIndex(nextFocus);
-    setAnchor(nextFocus);
+    commitReview({
+      cullHistory: applyCull(cur.cullHistory, targets),
+      selection: cur.selection.filter((i) => !removingSet.has(i)),
+      focusIndex: nextFocus,
+      anchor: nextFocus
+    });
     setDiscardArmed(false);
 
     if (!prefersReducedMotion() && removedFrames.length > 0) {
@@ -373,54 +427,82 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
         ...prev.filter((e) => !removingSet.has(e.index)),
         ...batch
       ]);
-      const timer = window.setTimeout(() => {
-        exitTimersRef.current.delete(timer);
-        setExiting((prev) => prev.filter((e) => !removingSet.has(e.index)));
-      }, EXIT_ANIMATION_MS);
-      exitTimersRef.current.add(timer);
+      for (const frame of removedFrames) {
+        const prevTimer = exitTimersRef.current.get(frame.index);
+        if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+        const timer = window.setTimeout(() => {
+          exitTimersRef.current.delete(frame.index);
+          setExiting((prev) => prev.filter((e) => e.index !== frame.index));
+        }, EXIT_ANIMATION_MS);
+        exitTimersRef.current.set(frame.index, timer);
+      }
     }
-  }, [busy, selection, focusIndex, frames, kept]);
+  }, [busy, allFrames, kept, commitReview]);
 
   const applyCullStep = useCallback(
-    (step: { history: CullHistory; restored: readonly number[]; removed: readonly number[] }, selectRestoredBatch: boolean) => {
+    (
+      cur: {
+        cullHistory: CullHistory;
+        selection: Selection;
+        focusIndex: number | null;
+        anchor: number | null;
+      },
+      step: { history: CullHistory; restored: readonly number[]; removed: readonly number[] },
+      selectRestoredBatch: boolean
+    ) => {
+      const currentVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
       const nextVisible = visibleFrames(allFrames, new Set(step.history.culled));
       const next = applyCullStepToView({
-        currentVisible: frames,
+        currentVisible,
         nextVisible,
-        selection,
-        focusIndex,
+        selection: cur.selection,
+        focusIndex: cur.focusIndex,
         restored: step.restored,
         removed: step.removed,
         selectRestoredBatch
       });
-      setCullHistory(step.history);
       if (step.restored.length > 0) {
         const restoredSet = new Set(step.restored);
+        for (const idx of step.restored) {
+          const timer = exitTimersRef.current.get(idx);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            exitTimersRef.current.delete(idx);
+          }
+        }
         setExiting((prev) => prev.filter((e) => !restoredSet.has(e.index)));
       }
-      setSelection(next.selection);
       follow.current = step.restored.length > 0 ? "center" : "reveal";
-      setFocusIndex(next.focusIndex);
-      setAnchor(next.anchor);
+      commitReview({
+        cullHistory: step.history,
+        selection: next.selection,
+        focusIndex: next.focusIndex,
+        anchor: next.anchor
+      });
     },
-    [allFrames, frames, selection, focusIndex]
+    [allFrames, commitReview]
   );
 
   const performUndoCull = useCallback(() => {
-    if (busy !== null || cullHistory.undoStack.length === 0) return;
-    applyCullStep(undoCull(cullHistory), true);
-  }, [busy, cullHistory, applyCullStep]);
+    const cur = reviewRef.current;
+    if (busy !== null || cur.cullHistory.undoStack.length === 0) return;
+    applyCullStep(cur, undoCull(cur.cullHistory), true);
+  }, [busy, applyCullStep]);
 
   const performRedoCull = useCallback(() => {
-    if (busy !== null || cullHistory.redoStack.length === 0) return;
-    applyCullStep(redoCull(cullHistory), false);
-  }, [busy, cullHistory, applyCullStep]);
+    const cur = reviewRef.current;
+    if (busy !== null || cur.cullHistory.redoStack.length === 0) return;
+    applyCullStep(cur, redoCull(cur.cullHistory), false);
+  }, [busy, applyCullStep]);
 
   const performRestoreAll = useCallback(() => {
-    if (busy !== null || cullHistory.culled.length === 0) return;
+    const cur = reviewRef.current;
+    if (busy !== null || cur.cullHistory.culled.length === 0) return;
+    for (const timer of exitTimersRef.current.values()) window.clearTimeout(timer);
+    exitTimersRef.current.clear();
     setExiting([]);
-    applyCullStep(restoreAllCulled(cullHistory), false);
-  }, [busy, cullHistory, applyCullStep]);
+    applyCullStep(cur, restoreAllCulled(cur.cullHistory), false);
+  }, [busy, applyCullStep]);
 
   const keep = useCallback(async (): Promise<void> => {
     if (burstId === null || busy !== null || selection.length === 0) return;
@@ -540,7 +622,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
 
   const onDragSheet = useCallback(
     (size: ContactSheetSize) => {
-      if (burstId === null || selection.length === 0) return;
+      if (burstId === null || busy !== null || selection.length === 0) return;
       setHasExported(true);
       setDiscardArmed(false);
       startBurstDrag({
@@ -553,12 +635,12 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
         layout: { ...sheetLayout }
       });
     },
-    [burstId, selection, stamp, withPointer, sheetLayout]
+    [burstId, busy, selection, stamp, withPointer, sheetLayout]
   );
 
   const onDragImages = useCallback(
     (preset: RenderPreset, kind: "files" | "zip") => {
-      if (burstId === null || selection.length === 0) return;
+      if (burstId === null || busy !== null || selection.length === 0) return;
       setHasExported(true);
       setDiscardArmed(false);
       startBurstDrag({
@@ -570,7 +652,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
         preset
       });
     },
-    [burstId, selection, stamp, withPointer]
+    [burstId, busy, selection, stamp, withPointer]
   );
 
   const discard = useCallback(async (): Promise<void> => {
@@ -630,29 +712,52 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
         case "ArrowLeft":
         case "ArrowRight": {
           event.preventDefault();
+          const cur = reviewRef.current;
+          const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
+          const curPos = curVisible.findIndex((f) => f.index === cur.focusIndex);
           const step = event.key === "ArrowLeft" ? -1 : 1;
-          moveFocus((focusPos < 0 ? frames.length - 1 : focusPos) + step, event.shiftKey);
+          moveFocus((curPos < 0 ? curVisible.length - 1 : curPos) + step, event.shiftKey);
           return;
         }
         case "Home":
           event.preventDefault();
           moveFocus(0, event.shiftKey);
           return;
-        case "End":
+        case "End": {
           event.preventDefault();
-          moveFocus(frames.length - 1, event.shiftKey);
+          const cur = reviewRef.current;
+          const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
+          moveFocus(curVisible.length - 1, event.shiftKey);
           return;
-        case " ":
-          if (isControlTarget(event.target) || focused === null) return;
+        }
+        case " ": {
+          if (isControlTarget(event.target)) return;
+          const cur = reviewRef.current;
+          if (cur.focusIndex === null) return;
+          const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
+          if (!curVisible.some((f) => f.index === cur.focusIndex)) return;
           event.preventDefault();
-          setSelection((prev) => toggleFrame(prev, focused.index, kept));
-          setAnchor(focused.index);
+          commitReview({
+            cullHistory: cur.cullHistory,
+            selection: toggleFrame(cur.selection, cur.focusIndex, kept),
+            focusIndex: cur.focusIndex,
+            anchor: cur.focusIndex
+          });
           return;
+        }
         case "a":
-        case "A":
+        case "A": {
           event.preventDefault();
-          setSelection((prev) => toggleAll(prev, frames, kept));
+          const cur = reviewRef.current;
+          const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
+          commitReview({
+            cullHistory: cur.cullHistory,
+            selection: toggleAll(cur.selection, curVisible, kept),
+            focusIndex: cur.focusIndex,
+            anchor: cur.anchor
+          });
           return;
+        }
         case "Delete":
         case "Backspace":
           // isTypingTarget already guards text fields; Delete/Backspace must
@@ -660,14 +765,21 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
           event.preventDefault();
           cullSelected();
           return;
-        case "Escape":
+        case "Escape": {
           // Open popovers/menus claim Escape first in capture phase via
           // useDismissable and stop propagation — this only sees unclaimed Esc.
-          if (selection.length > 0) {
+          const cur = reviewRef.current;
+          if (cur.selection.length > 0) {
             event.preventDefault();
-            setSelection([]);
+            commitReview({
+              cullHistory: cur.cullHistory,
+              selection: [],
+              focusIndex: cur.focusIndex,
+              anchor: cur.anchor
+            });
           }
           return;
+        }
         default:
       }
     };
@@ -676,9 +788,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   }, [
     exportOpen,
     keepMenuOpen,
-    frames,
-    focusPos,
-    focused,
+    allFrames,
     kept,
     keep,
     moveFocus,
@@ -686,34 +796,60 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     performUndoCull,
     performRedoCull,
     quickCopy,
-    selection.length
+    selection.length,
+    commitReview
   ]);
 
   const onThumbClick = (frame: BurstFrame, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }): void => {
+    const cur = reviewRef.current;
+    const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
     follow.current = "reveal";
-    setFocusIndex(frame.index);
     if (event.shiftKey) {
-      const from = anchor ?? focusIndex ?? frame.index;
-      setSelection((prev) => selectRange(prev, frames, from, frame.index, kept));
+      const from = cur.anchor ?? cur.focusIndex ?? frame.index;
+      commitReview({
+        cullHistory: cur.cullHistory,
+        selection: selectRange(cur.selection, curVisible, from, frame.index, kept),
+        focusIndex: frame.index,
+        anchor: cur.anchor ?? from
+      });
       return;
     }
     if (event.metaKey || event.ctrlKey) {
-      setSelection((prev) => toggleFrame(prev, frame.index, kept));
-      setAnchor(frame.index);
+      commitReview({
+        cullHistory: cur.cullHistory,
+        selection: toggleFrame(cur.selection, frame.index, kept),
+        focusIndex: frame.index,
+        anchor: frame.index
+      });
       return;
     }
-    setAnchor(frame.index);
+    commitReview({
+      cullHistory: cur.cullHistory,
+      selection: cur.selection,
+      focusIndex: frame.index,
+      anchor: frame.index
+    });
   };
 
   const onCheckClick = (frame: BurstFrame, shift: boolean): void => {
-    if (shift && anchor !== null) {
-      setSelection((prev) => selectRange(prev, frames, anchor, frame.index, kept));
-    } else {
-      setSelection((prev) => toggleFrame(prev, frame.index, kept));
-      setAnchor(frame.index);
-    }
+    const cur = reviewRef.current;
+    const curVisible = visibleFrames(allFrames, new Set(cur.cullHistory.culled));
     follow.current = "reveal";
-    setFocusIndex(frame.index);
+    if (shift && cur.anchor !== null) {
+      commitReview({
+        cullHistory: cur.cullHistory,
+        selection: selectRange(cur.selection, curVisible, cur.anchor, frame.index, kept),
+        focusIndex: frame.index,
+        anchor: cur.anchor
+      });
+    } else {
+      commitReview({
+        cullHistory: cur.cullHistory,
+        selection: toggleFrame(cur.selection, frame.index, kept),
+        focusIndex: frame.index,
+        anchor: frame.index
+      });
+    }
   };
 
   const keepable = frames.filter((f) => !kept.has(f.index)).length;
@@ -818,15 +954,23 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                             }}
                             onClick={() => {
                               follow.current = "reveal";
-                              setFocusIndex(frame.index);
+                              const cur = reviewRef.current;
+                              commitReview({ ...cur, focusIndex: frame.index });
                             }}
                             onDoubleClick={() => {
                               follow.current = "reveal";
-                              setFocusIndex(frame.index);
+                              const cur = reviewRef.current;
+                              commitReview({ ...cur, focusIndex: frame.index });
                               setStageMode("still");
                             }}
                           >
-                            <img src={frame.url} alt="" draggable={false} />
+                            <img
+                              src={chosenFrames.length <= SHEET_PREVIEW_FULL_RES_MAX ? frame.url : frame.thumbUrl}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                              draggable={false}
+                            />
                             {withPointer && frame.pointer !== undefined && (
                               <img
                                 className="ps-burst__pointer"
@@ -931,8 +1075,12 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                   data-tip-keys="Space"
                   onClick={() => {
                     if (focused === null) return;
-                    setSelection((prev) => toggleFrame(prev, focused.index, kept));
-                    setAnchor(focused.index);
+                    const cur = reviewRef.current;
+                    commitReview({
+                      ...cur,
+                      selection: toggleFrame(cur.selection, focused.index, kept),
+                      anchor: focused.index
+                    });
                   }}
                 >
                   <CheckGlyph on={focusedChosen || focusedKept} />
@@ -993,7 +1141,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                   </div>
                 );
               }
-              const pos = frames.indexOf(frame);
+              const { pos } = item;
               const chosen = chosenSet.has(frame.index);
               const isKept = kept.has(frame.index);
               const gap = gaps.get(frame.index);
@@ -1271,6 +1419,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                 onSelectSheetSize={setSheetSize}
                 chosenFrames={chosenFrames}
                 stampTime={stamp}
+                busy={busy !== null}
                 busyKey={exportBusyKey}
                 copiedKey={copiedKey}
                 onExportSheet={(size, action) => void exportSheet(size, action)}

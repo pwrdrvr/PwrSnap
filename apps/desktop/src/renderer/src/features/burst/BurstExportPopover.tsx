@@ -97,6 +97,7 @@ export interface BurstExportPopoverProps {
   readonly onSelectSheetSize: (size: ContactSheetSize) => void;
   readonly chosenFrames: readonly BurstFrame[];
   readonly stampTime: boolean;
+  readonly busy?: boolean;
   readonly busyKey: string | null;
   readonly copiedKey: string | null;
   readonly onExportSheet: (size: ContactSheetSize, action: "copy" | "save") => void;
@@ -118,6 +119,7 @@ export function BurstExportPopover({
   onSelectSheetSize,
   chosenFrames,
   stampTime,
+  busy = false,
   busyKey,
   copiedKey,
   onExportSheet,
@@ -135,7 +137,7 @@ export function BurstExportPopover({
   useFocusReturn({ open, containerRef: surfaceRef, returnFocusRef: triggerRef });
 
   const sheetDims = useMemo(() => {
-    if (chosenFrames.length === 0) return null;
+    if (!open || chosenFrames.length === 0) return null;
     const images = chosenFrames.map((f) => ({ width: f.widthPx, height: f.heightPx }));
     return Object.fromEntries(
       CONTACT_SHEET_SIZES.map((size) => {
@@ -149,7 +151,7 @@ export function BurstExportPopover({
         return [size, { width: plan.width, height: plan.height, columns: plan.columns }];
       })
     ) as Record<ContactSheetSize, { width: number; height: number; columns: number }>;
-  }, [chosenFrames, layout.columns, layout.spacing, stampTime]);
+  }, [open, chosenFrames, layout.columns, layout.spacing, stampTime]);
 
   if (!open) return null;
 
@@ -157,7 +159,7 @@ export function BurstExportPopover({
   const overCap =
     (mode === "copy" && count > BURST_COPY_ALL_MAX) ||
     (mode === "sheet" && count > BURST_CONTACT_SHEET_MAX);
-  const disabled = count === 0 || busyKey !== null || overCap;
+  const disabled = count === 0 || busy || busyKey !== null || overCap;
 
   return (
     <div

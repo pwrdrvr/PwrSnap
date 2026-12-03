@@ -7,9 +7,11 @@ import {
   CONTACT_SHEET_WIDTHS,
   planContactSheet,
   type ContactSheetBackground,
+  type ContactSheetImageSize,
   type ContactSheetLayout,
   type ContactSheetPlan,
-  type ContactSheetSize
+  type ContactSheetSize,
+  type ContactSheetTile
 } from "@pwrsnap/shared";
 
 /** The 45° hatch is a seamless tile: a pixel is dark when (x + y) mod period
@@ -109,9 +111,16 @@ export async function bakeContactSheet(args: {
   /** Optional per-tile captions (same order as `imagePaths`). When non-empty,
    *  reserves a caption bar beneath each cell and draws step + label there. */
   tileLabels?: readonly string[];
+  /** Optional per-tile overlay composited onto the resized tile in tile
+   *  coordinates (e.g., burst pointer sprites without full-res scratch PNGs). */
+  tileOverlay?: (
+    index: number,
+    tile: ContactSheetTile,
+    sourceSize: ContactSheetImageSize
+  ) => Promise<OverlayOptions | null>;
   signal?: AbortSignal;
 }): Promise<ContactSheetBakeResult> {
-  const images = [];
+  const images: ContactSheetImageSize[] = [];
   for (const path of args.imagePaths) {
     args.signal?.throwIfAborted();
     const meta = await sharp(path).metadata();
@@ -137,11 +146,29 @@ export async function bakeContactSheet(args: {
   for (const [index, path] of args.imagePaths.entries()) {
     args.signal?.throwIfAborted();
     const tile = plan.tiles[index]!;
+    const sourceSize = images[index]!;
+    const extraOverlay =
+      args.tileOverlay !== undefined ? await args.tileOverlay(index, tile, sourceSize) : null;
     // A fast PNG keeps each tile compact in memory until the composite.
-    const input = await sharp(path)
-      .resize(tile.width, tile.height, { fit: "fill" })
-      .png({ compressionLevel: 1 })
-      .toBuffer();
+    let input: Buffer;
+    if (extraOverlay !== null) {
+      const { data, info } = await sharp(path)
+        .resize(tile.width, tile.height, { fit: "fill" })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      input = await sharp(data, {
+        raw: { width: info.width, height: info.height, channels: info.channels }
+      })
+        .composite([extraOverlay])
+        .png({ compressionLevel: 1 })
+        .toBuffer();
+    } else {
+      input = await sharp(path)
+        .resize(tile.width, tile.height, { fit: "fill" })
+        .png({ compressionLevel: 1 })
+        .toBuffer();
+    }
     overlays.push({ input, top: tile.y, left: tile.x });
     const label = args.tileLabels?.[index];
     if (tile.caption !== undefined && label !== undefined && label.length > 0) {

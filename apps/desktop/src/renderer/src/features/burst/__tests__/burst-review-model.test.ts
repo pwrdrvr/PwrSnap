@@ -17,6 +17,7 @@ import {
   EMPTY_CULL_HISTORY,
   formatOffset,
   nextFocusAfterCull,
+  reconcileCullHistory,
   reconcileSelection,
   redoCull,
   restoreAllCulled,
@@ -407,5 +408,28 @@ describe("culling and undo/redo model", () => {
     expect(nextFocusAfterCull(vis, 14, new Set([13, 14]))).toBe(12);
     expect(nextFocusAfterCull(vis, 12, new Set([10, 11]))).toBe(12);
     expect(nextFocusAfterCull(vis, 12, new Set([10, 11, 12, 13, 14]))).toBeNull();
+  });
+
+  test("undoStack stores O(K) deltas rather than O(K^2) full snapshots across sequential culls", () => {
+    let history: CullHistory = EMPTY_CULL_HISTORY;
+    const n = 200;
+    for (let i = 0; i < n; i++) {
+      history = applyCull(history, [i]);
+    }
+    const storedIndexes = history.undoStack.reduce(
+      (sum, delta) => sum + delta.added.length + delta.removed.length,
+      0
+    );
+    expect(storedIndexes).toBe(n);
+  });
+
+  test("reconcileCullHistory drops kept-only deltas so Undo/Redo never stall on a no-op step", () => {
+    const frames = [10, 11, 12].map((index) => ({ index }));
+    let h = applyCull(EMPTY_CULL_HISTORY, [10]);
+    h = undoCull(h).history; // redoStack has [{ added: [10], removed: [] }]
+    const reconciled = reconcileCullHistory(h, frames, new Set([10]));
+    expect(reconciled.culled).toEqual([]);
+    expect(reconciled.undoStack).toEqual([]);
+    expect(reconciled.redoStack).toEqual([]);
   });
 });

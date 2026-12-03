@@ -79,6 +79,7 @@ type BurstSession = {
   /** The temp directory this session owns and deletes. */
   rootDir: string;
   frames: SessionFrame[];
+  framesByIndex: Map<number, SessionFrame>;
   kept: Set<number>;
   evictedFrames: number;
   droppedFrames: number;
@@ -262,10 +263,12 @@ export function openBurstSession(input: {
     throw new Error("burst root is not a burst temp directory");
   }
   const id = nanoid(12);
+  const frames = acceptRecorderFrames(input.framesDir, input.frames);
   sessions.set(id, {
     id,
     rootDir: input.rootDir,
-    frames: acceptRecorderFrames(input.framesDir, input.frames),
+    frames,
+    framesByIndex: new Map(frames.map((f) => [f.index, f])),
     kept: new Set(),
     evictedFrames: Math.max(0, input.evictedFrames | 0),
     droppedFrames: Math.max(0, input.droppedFrames | 0),
@@ -313,7 +316,7 @@ export function burstPointerSpritePath(burstId: string, spriteId: number): strin
 
 /** The file a frame URL resolves to, or null once the session is gone. */
 export function burstFramePath(burstId: string, index: number): string | null {
-  return sessions.get(burstId)?.frames.find((f) => f.index === index)?.path ?? null;
+  return sessions.get(burstId)?.framesByIndex.get(index)?.path ?? null;
 }
 
 /**
@@ -326,7 +329,7 @@ export function burstThumbPaths(
   index: number
 ): { framePath: string; thumbsDir: string; thumbPath: string } | null {
   const s = sessions.get(burstId);
-  const frame = s?.frames.find((f) => f.index === index);
+  const frame = s?.framesByIndex.get(index);
   if (s === undefined || frame === undefined) return null;
   const thumbsDir = join(s.rootDir, "thumbs");
   return { framePath: frame.path, thumbsDir, thumbPath: join(thumbsDir, `${index}.jpg`) };

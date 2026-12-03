@@ -110,12 +110,15 @@ function timeBadgeSvg(frameWidth: number, frameHeight: number, label: string): {
 }
 
 /** Clip a sprite overlay to the base frame's bounds so Sharp never rejects
- *  a cursor that overhangs the edge of a recorded rectangle. */
+ *  a cursor that overhangs the edge of a recorded rectangle. Reuses cached
+ *  resized sprite PNGs when unclipped at the same size across multiple frames. */
 async function clippedPointerOverlay(
+  spriteId: number,
   spriteBytes: Buffer,
   placement: { xPx: number; yPx: number; drawWidthPx: number; drawHeightPx: number },
   frameWidth: number,
-  frameHeight: number
+  frameHeight: number,
+  resizedCache?: Map<string, Promise<Buffer>>
 ): Promise<OverlayOptions | null> {
   const drawW = Math.max(1, Math.round(placement.drawWidthPx));
   const drawH = Math.max(1, Math.round(placement.drawHeightPx));
@@ -130,18 +133,31 @@ async function clippedPointerOverlay(
   const visH = visBottom - visTop;
   if (visW <= 0 || visH <= 0) return null;
 
-  let pipeline = sharp(spriteBytes).resize(drawW, drawH, { fit: "fill" });
-  if (visW < drawW || visH < drawH) {
-    // Materialize the resized sprite before extracting the visible region.
-    const resized = await pipeline.png({ compressionLevel: 1 }).toBuffer();
-    pipeline = sharp(resized).extract({
+  const cacheKey = `${spriteId}:${drawW}x${drawH}`;
+  const getResized = (): Promise<Buffer> => {
+    const existing = resizedCache?.get(cacheKey);
+    if (existing !== undefined) return existing;
+    const created = sharp(spriteBytes)
+      .resize(drawW, drawH, { fit: "fill" })
+      .png({ compressionLevel: 1 })
+      .toBuffer();
+    resizedCache?.set(cacheKey, created);
+    return created;
+  };
+
+  const resized = await getResized();
+  if (visW === drawW && visH === drawH) {
+    return { input: resized, left: visLeft, top: visTop };
+  }
+  const input = await sharp(resized)
+    .extract({
       left: visLeft - left,
       top: visTop - top,
       width: visW,
       height: visH
-    });
-  }
-  const input = await pipeline.png({ compressionLevel: 1 }).toBuffer();
+    })
+    .png({ compressionLevel: 1 })
+    .toBuffer();
   return { input, left: visLeft, top: visTop };
 }
 
@@ -174,11 +190,12 @@ async function renderBurstFrame(args: {
   devicePixelRatio: number;
   withPointer: boolean;
   readSprite: (sprite: PointerSpriteFile) => Promise<Buffer | null>;
+  resizedSprites: Map<string, Promise<Buffer>>;
   timeBadgeLabel: string | null;
   maxWidthPx: number | null;
   destPath: string;
 }): Promise<void> {
-  const { frame, sprites, devicePixelRatio, withPointer, readSprite, timeBadgeLabel, maxWidthPx, destPath } = args;
+  const { frame, sprites, devicePixelRatio, withPointer, readSprite, resizedSprites, timeBadgeLabel, maxWidthPx, destPath } = args;
   const overlays: OverlayOptions[] = [];
 
   if (withPointer) {
@@ -186,7 +203,14 @@ async function renderBurstFrame(args: {
     if (placed !== null) {
       const spriteBytes = await readSprite(placed.sprite);
       if (spriteBytes !== null) {
-        const overlay = await clippedPointerOverlay(spriteBytes, placed, frame.widthPx, frame.heightPx);
+        const overlay = await clippedPointerOverlay(
+          placed.sprite.id,
+          spriteBytes,
+          placed,
+          frame.widthPx,
+          frame.heightPx,
+          resizedSprites
+        );
         if (overlay !== null) overlays.push(overlay);
       }
     }
@@ -202,11 +226,23 @@ async function renderBurstFrame(args: {
     return;
   }
 
+  if (overlays.length > 0 && !needsResize) {
+    // Single pass: composite at native resolution and write directly to disk.
+    await sharp(frame.path).composite(overlays).png().toFile(destPath);
+    return;
+  }
+
   let img = sharp(frame.path);
   if (overlays.length > 0) {
-    // Composite at native resolution first so pointer + badge coordinates match.
-    const composited = await img.composite(overlays).png({ compressionLevel: 1 }).toBuffer();
-    img = sharp(composited);
+    // Composite at native resolution into raw pixels (avoids redundant PNG
+    // zlib compression/decompression before downscaling).
+    const { data, info } = await img
+      .composite(overlays)
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    img = sharp(data, {
+      raw: { width: info.width, height: info.height, channels: info.channels }
+    });
   }
   if (needsResize && maxWidthPx !== null) {
     img = img.resize({ width: maxWidthPx, withoutEnlargement: true });
@@ -216,9 +252,9 @@ async function renderBurstFrame(args: {
 
 /**
  * Bake the chosen burst stills into a contact sheet PNG at `destPath`.
- * Pointers are composited onto each tile when `withPointer` is true; when
- * `stampTime` is true, timestamps sit cleanly in each tile's gutter caption
- * bar (never covering the screenshot's top-left UI).
+ * Pointers are composited directly onto each resized tile (zero full-res
+ * scratch PNG round-trips) when `withPointer` is true; when `stampTime` is
+ * true, timestamps sit cleanly in each tile's gutter caption bar.
  */
 export async function bakeBurstContactSheet(args: {
   snapshot: BurstExportSnapshot;
@@ -231,48 +267,47 @@ export async function bakeBurstContactSheet(args: {
 }): Promise<{ plan: ContactSheetPlan }> {
   const { snapshot, size, layout, stampTime, withPointer, destPath, signal } = args;
   const readSprite = makeSpriteReader();
+  const resizedSprites = new Map<string, Promise<Buffer>>();
   const firstUtcMs = snapshot.frames[0]!.utcMs;
-  const scratchDir = join(dirname(destPath), `.burst-tiles-${randomUUID().slice(0, 8)}`);
-  const imagePaths: string[] = [];
-  const tileLabels: string[] = [];
+  const imagePaths = snapshot.frames.map((f) => f.path);
+  const tileLabels = stampTime
+    ? snapshot.frames.map((frame) => `${formatClockMs(frame.utcMs)} (${formatOffset(frame.utcMs - firstUtcMs)})`)
+    : undefined;
 
-  try {
-    await mkdir(scratchDir, { recursive: true });
-    for (const [i, frame] of snapshot.frames.entries()) {
-      signal?.throwIfAborted();
-      if (stampTime) {
-        tileLabels.push(`${formatClockMs(frame.utcMs)} (${formatOffset(frame.utcMs - firstUtcMs)})`);
-      }
-      const placed = withPointer ? framePointerPlacement(frame, snapshot.sprites, snapshot.devicePixelRatio) : null;
-      if (placed === null) {
-        imagePaths.push(frame.path);
-        continue;
-      }
-      const tilePath = join(scratchDir, `tile-${i}.png`);
-      await renderBurstFrame({
-        frame,
-        sprites: snapshot.sprites,
-        devicePixelRatio: snapshot.devicePixelRatio,
-        withPointer: true,
-        readSprite,
-        timeBadgeLabel: null,
-        maxWidthPx: null,
-        destPath: tilePath
-      });
-      imagePaths.push(tilePath);
-    }
-
-    return await bakeContactSheet({
-      imagePaths,
-      size,
-      layout,
-      destPath,
-      ...(stampTime ? { tileLabels } : {}),
-      ...(signal !== undefined ? { signal } : {})
-    });
-  } finally {
-    await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  return bakeContactSheet({
+    imagePaths,
+    size,
+    layout,
+    destPath,
+    ...(tileLabels !== undefined ? { tileLabels } : {}),
+    ...(withPointer
+      ? {
+          tileOverlay: async (index, tile, sourceSize) => {
+            const frame = snapshot.frames[index]!;
+            const placed = framePointerPlacement(frame, snapshot.sprites, snapshot.devicePixelRatio);
+            if (placed === null) return null;
+            const spriteBytes = await readSprite(placed.sprite);
+            if (spriteBytes === null) return null;
+            const scaleX = tile.width / Math.max(1, sourceSize.width);
+            const scaleY = tile.height / Math.max(1, sourceSize.height);
+            return clippedPointerOverlay(
+              placed.sprite.id,
+              spriteBytes,
+              {
+                xPx: placed.xPx * scaleX,
+                yPx: placed.yPx * scaleY,
+                drawWidthPx: placed.drawWidthPx * scaleX,
+                drawHeightPx: placed.drawHeightPx * scaleY
+              },
+              tile.width,
+              tile.height,
+              resizedSprites
+            );
+          }
+        }
+      : {}),
+    ...(signal !== undefined ? { signal } : {})
+  });
 }
 
 /**
@@ -290,6 +325,7 @@ export async function renderBurstSeparateFiles(args: {
   const { snapshot, preset, stampTime, withPointer, outDir, signal } = args;
   await mkdir(outDir, { recursive: true });
   const readSprite = makeSpriteReader();
+  const resizedSprites = new Map<string, Promise<Buffer>>();
   const firstUtcMs = snapshot.frames[0]!.utcMs;
   const maxWidthPx = burstPresetMaxWidth(preset);
   const stem = burstFileStem(snapshot);
@@ -309,6 +345,7 @@ export async function renderBurstSeparateFiles(args: {
       devicePixelRatio: snapshot.devicePixelRatio,
       withPointer,
       readSprite,
+      resizedSprites,
       timeBadgeLabel: label,
       maxWidthPx,
       destPath
@@ -316,6 +353,17 @@ export async function renderBurstSeparateFiles(args: {
     paths.push(destPath);
   }
   return paths;
+}
+
+async function renameAtomic(tmpPath: string, destPath: string): Promise<void> {
+  try {
+    await rename(tmpPath, destPath);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException | null)?.code;
+    if (code !== "EEXIST" && code !== "EPERM") throw cause;
+    await rm(destPath, { force: true });
+    await rename(tmpPath, destPath);
+  }
 }
 
 /** Write a flat stored ZIP archive of `filePaths` atomically to `destPath`. */
@@ -336,7 +384,7 @@ export async function writeBurstZip(filePaths: readonly string[], destPath: stri
     }
     zip.end();
     await pipeline(output, destination);
-    await publishFileAtomic(tmpPath, destPath);
+    await renameAtomic(tmpPath, destPath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }
@@ -347,14 +395,7 @@ export async function publishFileAtomic(source: string, destPath: string): Promi
   const tmpPath = join(dirname(destPath), `.${basename(destPath)}.tmp-${randomUUID().slice(0, 8)}`);
   try {
     await copyFile(source, tmpPath);
-    try {
-      await rename(tmpPath, destPath);
-    } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException | null)?.code;
-      if (code !== "EEXIST" && code !== "EPERM") throw cause;
-      await rm(destPath, { force: true });
-      await rename(tmpPath, destPath);
-    }
+    await renameAtomic(tmpPath, destPath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }

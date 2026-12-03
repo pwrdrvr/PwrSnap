@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.8 - 2026-12-02
+
+- Burst Review - Added culling with undo and redo, plus a live contact sheet
+  preview for selected frames.
+- Burst Exports - Added direct copy and drag for selected frames, plus ZIP
+  and contact sheet exports from Burst Review. You can also save the contact
+  sheet as a single snap in the Library.
+
 ## v1.4.7 - 2026-12-02
 
 - Video Editing - Added optional on-device filler-word cut suggestions on

@@ -196,4 +196,58 @@ describe("planContactSheet", () => {
       planContactSheet({ images: [], widthPx: 2400, columns: "auto", spacing: "tight" })
     ).toThrow();
   });
+
+  test("captionRow reserves a non-overlapping caption bar below every cell and still respects size caps", () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({ width: fc.integer({ min: 80, max: 4000 }), height: fc.integer({ min: 80, max: 4000 }) }),
+          { minLength: 1, maxLength: 60 }
+        ),
+        fc.constantFrom(1600, 2400, 3600),
+        fc.oneof(fc.constant("auto" as const), fc.integer({ min: 1, max: 8 })),
+        fc.constantFrom("none" as const, "tight" as const, "roomy" as const),
+        (images, widthPx, columns, spacing) => {
+          const without = planContactSheet({ images, widthPx, columns, spacing });
+          const withCaps = planContactSheet({ images, widthPx, columns, spacing, captionRow: true });
+
+          expect(without.captionHeight).toBe(0);
+          for (const t of without.tiles) expect(t.caption).toBeUndefined();
+
+          expect(withCaps.captionHeight).toBeGreaterThan(0);
+          expect(withCaps.height).toBeLessThanOrEqual(CONTACT_SHEET_MAX_HEIGHT);
+          expect(withCaps.width * withCaps.height).toBeLessThanOrEqual(CONTACT_SHEET_MAX_PIXELS);
+          expect(withCaps.tiles).toHaveLength(images.length);
+
+          // Every tile and its caption stay inside the padded sheet and never overlap any other box.
+          const boxes: Array<{ x: number; y: number; width: number; height: number }> = [];
+          for (const tile of withCaps.tiles) {
+            expect(tile.caption).toBeDefined();
+            const cap = tile.caption!;
+            expect(cap.height).toBe(withCaps.captionHeight);
+            expect(cap.width).toBe(withCaps.cellWidth);
+            expect(cap.y).toBeGreaterThanOrEqual(tile.y + tile.height);
+            expect(cap.x).toBeGreaterThanOrEqual(withCaps.padding);
+            expect(cap.x + cap.width).toBeLessThanOrEqual(withCaps.width - withCaps.padding);
+            expect(cap.y + cap.height).toBeLessThanOrEqual(withCaps.height - withCaps.padding);
+            boxes.push({ x: tile.x, y: tile.y, width: tile.width, height: tile.height });
+            boxes.push(cap);
+          }
+          for (let i = 0; i < boxes.length; i++) {
+            const a = boxes[i]!;
+            for (let j = i + 1; j < boxes.length; j++) {
+              const b = boxes[j]!;
+              const overlaps =
+                a.x < b.x + b.width &&
+                a.x + a.width > b.x &&
+                a.y < b.y + b.height &&
+                a.y + a.height > b.y;
+              expect(overlaps).toBe(false);
+            }
+          }
+        }
+      ),
+      { numRuns: 200 }
+    );
+  });
 });

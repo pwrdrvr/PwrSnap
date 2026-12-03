@@ -17,6 +17,7 @@ import {
   discardBurst,
   discardBurstSync,
   getBurstSessionView,
+  isBurstExported,
   onBurstSessionChange
 } from "./burst-session";
 
@@ -51,7 +52,7 @@ function unkeptFrames(burstId: string): number {
 export function openBurstReviewWindow(burstId: string): void {
   wire();
   showBurstReviewWindow(burstId, {
-    needsConfirm: () => !quitting && unkeptFrames(burstId) > 0,
+    needsConfirm: () => !quitting && !isBurstExported(burstId) && unkeptFrames(burstId) > 0,
     confirm: async (window) => {
       const unkept = unkeptFrames(burstId);
       if (unkept === 0) return true;

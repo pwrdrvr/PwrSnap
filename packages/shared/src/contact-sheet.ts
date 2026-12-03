@@ -65,7 +65,16 @@ export function isContactSheetColumns(value: unknown): value is ContactSheetColu
 
 export type ContactSheetImageSize = { width: number; height: number };
 
-export type ContactSheetTile = { x: number; y: number; width: number; height: number };
+export type ContactSheetCaptionRect = { x: number; y: number; width: number; height: number };
+
+export type ContactSheetTile = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Optional gutter bar beneath the tile for a per-still caption (e.g. burst time). */
+  caption?: ContactSheetCaptionRect;
+};
 
 export type ContactSheetPlan = {
   width: number;
@@ -74,6 +83,8 @@ export type ContactSheetPlan = {
   rows: number;
   cellWidth: number;
   cellHeight: number;
+  /** Height reserved beneath each cell for a caption bar (0 when no captions). */
+  captionHeight: number;
   gap: number;
   padding: number;
   /** One per input image, in input order. */
@@ -81,6 +92,12 @@ export type ContactSheetPlan = {
   /** True when the size caps forced a narrower sheet than requested. */
   scaledDown: boolean;
 };
+
+/** Caption bar height for a cell of `cellWidth` px: readable at S/M/L, never
+ *  dwarfing a small cell or sprawling on a giant single-column stack. */
+export function contactSheetCaptionHeight(cellWidth: number): number {
+  return Math.max(24, Math.min(44, Math.round(cellWidth * 0.036)));
+}
 
 function sanitizeSize(size: ContactSheetImageSize): ContactSheetImageSize {
   const width = Number.isFinite(size.width) && size.width >= 1 ? Math.floor(size.width) : 1;
@@ -131,7 +148,8 @@ function planAtWidth(
   requestedWidth: number,
   columns: number,
   spacing: ContactSheetSpacing,
-  cellAspect: number
+  cellAspect: number,
+  captionRow: boolean
 ): Omit<ContactSheetPlan, "scaledDown"> {
   const gap = contactSheetGap(requestedWidth, spacing);
   const padding = gap;
@@ -142,25 +160,36 @@ function planAtWidth(
     Math.min(widestImage, Math.floor((requestedWidth - 2 * padding - (columns - 1) * gap) / columns))
   );
   const cellHeight = Math.max(1, Math.round(cellWidth / cellAspect));
+  const captionHeight = captionRow ? contactSheetCaptionHeight(cellWidth) : 0;
+  const rowHeight = cellHeight + captionHeight;
   const width = 2 * padding + columns * cellWidth + (columns - 1) * gap;
-  const height = 2 * padding + rows * cellHeight + (rows - 1) * gap;
-  const tiles = sizes.map((size, index) => {
+  const height = 2 * padding + rows * rowHeight + (rows - 1) * gap;
+  const tiles: ContactSheetTile[] = sizes.map((size, index) => {
     const col = index % columns;
     const row = Math.floor(index / columns);
     const cellX = padding + col * (cellWidth + gap);
-    const cellY = padding + row * (cellHeight + gap);
+    const cellY = padding + row * (rowHeight + gap);
     // Contain, then never past the image's own pixels.
     const scale = Math.min(cellWidth / size.width, cellHeight / size.height, 1);
     const tileWidth = Math.min(cellWidth, Math.max(1, Math.round(size.width * scale)));
     const tileHeight = Math.min(cellHeight, Math.max(1, Math.round(size.height * scale)));
-    return {
+    const tile: ContactSheetTile = {
       x: cellX + Math.floor((cellWidth - tileWidth) / 2),
       y: cellY + Math.floor((cellHeight - tileHeight) / 2),
       width: tileWidth,
       height: tileHeight
     };
+    if (captionHeight > 0) {
+      tile.caption = {
+        x: cellX,
+        y: cellY + cellHeight,
+        width: cellWidth,
+        height: captionHeight
+      };
+    }
+    return tile;
   });
-  return { width, height, columns, rows, cellWidth, cellHeight, gap, padding, tiles };
+  return { width, height, columns, rows, cellWidth, cellHeight, captionHeight, gap, padding, tiles };
 }
 
 /**
@@ -175,10 +204,13 @@ export function planContactSheet(args: {
   widthPx: number;
   columns: ContactSheetColumns;
   spacing: ContactSheetSpacing;
+  /** Reserve a caption bar below each cell (for burst timestamps). */
+  captionRow?: boolean;
 }): ContactSheetPlan {
   if (args.images.length === 0) {
     throw new Error("A contact sheet needs at least one image");
   }
+  const captionRow = args.captionRow === true;
   const sizes = args.images.map(sanitizeSize);
   const cellAspect = Math.min(
     20,
@@ -186,7 +218,7 @@ export function planContactSheet(args: {
   );
   const columns = resolveContactSheetColumns(args.columns, sizes.length, cellAspect);
   let width = Math.max(columns, Math.floor(args.widthPx));
-  let plan = planAtWidth(sizes, width, columns, args.spacing, cellAspect);
+  let plan = planAtWidth(sizes, width, columns, args.spacing, cellAspect, captionRow);
   let scaledDown = false;
   // Shrink until both caps hold. Each pass estimates the factor from the
   // sheet as laid out (cells capped at the widest image can make it narrower
@@ -201,7 +233,7 @@ export function planContactSheet(args: {
       Math.sqrt(CONTACT_SHEET_MAX_PIXELS / (plan.width * plan.height))
     );
     width = Math.max(columns, Math.min(plan.width - 1, Math.floor(plan.width * factor)));
-    plan = planAtWidth(sizes, width, columns, args.spacing, cellAspect);
+    plan = planAtWidth(sizes, width, columns, args.spacing, cellAspect, captionRow);
     scaledDown = true;
   }
   return { ...plan, scaledDown };

@@ -6,6 +6,7 @@
 // typed Req<C> / Res<C> inference per command name.
 
 import type {
+  BurstDragPayload,
   CartDragPayload,
   CommandName,
   PerfMarkPayload,
@@ -236,6 +237,7 @@ declare global {
         expectedCacheKey?: string;
       }): void;
       startCartZipDrag(payload: CartDragPayload): void;
+      startBurstDrag(payload: BurstDragPayload): void;
       reportSelectorDiagnostics(payload: {
         innerWidth: number;
         innerHeight: number;

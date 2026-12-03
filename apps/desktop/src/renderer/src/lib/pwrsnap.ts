@@ -6,6 +6,7 @@
 
 import {
   createCaptureInvocation,
+  type BurstDragPayload,
   type CaptureInvocationOrigin,
   type ContactSheetLayout,
   type ContactSheetSize,
@@ -153,6 +154,12 @@ export function startCartZipDrag(
  *  `preset` and hands every path to `webContents.startDrag`). */
 export function startCartFilesDrag(captureIds: string[], preset: RenderPreset): void {
   window.pwrsnapApi?.startCartZipDrag({ kind: "files", captureIds, preset });
+}
+
+/** Drag a Burst Review direct export (contact sheet, separate PNGs, or Zip)
+ *  straight out of the review window without saving to the Library. */
+export function startBurstDrag(payload: BurstDragPayload): void {
+  window.pwrsnapApi?.startBurstDrag(payload);
 }
 
 /** Drag the cart's contact sheet out as one PNG. */

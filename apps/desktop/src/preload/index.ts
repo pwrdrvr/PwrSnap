@@ -64,6 +64,7 @@ try {
 import {
   EVENT_CHANNELS,
   IPC_CAPTURE_DRAG_START,
+  IPC_BURST_DRAG_START,
   IPC_CART_ZIP_DRAG_START,
   IPC_PERMISSION_GUIDE_DRAG_START,
   IPC_CMD,
@@ -73,7 +74,7 @@ import type {
   RenderPreset,
   VideoPreset
 } from "@pwrsnap/shared/protocol";
-import type { CartDragPayload, PerfMarkPayload } from "@pwrsnap/shared/ipc";
+import type { BurstDragPayload, CartDragPayload, PerfMarkPayload } from "@pwrsnap/shared/ipc";
 import { parseAppearanceArg } from "@pwrsnap/shared/appearance-arg";
 import { resolveDroppedFilePath } from "./dropped-file-path";
 import { createEventSubscriber, LATCHED_EVENT_CHANNELS } from "./latched-events";
@@ -635,6 +636,13 @@ const pwrsnapApi = {
    */
   startCartZipDrag(payload: CartDragPayload): void {
     ipcRenderer.send(IPC_CART_ZIP_DRAG_START, payload);
+  },
+  /**
+   * Renderer -> main native file drag for Burst Review direct exports
+   * (contact sheet, separate PNGs, or Zip) without saving to the Library.
+   */
+  startBurstDrag(payload: BurstDragPayload): void {
+    ipcRenderer.send(IPC_BURST_DRAG_START, payload);
   },
   /**
    * Subscribe to forwarded-key events from main. globalShortcut on

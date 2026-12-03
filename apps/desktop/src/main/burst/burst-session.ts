@@ -53,7 +53,7 @@ export type RecorderBurstFrame = {
   pointer?: { x: number; y: number; sprite?: number };
 };
 
-type SessionFrame = {
+export type BurstSessionFrame = {
   index: number;
   path: string;
   utcMs: number;
@@ -61,6 +61,8 @@ type SessionFrame = {
   heightPx: number;
   pointer?: FramePointer;
 };
+
+type SessionFrame = BurstSessionFrame;
 
 /** A pointer sprite the recorder wrote; sizes and hotspot in POINTS. */
 export type PointerSpriteFile = {
@@ -84,6 +86,9 @@ type BurstSession = {
   sourceWindowTitle: string | null;
   devicePixelRatio: number;
   sprites: Map<number, PointerSpriteFile>;
+  /** True once the user exported (copied / saved / dragged) from this burst,
+   *  so closing the review window skips the "Discard frames?" confirmation. */
+  exported: boolean;
   /** A keep is running: a second keep or a discard waits for it. */
   busy: Promise<unknown> | null;
 };
@@ -262,6 +267,7 @@ export function openBurstSession(input: {
     sourceWindowTitle: input.sourceWindowTitle,
     devicePixelRatio: input.devicePixelRatio > 0 ? input.devicePixelRatio : 1,
     sprites: input.pointerDir === undefined ? new Map() : acceptPointerSprites(input.pointerDir, input.pointerSprites ?? []),
+    exported: false,
     busy: null
   });
   log.info("burst session opened", { burstId: id, frames: sessions.get(id)!.frames.length });
@@ -362,6 +368,62 @@ export function hasOpenBursts(): boolean {
 
 export function openBurstIds(): string[] {
   return [...sessions.keys()];
+}
+
+export function markBurstExported(burstId: string): void {
+  const s = sessions.get(burstId);
+  if (s !== undefined) s.exported = true;
+}
+
+export function isBurstExported(burstId: string): boolean {
+  return sessions.get(burstId)?.exported === true;
+}
+
+export type BurstExportSnapshot = {
+  burstId: string;
+  rootDir: string;
+  frames: BurstSessionFrame[];
+  sourceApp: { bundleId: string | null; appName: string | null } | null;
+  sourceWindowTitle: string | null;
+  devicePixelRatio: number;
+  sprites: ReadonlyMap<number, PointerSpriteFile>;
+};
+
+/**
+ * Resolve the chosen frames (in capture order) for a direct export without
+ * closing the session. Fails if the burst is closed or no valid frames match.
+ */
+export function resolveBurstExportFrames(
+  burstId: string,
+  frameIndexes: readonly number[]
+): Result<BurstExportSnapshot, PwrSnapError> {
+  const s = sessions.get(burstId);
+  if (s === undefined) {
+    return {
+      ok: false,
+      error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
+    };
+  }
+  const wanted = new Set(frameIndexes.filter((i) => Number.isInteger(i)));
+  const chosen = s.frames.filter((f) => wanted.has(f.index));
+  if (chosen.length === 0) {
+    return {
+      ok: false,
+      error: { kind: "validation", code: "nothing_selected", message: "Choose at least one frame to export." }
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      burstId: s.id,
+      rootDir: s.rootDir,
+      frames: chosen,
+      sourceApp: s.sourceApp,
+      sourceWindowTitle: s.sourceWindowTitle,
+      devicePixelRatio: s.devicePixelRatio,
+      sprites: s.sprites
+    }
+  };
 }
 
 // ── the capture-time label ─────────────────────────────────────────────
@@ -531,6 +593,84 @@ export async function keepBurstFrames(
     await closeSession(s);
     log.info("burst kept", { burstId, kept: captureIds.length, of: s.frames.length });
     return { ok: true, value: { captureIds } };
+  })();
+  s.busy = work;
+  try {
+    return await work;
+  } finally {
+    if (s.busy === work) s.busy = null;
+  }
+}
+
+export type KeepSheetBakeOutcome = {
+  width: number;
+  height: number;
+  imageCount: number;
+  scaledDown: boolean;
+};
+
+/**
+ * Bake the chosen stills into ONE contact sheet snap in the Library, then
+ * discard the burst and close the session. Serializes on `s.busy` just like
+ * `keepBurstFrames` so a concurrent discard or keep waits for it.
+ */
+export async function keepBurstContactSheet(
+  burstId: string,
+  frameIndexes: readonly number[],
+  bakeToPath: (snapshot: BurstExportSnapshot, destPath: string) => Promise<KeepSheetBakeOutcome>,
+  persist: PersistStill
+): Promise<Result<{ captureId: string } & KeepSheetBakeOutcome, PwrSnapError>> {
+  const s = sessions.get(burstId);
+  if (s === undefined) {
+    return {
+      ok: false,
+      error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
+    };
+  }
+  while (s.busy !== null) await s.busy.catch(() => undefined);
+  if (sessions.get(burstId) !== s) {
+    return {
+      ok: false,
+      error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
+    };
+  }
+  const resolved = resolveBurstExportFrames(burstId, frameIndexes);
+  if (!resolved.ok) return resolved;
+  const snapshot = resolved.value;
+
+  const work = (async (): Promise<Result<{ captureId: string } & KeepSheetBakeOutcome, PwrSnapError>> => {
+    const staged = join(s.rootDir, `keep-sheet-${nanoid(6)}.png`);
+    try {
+      const baked = await bakeToPath(snapshot, staged);
+      const firstKept = snapshot.frames[0]!;
+      const persisted = await persist(staged, s.sourceApp, {
+        devicePixelRatio: 1,
+        sourceWindowTitle: s.sourceWindowTitle,
+        capturedAt: new Date(Math.round(firstKept.utcMs)).toISOString(),
+        tags: ["burst", "contact-sheet"]
+      });
+      if (!persisted.ok) return persisted;
+      await closeSession(s);
+      log.info("burst kept as contact sheet", {
+        burstId,
+        captureId: persisted.value.id,
+        images: baked.imageCount,
+        width: baked.width,
+        height: baked.height
+      });
+      return { ok: true, value: { captureId: persisted.value.id, ...baked } };
+    } catch (cause) {
+      return {
+        ok: false,
+        error: {
+          kind: "render",
+          code: "burst_keep_sheet_failed",
+          message: cause instanceof Error ? cause.message : String(cause)
+        }
+      };
+    } finally {
+      await rmAsync(staged, { force: true }).catch(() => undefined);
+    }
   })();
   s.busy = work;
   try {

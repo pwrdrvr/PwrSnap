@@ -1,16 +1,39 @@
-// Pure rules for the Burst Review window: which stills are chosen, where
-// the strip says "nothing changed here", and how times are written.
+// Pure rules for the Burst Review window: which stills are chosen,
+// subtractive culling with undo/redo, where the strip says "nothing changed
+// here", and how times are written.
 //
-// Kept apart from the component so the selection rules can be checked
-// against a model without rendering anything.
+// Kept apart from the component so every selection and culling invariant can
+// be checked against a model without rendering anything.
 
 import type { BurstFrame } from "@pwrsnap/shared";
 
-/** Indexes chosen to keep, as a sorted array (stable for React + equality). */
+/** Indexes chosen to export or keep, as a sorted array (stable for React + equality). */
 export type Selection = readonly number[];
+
+/** Undoable in-session culling state (frames hidden from the strip to narrow down). */
+export type CullHistory = {
+  readonly culled: readonly number[];
+  readonly undoStack: readonly (readonly number[])[];
+  readonly redoStack: readonly (readonly number[])[];
+};
+
+export const EMPTY_CULL_HISTORY: CullHistory = {
+  culled: [],
+  undoStack: [],
+  redoStack: []
+};
 
 function normalize(indexes: Iterable<number>): Selection {
   return [...new Set(indexes)].sort((a, b) => a - b);
+}
+
+/** Visible stills in strip order: everything not culled. */
+export function visibleFrames<T extends Pick<BurstFrame, "index">>(
+  frames: readonly T[],
+  culled: ReadonlySet<number>
+): T[] {
+  if (culled.size === 0) return [...frames];
+  return frames.filter((f) => !culled.has(f.index));
 }
 
 /** Flip one still. Stills already kept as snaps cannot be chosen again. */
@@ -53,7 +76,7 @@ export function toggleAll(
   return all ? [] : normalize(keepable);
 }
 
-/** Drop chosen indexes that are no longer keepable (kept, or gone). */
+/** Drop chosen indexes that are no longer keepable (kept, culled, or gone). */
 export function reconcileSelection(
   selection: Selection,
   frames: readonly Pick<BurstFrame, "index">[],
@@ -62,6 +85,138 @@ export function reconcileSelection(
   const present = new Set(frames.map((f) => f.index));
   const next = selection.filter((i) => present.has(i) && !kept.has(i));
   return next.length === selection.length ? selection : next;
+}
+
+/**
+ * Which visible stills Delete / Backspace should cull:
+ *  - when any stills are chosen, cull every chosen visible (unkept) still;
+ *  - otherwise cull the still currently on the stage (when unkept).
+ */
+export function cullTargets(
+  selection: Selection,
+  focusIndex: number | null,
+  visible: readonly Pick<BurstFrame, "index">[],
+  kept: ReadonlySet<number>
+): number[] {
+  const present = new Set(visible.map((f) => f.index));
+  if (selection.length > 0) {
+    return selection.filter((i) => present.has(i) && !kept.has(i));
+  }
+  if (focusIndex !== null && present.has(focusIndex) && !kept.has(focusIndex)) {
+    return [focusIndex];
+  }
+  return [];
+}
+
+/**
+ * Which still takes the stage right after `removing` leaves `visible`:
+ *  - if the current stage still survived, keep it;
+ *  - otherwise take the nearest surviving still ahead of it;
+ *  - if nothing survives ahead, take the nearest surviving still behind it;
+ *  - null if every still was removed.
+ */
+export function nextFocusAfterCull(
+  visible: readonly Pick<BurstFrame, "index">[],
+  focusIndex: number | null,
+  removing: ReadonlySet<number>
+): number | null {
+  if (removing.size === 0) return focusIndex;
+  if (focusIndex !== null && !removing.has(focusIndex) && visible.some((f) => f.index === focusIndex)) {
+    return focusIndex;
+  }
+  let pos = focusIndex === null ? -1 : visible.findIndex((f) => f.index === focusIndex);
+  if (pos < 0) pos = visible.findIndex((f) => removing.has(f.index));
+  if (pos < 0) return visible.find((f) => !removing.has(f.index))?.index ?? null;
+  for (let i = pos + 1; i < visible.length; i++) {
+    const idx = visible[i]!.index;
+    if (!removing.has(idx)) return idx;
+  }
+  for (let i = pos - 1; i >= 0; i--) {
+    const idx = visible[i]!.index;
+    if (!removing.has(idx)) return idx;
+  }
+  return null;
+}
+
+/** Record a batch cull onto the undo stack; clears redo. No-op if nothing new. */
+export function applyCull(history: CullHistory, removing: readonly number[]): CullHistory {
+  const existing = new Set(history.culled);
+  const added = removing.filter((i) => !existing.has(i));
+  if (added.length === 0) return history;
+  return {
+    culled: normalize([...history.culled, ...added]),
+    undoStack: [...history.undoStack, history.culled],
+    redoStack: []
+  };
+}
+
+/** Undo the last cull batch, returning the restored indexes (sorted). */
+export function undoCull(history: CullHistory): { history: CullHistory; restored: readonly number[] } {
+  if (history.undoStack.length === 0) return { history, restored: [] };
+  const prev = history.undoStack.at(-1)!;
+  const prevSet = new Set(prev);
+  const restored = history.culled.filter((i) => !prevSet.has(i));
+  return {
+    history: {
+      culled: prev,
+      undoStack: history.undoStack.slice(0, -1),
+      redoStack: [...history.redoStack, history.culled]
+    },
+    restored
+  };
+}
+
+/** Redo an undone cull batch, returning the re-culled indexes (sorted). */
+export function redoCull(history: CullHistory): { history: CullHistory; removed: readonly number[] } {
+  if (history.redoStack.length === 0) return { history, removed: [] };
+  const next = history.redoStack.at(-1)!;
+  const curSet = new Set(history.culled);
+  const removed = next.filter((i) => !curSet.has(i));
+  return {
+    history: {
+      culled: next,
+      undoStack: [...history.undoStack, history.culled],
+      redoStack: history.redoStack.slice(0, -1)
+    },
+    removed
+  };
+}
+
+/** Restore every culled still as one undoable step. */
+export function restoreAllCulled(history: CullHistory): { history: CullHistory; restored: readonly number[] } {
+  if (history.culled.length === 0) return { history, restored: [] };
+  return {
+    history: {
+      culled: [],
+      undoStack: [...history.undoStack, history.culled],
+      redoStack: []
+    },
+    restored: history.culled
+  };
+}
+
+/** Drop culled indexes that are gone or already kept (e.g. after a partial keep). */
+export function reconcileCullHistory(
+  history: CullHistory,
+  frames: readonly Pick<BurstFrame, "index">[],
+  kept: ReadonlySet<number>
+): CullHistory {
+  const present = new Set(frames.map((f) => f.index));
+  const keep = (list: readonly number[]): readonly number[] =>
+    list.filter((i) => present.has(i) && !kept.has(i));
+  const nextCulled = keep(history.culled);
+  if (
+    nextCulled.length === history.culled.length &&
+    history.undoStack.every((s) => keep(s).length === s.length) &&
+    history.redoStack.every((s) => keep(s).length === s.length)
+  ) {
+    return history;
+  }
+  return {
+    culled: nextCulled,
+    undoStack: history.undoStack.map(keep),
+    redoStack: history.redoStack.map(keep)
+  };
 }
 
 /**

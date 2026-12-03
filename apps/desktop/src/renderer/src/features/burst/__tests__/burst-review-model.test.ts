@@ -10,15 +10,24 @@
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import {
+  applyCull,
   centeredScrollLeft,
+  cullTargets,
+  EMPTY_CULL_HISTORY,
   formatOffset,
+  nextFocusAfterCull,
   reconcileSelection,
+  redoCull,
+  restoreAllCulled,
   revealScrollLeft,
   selectRange,
   stampPreview,
   stillGaps,
   toggleAll,
   toggleFrame,
+  undoCull,
+  visibleFrames,
+  type CullHistory,
   type Selection
 } from "../burst-review-model";
 
@@ -200,5 +209,119 @@ describe("time words", () => {
   test("the stamp preview counts from the first kept still", () => {
     const iso = new Date(2026, 10, 21, 9, 15, 30, 250).toISOString();
     expect(stampPreview({ capturedAt: iso, offsetMs: 2700 }, 1200)).toBe("09:15:30.250 (+1.500 s)");
+  });
+});
+
+describe("culling and undo/redo model", () => {
+  type CullOp =
+    | { kind: "cullSelected"; selectionPos: number[]; focusPos: number }
+    | { kind: "undo" }
+    | { kind: "redo" }
+    | { kind: "restoreAll" };
+
+  test("undo/redo history matches a stack oracle and never culls kept frames", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 25 }).chain((n) =>
+          fc.tuple(
+            fc.uniqueArray(fc.nat(300), { minLength: n, maxLength: n }).map((xs) => xs.sort((a, b) => a - b)),
+            fc.array(fc.boolean(), { minLength: n, maxLength: n }),
+            fc.array(
+              fc.oneof(
+                fc.record({
+                  kind: fc.constant("cullSelected" as const),
+                  selectionPos: fc.array(fc.nat(n - 1), { maxLength: 5 }),
+                  focusPos: fc.nat(n - 1)
+                }),
+                fc.record({ kind: fc.constant("undo" as const) }),
+                fc.record({ kind: fc.constant("redo" as const) }),
+                fc.record({ kind: fc.constant("restoreAll" as const) })
+              ) as fc.Arbitrary<CullOp>,
+              { maxLength: 40 }
+            )
+          )
+        ),
+        ([indexes, keptFlags, ops]) => {
+          const allFrames = indexes.map((index) => ({ index }));
+          const kept = new Set(indexes.filter((_, i) => keptFlags[i]));
+          let history: CullHistory = EMPTY_CULL_HISTORY;
+          let past: number[][] = [];
+          let future: number[][] = [];
+          let cur: number[] = [];
+
+          for (const op of ops) {
+            const vis = visibleFrames(allFrames, new Set(history.culled));
+            expect(vis.map((f) => f.index)).toEqual(indexes.filter((i) => !cur.includes(i)));
+
+            if (op.kind === "cullSelected") {
+              const sel = [...new Set(op.selectionPos.map((p) => indexes[p]!))]
+                .filter((i) => vis.some((f) => f.index === i) && !kept.has(i))
+                .sort((a, b) => a - b);
+              const focus = vis.length > 0 ? vis[op.focusPos % vis.length]!.index : null;
+              const targets = cullTargets(sel, focus, vis, kept);
+              // Kept frames are never targeted.
+              for (const t of targets) expect(kept.has(t)).toBe(false);
+              const nextFocus = nextFocusAfterCull(vis, focus, new Set(targets));
+              const survivors = vis.map((f) => f.index).filter((i) => !targets.includes(i));
+              if (survivors.length === 0) expect(nextFocus).toBeNull();
+              else expect(survivors).toContain(nextFocus);
+
+              const added = targets.filter((t) => !cur.includes(t));
+              history = applyCull(history, targets);
+              if (added.length > 0) {
+                past.push(cur);
+                cur = [...new Set([...cur, ...added])].sort((a, b) => a - b);
+                future = [];
+              }
+            } else if (op.kind === "undo") {
+              const out = undoCull(history);
+              history = out.history;
+              if (past.length > 0) {
+                const prev = past.pop()!;
+                expect(out.restored).toEqual(cur.filter((i) => !prev.includes(i)));
+                future.push(cur);
+                cur = prev;
+              } else {
+                expect(out.restored).toEqual([]);
+              }
+            } else if (op.kind === "redo") {
+              const out = redoCull(history);
+              history = out.history;
+              if (future.length > 0) {
+                const next = future.pop()!;
+                expect(out.removed).toEqual(next.filter((i) => !cur.includes(i)));
+                past.push(cur);
+                cur = next;
+              } else {
+                expect(out.removed).toEqual([]);
+              }
+            } else {
+              const out = restoreAllCulled(history);
+              history = out.history;
+              if (cur.length > 0) {
+                expect(out.restored).toEqual(cur);
+                past.push(cur);
+                cur = [];
+                future = [];
+              } else {
+                expect(out.restored).toEqual([]);
+              }
+            }
+            expect(history.culled).toEqual(cur);
+          }
+        }
+      ),
+      { numRuns: 250 }
+    );
+  });
+
+  test("nextFocusAfterCull prefers the next survivor ahead, falls back behind, or keeps focus if untouched", () => {
+    const vis = [10, 11, 12, 13, 14].map((index) => ({ index }));
+    expect(nextFocusAfterCull(vis, 11, new Set([11]))).toBe(12);
+    expect(nextFocusAfterCull(vis, 11, new Set([11, 12]))).toBe(13);
+    expect(nextFocusAfterCull(vis, 14, new Set([14]))).toBe(13);
+    expect(nextFocusAfterCull(vis, 14, new Set([13, 14]))).toBe(12);
+    expect(nextFocusAfterCull(vis, 12, new Set([10, 11]))).toBe(12);
+    expect(nextFocusAfterCull(vis, 12, new Set([10, 11, 12, 13, 14]))).toBeNull();
   });
 });

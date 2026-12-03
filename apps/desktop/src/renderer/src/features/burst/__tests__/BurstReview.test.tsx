@@ -5,10 +5,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BurstSessionView } from "@pwrsnap/shared";
 
-const mocks = vi.hoisted(() => ({ dispatch: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  dispatch: vi.fn(),
+  startBurstDrag: vi.fn()
+}));
 
 vi.mock("../../../lib/pwrsnap", () => ({
-  dispatch: (...args: unknown[]) => mocks.dispatch(...args)
+  dispatch: (...args: unknown[]) => mocks.dispatch(...args),
+  startBurstDrag: (...args: unknown[]) => mocks.startBurstDrag(...args)
 }));
 
 import { BurstReview, readBurstId } from "../BurstReview";
@@ -87,6 +91,7 @@ function stubLayout(props: Record<LayoutProp, (el: HTMLElement) => number>): () 
 
 beforeEach(() => {
   mocks.dispatch.mockReset();
+  mocks.startBurstDrag.mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -308,5 +313,171 @@ describe("BurstReview", () => {
     });
     await mount();
     expect(container.textContent).toContain("This burst has ended");
+  });
+
+  test("Cmd/Ctrl-click toggles selection, Delete culls chosen stills (or stage still), and Cmd+Z/Shift+Z undoes/redoes", async () => {
+    mocks.dispatch.mockResolvedValue({ ok: true, value: view() });
+    await mount();
+
+    // Cmd-click adds 10 and 12 without losing either.
+    await act(async () => {
+      $$("burst-thumb")[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
+    });
+    await act(async () => {
+      $$("burst-thumb")[2]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    });
+    expect(chosen()).toEqual([10, 12]);
+
+    // Delete removes both chosen stills and advances focus to 13.
+    await press("Backspace");
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([11, 13, 14]);
+    expect(chosen()).toEqual([]);
+    expect(current()).toBe(13);
+
+    // With nothing chosen, Delete culls the focused stage still (13) and moves to 14.
+    await press("Delete");
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([11, 14]);
+    expect(current()).toBe(14);
+
+    // Cmd+Z restores 13; second Cmd+Z restores 10 & 12 and re-selects the batch.
+    await press("z", { metaKey: true });
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([11, 13, 14]);
+    await press("z", { metaKey: true });
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([10, 11, 12, 13, 14]);
+    expect(chosen()).toEqual([10, 12]);
+
+    // Cmd+Shift+Z redoes removing 10 & 12.
+    await press("z", { metaKey: true, shiftKey: true });
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([11, 13, 14]);
+  });
+
+  test("Copy sheet exports without saving to Library and flips Discard all into 1-click Done", async () => {
+    mocks.dispatch.mockImplementation(async (channel: string) => {
+      if (channel === "burst:get") return { ok: true, value: view() };
+      if (channel === "burst:exportSheet") {
+        return {
+          ok: true,
+          value: { width: 2400, height: 1520, imageCount: 2, scaledDown: false, path: "/tmp/sheet.png" }
+        };
+      }
+      if (channel === "burst:discard") return { ok: true, value: undefined };
+      throw new Error(`unexpected ${channel}`);
+    });
+    await mount();
+
+    await press(" "); // 14
+    await press("ArrowLeft");
+    await press(" "); // 13
+    expect(chosen()).toEqual([13, 14]);
+    expect($("burst-copy")?.textContent).toBe("Copy sheet");
+
+    await act(async () => {
+      $("burst-copy")!.click();
+    });
+
+    expect(mocks.dispatch).toHaveBeenCalledWith("burst:exportSheet", {
+      burstId: "burst-abc123",
+      frameIndexes: [13, 14],
+      stampTime: true,
+      pointer: true,
+      size: "m",
+      layout: { columns: "auto", spacing: "tight", background: "hatch" },
+      action: "copy"
+    });
+    expect($("burst-notice")?.textContent).toContain("Copied 2400 × 1520 sheet of 2");
+    expect($("burst-discard")?.textContent).toBe("Done");
+
+    // 1-click Done discards immediately without asking twice.
+    await act(async () => {
+      $("burst-discard")!.click();
+    });
+    expect(mocks.dispatch).toHaveBeenCalledWith("burst:discard", { burstId: "burst-abc123" });
+  });
+
+  test("Stage Contact sheet preview, Export popover modes/drag, and Keep as 1 contact sheet work end-to-end", async () => {
+    mocks.dispatch.mockImplementation(async (channel: string) => {
+      if (channel === "burst:get") return { ok: true, value: view() };
+      if (channel === "burst:exportImages") return { ok: true, value: { fileCount: 3 } };
+      if (channel === "burst:keepSheet") {
+        return {
+          ok: true,
+          value: { captureId: "cap_sheet_9", width: 2400, height: 1600, imageCount: 3, scaledDown: false }
+        };
+      }
+      throw new Error(`unexpected ${channel}`);
+    });
+    await mount();
+
+    // Select 3 stills.
+    await press(" "); // 14
+    await press("ArrowLeft", { shiftKey: true });
+    await press("ArrowLeft", { shiftKey: true });
+    expect(chosen()).toEqual([12, 13, 14]);
+
+    // Switch stage to Contact sheet preview.
+    await act(async () => {
+      $("burst-stage-mode-sheet")!.click();
+    });
+    expect($("burst-sheet-preview")).not.toBeNull();
+    expect($$("burst-sheet-tile")).toHaveLength(3);
+    expect($$("burst-sheet-caption")).toHaveLength(3);
+
+    // Open Export popover, drag sheet M, switch to Copy all, copy High.
+    await act(async () => {
+      $("burst-export-trigger")!.click();
+    });
+    expect($("burst-export-popover")).not.toBeNull();
+
+    await act(async () => {
+      $("burst-drag-sheet-m")!.dispatchEvent(new Event("dragstart", { bubbles: true, cancelable: true }));
+    });
+    expect(mocks.startBurstDrag).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "sheet",
+        burstId: "burst-abc123",
+        frameIndexes: [12, 13, 14],
+        size: "m"
+      })
+    );
+
+    const copyAllTab = [...container.querySelectorAll<HTMLButtonElement>(".ps-burst__pop-mode")].find(
+      (b) => b.textContent === "Copy all"
+    )!;
+    await act(async () => {
+      copyAllTab.click();
+    });
+    await act(async () => {
+      $("burst-export-copy-high")!.click();
+    });
+    expect(mocks.dispatch).toHaveBeenCalledWith("burst:exportImages", {
+      burstId: "burst-abc123",
+      frameIndexes: [12, 13, 14],
+      stampTime: true,
+      pointer: true,
+      preset: "high",
+      action: "copy"
+    });
+
+    // Escape closes the popover via useDismissable without clearing the burst selection.
+    await press("Escape");
+    expect($("burst-export-popover")).toBeNull();
+    expect(chosen()).toEqual([12, 13, 14]);
+
+    // Keep menu → Save as 1 contact sheet.
+    await act(async () => {
+      $("burst-keep-menu-trigger")!.click();
+    });
+    expect($("burst-keep-menu")).not.toBeNull();
+    await act(async () => {
+      $("burst-keep-as-sheet")!.click();
+    });
+    expect(mocks.dispatch).toHaveBeenCalledWith("burst:keepSheet", {
+      burstId: "burst-abc123",
+      frameIndexes: [12, 13, 14],
+      stampTime: true,
+      pointer: true,
+      size: "m",
+      layout: { columns: "auto", spacing: "tight", background: "hatch" }
+    });
   });
 });

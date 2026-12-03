@@ -480,4 +480,118 @@ describe("BurstReview", () => {
       layout: { columns: "auto", spacing: "tight", background: "hatch" }
     });
   });
+
+  test("undo and redo after Restore all keep selection empty when re-culled and restore stage focus on redo", async () => {
+    mocks.dispatch.mockResolvedValue({ ok: true, value: view() });
+    await mount();
+
+    // Cull every frame, then Restore all.
+    await press("a");
+    await press("Backspace");
+    expect($("burst-all-culled")).not.toBeNull();
+
+    await act(async () => {
+      $("burst-restore-all")!.click();
+    });
+    expect($$("burst-thumb")).toHaveLength(5);
+
+    // Choose 2 stills, then Cmd+Z (undos Restore all → re-culls all 5 stills).
+    await act(async () => {
+      $$("burst-thumb-check")[0]!.click();
+      $$("burst-thumb-check")[1]!.click();
+    });
+    expect(chosen()).toEqual([10, 11]);
+
+    await press("z", { metaKey: true });
+    expect($$("burst-thumb")).toHaveLength(0);
+    expect($("burst-all-culled")).not.toBeNull();
+    expect($("burst-chosen-count")?.textContent).toBe("0 of 0");
+    expect($("burst-keep")).toHaveProperty("disabled", true);
+    expect($("burst-copy")).toHaveProperty("disabled", true);
+
+    // Cmd+Shift+Z (redoes Restore all → all 5 stills return and stage shows a real still, not "no stills").
+    await press("z", { metaKey: true, shiftKey: true });
+    expect($$("burst-thumb")).toHaveLength(5);
+    expect($("burst-stage-img")).not.toBeNull();
+    expect(container.textContent).not.toContain("has no stills");
+  });
+
+  test("Delete and Backspace still cull when focus is on a checkbox or toolbar button", async () => {
+    mocks.dispatch.mockResolvedValue({ ok: true, value: view() });
+    await mount();
+
+    const checkBtn = $$("burst-thumb-check")[1]!;
+    await act(async () => {
+      checkBtn.focus();
+      checkBtn.click();
+    });
+    expect(document.activeElement).toBe(checkBtn);
+    expect(chosen()).toEqual([11]);
+
+    // Dispatch Backspace with target = focused checkbox button.
+    await act(async () => {
+      checkBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    });
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([10, 12, 13, 14]);
+
+    // Dispatch Delete with target = focused footer checkbox.
+    const stampCheckbox = $("burst-stamp")!;
+    await act(async () => {
+      stampCheckbox.focus();
+      stampCheckbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    });
+    // Current stage still (12) is culled.
+    expect($$("burst-thumb").map((t) => Number(t.dataset.index))).toEqual([10, 13, 14]);
+  });
+
+  test("window shortcuts do not fire while the Export popover is open or while an export is in flight", async () => {
+    let resolveExport!: (value: unknown) => void;
+    mocks.dispatch.mockImplementation((channel: string) => {
+      if (channel === "burst:get") return Promise.resolve({ ok: true, value: view() });
+      if (channel === "burst:exportSheet") {
+        return new Promise((resolve) => {
+          resolveExport = resolve;
+        });
+      }
+      throw new Error(`unexpected ${channel}`);
+    });
+    await mount();
+
+    // Cull one still first so undoStack is non-empty, then select all remaining 4.
+    await press("Backspace"); // removes 14
+    await press("a");
+    expect(chosen()).toEqual([10, 11, 12, 13]);
+    const focusBefore = current();
+
+    // Open Export popover: ArrowLeft, a, and Delete must NOT mutate strip or close popover.
+    await act(async () => {
+      $("burst-export-trigger")!.click();
+    });
+    expect($("burst-export-popover")).not.toBeNull();
+    await press("ArrowLeft");
+    await press("a");
+    await press("Delete");
+    expect($("burst-export-popover")).not.toBeNull();
+    expect(chosen()).toEqual([10, 11, 12, 13]);
+    expect(current()).toBe(focusBefore);
+
+    // Close popover, start an in-flight Copy sheet export, and press Cmd+Z: must not mutate cullHistory.
+    await press("Escape");
+    expect($("burst-export-popover")).toBeNull();
+
+    await act(async () => {
+      $("burst-copy")!.click();
+    });
+    await press("z", { metaKey: true });
+    expect($$("burst-thumb")).toHaveLength(4);
+    expect(chosen()).toEqual([10, 11, 12, 13]);
+
+    // Settle the pending export cleanly before unmount.
+    await act(async () => {
+      resolveExport({
+        ok: true,
+        value: { width: 2400, height: 1500, imageCount: 4, scaledDown: false, path: "/tmp/s.png" }
+      });
+    });
+  });
 });

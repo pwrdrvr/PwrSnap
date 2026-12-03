@@ -11,6 +11,7 @@ import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import {
   applyCull,
+  applyCullStepToView,
   centeredScrollLeft,
   cullTargets,
   EMPTY_CULL_HISTORY,
@@ -279,10 +280,12 @@ describe("culling and undo/redo model", () => {
               if (past.length > 0) {
                 const prev = past.pop()!;
                 expect(out.restored).toEqual(cur.filter((i) => !prev.includes(i)));
+                expect(out.removed).toEqual(prev.filter((i) => !cur.includes(i)));
                 future.push(cur);
                 cur = prev;
               } else {
                 expect(out.restored).toEqual([]);
+                expect(out.removed).toEqual([]);
               }
             } else if (op.kind === "redo") {
               const out = redoCull(history);
@@ -290,21 +293,25 @@ describe("culling and undo/redo model", () => {
               if (future.length > 0) {
                 const next = future.pop()!;
                 expect(out.removed).toEqual(next.filter((i) => !cur.includes(i)));
+                expect(out.restored).toEqual(cur.filter((i) => !next.includes(i)));
                 past.push(cur);
                 cur = next;
               } else {
                 expect(out.removed).toEqual([]);
+                expect(out.restored).toEqual([]);
               }
             } else {
               const out = restoreAllCulled(history);
               history = out.history;
               if (cur.length > 0) {
                 expect(out.restored).toEqual(cur);
+                expect(out.removed).toEqual([]);
                 past.push(cur);
                 cur = [];
                 future = [];
               } else {
                 expect(out.restored).toEqual([]);
+                expect(out.removed).toEqual([]);
               }
             }
             expect(history.culled).toEqual(cur);
@@ -312,6 +319,83 @@ describe("culling and undo/redo model", () => {
         }
       ),
       { numRuns: 250 }
+    );
+  });
+
+  test("applyCullStepToView keeps selection ⊆ visible and focus valid across Restore all + undo/redo", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 15 }).chain((n) =>
+          fc.tuple(
+            fc.uniqueArray(fc.nat(200), { minLength: n, maxLength: n }).map((xs) => xs.sort((a, b) => a - b)),
+            fc.array(
+              fc.oneof(
+                fc.record({ kind: fc.constant("toggle" as const), pos: fc.nat(n - 1) }),
+                fc.record({ kind: fc.constant("cull" as const) }),
+                fc.record({ kind: fc.constant("restoreAll" as const) }),
+                fc.record({ kind: fc.constant("undo" as const) }),
+                fc.record({ kind: fc.constant("redo" as const) })
+              ),
+              { maxLength: 50 }
+            )
+          )
+        ),
+        ([indexes, ops]) => {
+          const allFrames = indexes.map((index) => ({ index }));
+          const kept = new Set<number>();
+          let history: CullHistory = EMPTY_CULL_HISTORY;
+          let selection: Selection = [];
+          let focusIndex: number | null = indexes.at(-1) ?? null;
+
+          for (const op of ops) {
+            const curVis = visibleFrames(allFrames, new Set(history.culled));
+            if (op.kind === "toggle") {
+              if (curVis.length > 0) {
+                const target = curVis[op.pos % curVis.length]!.index;
+                selection = toggleFrame(selection, target, kept);
+                focusIndex = target;
+              }
+            } else if (op.kind === "cull") {
+              const targets = cullTargets(selection, focusIndex, curVis, kept);
+              const removingSet = new Set(targets);
+              history = applyCull(history, targets);
+              selection = selection.filter((i) => !removingSet.has(i));
+              focusIndex = nextFocusAfterCull(curVis, focusIndex, removingSet);
+            } else {
+              const step =
+                op.kind === "restoreAll"
+                  ? restoreAllCulled(history)
+                  : op.kind === "undo"
+                    ? undoCull(history)
+                    : redoCull(history);
+              if (step.history !== history) {
+                const nextVis = visibleFrames(allFrames, new Set(step.history.culled));
+                const next = applyCullStepToView({
+                  currentVisible: curVis,
+                  nextVisible: nextVis,
+                  selection,
+                  focusIndex,
+                  restored: step.restored,
+                  removed: step.removed,
+                  selectRestoredBatch: op.kind === "undo"
+                });
+                history = step.history;
+                selection = next.selection;
+                focusIndex = next.focusIndex;
+              }
+            }
+
+            const postVis = visibleFrames(allFrames, new Set(history.culled));
+            const postVisSet = new Set(postVis.map((f) => f.index));
+            // Invariant 1: selection never contains a culled frame.
+            for (const s of selection) expect(postVisSet.has(s)).toBe(true);
+            // Invariant 2: focusIndex is null iff no frames are visible.
+            if (postVis.length === 0) expect(focusIndex).toBeNull();
+            else expect(postVisSet.has(focusIndex!)).toBe(true);
+          }
+        }
+      ),
+      { numRuns: 300 }
     );
   });
 

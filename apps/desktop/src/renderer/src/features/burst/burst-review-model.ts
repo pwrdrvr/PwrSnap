@@ -150,27 +150,40 @@ export function applyCull(history: CullHistory, removing: readonly number[]): Cu
   };
 }
 
-/** Undo the last cull batch, returning the restored indexes (sorted). */
-export function undoCull(history: CullHistory): { history: CullHistory; restored: readonly number[] } {
-  if (history.undoStack.length === 0) return { history, restored: [] };
+export type CullStepDiff = {
+  readonly history: CullHistory;
+  /** Frames that became visible in this step (sorted). */
+  readonly restored: readonly number[];
+  /** Frames that became culled in this step (sorted). */
+  readonly removed: readonly number[];
+};
+
+/** Undo the last cull/restore step, returning both restored and re-culled diffs. */
+export function undoCull(history: CullHistory): CullStepDiff {
+  if (history.undoStack.length === 0) return { history, restored: [], removed: [] };
   const prev = history.undoStack.at(-1)!;
   const prevSet = new Set(prev);
+  const curSet = new Set(history.culled);
   const restored = history.culled.filter((i) => !prevSet.has(i));
+  const removed = prev.filter((i) => !curSet.has(i));
   return {
     history: {
       culled: prev,
       undoStack: history.undoStack.slice(0, -1),
       redoStack: [...history.redoStack, history.culled]
     },
-    restored
+    restored,
+    removed
   };
 }
 
-/** Redo an undone cull batch, returning the re-culled indexes (sorted). */
-export function redoCull(history: CullHistory): { history: CullHistory; removed: readonly number[] } {
-  if (history.redoStack.length === 0) return { history, removed: [] };
+/** Redo an undone cull/restore step, returning both restored and re-culled diffs. */
+export function redoCull(history: CullHistory): CullStepDiff {
+  if (history.redoStack.length === 0) return { history, restored: [], removed: [] };
   const next = history.redoStack.at(-1)!;
+  const nextSet = new Set(next);
   const curSet = new Set(history.culled);
+  const restored = history.culled.filter((i) => !nextSet.has(i));
   const removed = next.filter((i) => !curSet.has(i));
   return {
     history: {
@@ -178,20 +191,70 @@ export function redoCull(history: CullHistory): { history: CullHistory; removed:
       undoStack: [...history.undoStack, history.culled],
       redoStack: history.redoStack.slice(0, -1)
     },
+    restored,
     removed
   };
 }
 
 /** Restore every culled still as one undoable step. */
-export function restoreAllCulled(history: CullHistory): { history: CullHistory; restored: readonly number[] } {
-  if (history.culled.length === 0) return { history, restored: [] };
+export function restoreAllCulled(history: CullHistory): CullStepDiff {
+  if (history.culled.length === 0) return { history, restored: [], removed: [] };
   return {
     history: {
       culled: [],
       undoStack: [...history.undoStack, history.culled],
       redoStack: []
     },
-    restored: history.culled
+    restored: history.culled,
+    removed: []
+  };
+}
+
+/**
+ * Reconcile selection and stage focus after an undo/redo/restore step.
+ * Guarantees two invariants in both directions (whether the step restored
+ * frames or re-culled frames, e.g. undoing "Restore all"):
+ *  - `selection` never retains a newly re-culled frame;
+ *  - `focusIndex` always lands on a visible frame whenever any frame is
+ *    visible, and is `null` iff no visible frames remain.
+ */
+export function applyCullStepToView(args: {
+  readonly currentVisible: readonly Pick<BurstFrame, "index">[];
+  readonly nextVisible: readonly Pick<BurstFrame, "index">[];
+  readonly selection: Selection;
+  readonly focusIndex: number | null;
+  readonly restored: readonly number[];
+  readonly removed: readonly number[];
+  readonly selectRestoredBatch: boolean;
+}): {
+  readonly selection: Selection;
+  readonly focusIndex: number | null;
+  readonly anchor: number | null;
+} {
+  const { currentVisible, nextVisible, selection, focusIndex, restored, removed, selectRestoredBatch } = args;
+  const removedSet = new Set(removed);
+  let nextSelection = removedSet.size > 0 ? selection.filter((i) => !removedSet.has(i)) : selection;
+  let nextFocus = focusIndex;
+
+  if (removedSet.size > 0) {
+    nextFocus = nextFocusAfterCull(currentVisible, nextFocus, removedSet);
+  }
+  if (restored.length > 0) {
+    nextFocus = restored[0]!;
+    if (selectRestoredBatch && restored.length > 1 && removed.length === 0) {
+      nextSelection = restored;
+    }
+  }
+  // Final safety clamp against nextVisible in case focus was null or drifted.
+  const nextVisibleSet = new Set(nextVisible.map((f) => f.index));
+  nextSelection = nextSelection.filter((i) => nextVisibleSet.has(i));
+  if (nextFocus === null || !nextVisibleSet.has(nextFocus)) {
+    nextFocus = nextVisible[0]?.index ?? null;
+  }
+  return {
+    selection: nextSelection,
+    focusIndex: nextFocus,
+    anchor: nextFocus
   };
 }
 

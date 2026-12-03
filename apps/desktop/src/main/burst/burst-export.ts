@@ -360,28 +360,70 @@ export async function publishFileAtomic(source: string, destPath: string): Promi
   }
 }
 
+// Serialize clipboard staging + pasteboard writes + pruning across concurrent
+// copy exports (including multiple open Burst Review windows) so one copy
+// never deletes another copy's still-writing or in-flight staged files.
+let clipboardQueueTail: Promise<void> = Promise.resolve();
+
+function enqueueClipboardCommit<T>(task: () => Promise<T>): Promise<T> {
+  const next = clipboardQueueTail.then(task, task);
+  clipboardQueueTail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+/**
+ * Atomically stage `files` into a fresh clipboard batch, invoke
+ * `writeClipboard(stagedPaths)`, and prune earlier clipboard batches ONLY
+ * after the pasteboard write succeeds — all serialized under one queue so
+ * concurrent copies never delete each other's staged files. On error, the
+ * new batch dir is cleaned up without disturbing any prior clipboard files.
+ */
+export async function commitBurstClipboardBatch(args: {
+  files: readonly { sourcePath: string; fileName: string }[];
+  writeClipboard: (stagedPaths: string[]) => Promise<void>;
+  clipboardDir?: string;
+}): Promise<string[]> {
+  const clipboardDir = args.clipboardDir ?? burstClipboardDir();
+  return enqueueClipboardCommit(async () => {
+    await mkdir(clipboardDir, { recursive: true });
+    const batchId = `batch-${randomUUID().slice(0, 8)}`;
+    const batchDir = join(clipboardDir, batchId);
+    const staged: string[] = [];
+    try {
+      await mkdir(batchDir, { recursive: true });
+      for (const file of args.files) {
+        const dest = join(batchDir, basename(file.fileName));
+        await publishFileAtomic(file.sourcePath, dest);
+        staged.push(dest);
+      }
+      await args.writeClipboard(staged);
+    } catch (cause) {
+      await rm(batchDir, { recursive: true, force: true }).catch(() => undefined);
+      throw cause;
+    }
+    // Only prune earlier batches once the new pasteboard write succeeded.
+    for (const entry of await readdir(clipboardDir).catch(() => [] as string[])) {
+      if (entry === batchId || entry.startsWith(".")) continue;
+      await rm(join(clipboardDir, entry), { recursive: true, force: true }).catch(() => undefined);
+    }
+    return staged;
+  });
+}
+
 /** Replace the persistent burst clipboard staging dir with `files`, returning
  *  the staged paths that survive after the burst session closes. */
 export async function stageBurstClipboardBatch(
   files: readonly { sourcePath: string; fileName: string }[],
   clipboardDir: string = burstClipboardDir()
 ): Promise<string[]> {
-  await mkdir(clipboardDir, { recursive: true });
-  const batchId = `batch-${randomUUID().slice(0, 8)}`;
-  const batchDir = join(clipboardDir, batchId);
-  await mkdir(batchDir, { recursive: true });
-  const staged: string[] = [];
-  for (const file of files) {
-    const dest = join(batchDir, basename(file.fileName));
-    await publishFileAtomic(file.sourcePath, dest);
-    staged.push(dest);
-  }
-  // Drop earlier clipboard batches now that the new one is whole.
-  for (const entry of await readdir(clipboardDir).catch(() => [] as string[])) {
-    if (entry === batchId || entry.startsWith(".")) continue;
-    await rm(join(clipboardDir, entry), { recursive: true, force: true }).catch(() => undefined);
-  }
-  return staged;
+  return commitBurstClipboardBatch({
+    files,
+    writeClipboard: async () => undefined,
+    clipboardDir
+  });
 }
 
 /** Create a fresh pruned folder inside `burstDragTempDir()` for a drag-out. */

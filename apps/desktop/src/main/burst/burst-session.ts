@@ -89,6 +89,12 @@ type BurstSession = {
   /** True once the user exported (copied / saved / dragged) from this burst,
    *  so closing the review window skips the "Discard frames?" confirmation. */
   exported: boolean;
+  /** True once discard or keep has committed to closing: refuses new exports
+   *  while in-flight direct exports finish reading `rootDir`. */
+  closing: boolean;
+  /** Direct exports currently reading frames from `rootDir`; close waits for
+   *  all of them so `rootDir` is never deleted out from under Sharp/fs. */
+  activeExports: Set<Promise<void>>;
   /** A keep is running: a second keep or a discard waits for it. */
   busy: Promise<unknown> | null;
 };
@@ -268,6 +274,8 @@ export function openBurstSession(input: {
     devicePixelRatio: input.devicePixelRatio > 0 ? input.devicePixelRatio : 1,
     sprites: input.pointerDir === undefined ? new Map() : acceptPointerSprites(input.pointerDir, input.pointerSprites ?? []),
     exported: false,
+    closing: false,
+    activeExports: new Set(),
     busy: null
   });
   log.info("burst session opened", { burstId: id, frames: sessions.get(id)!.frames.length });
@@ -398,7 +406,7 @@ export function resolveBurstExportFrames(
   frameIndexes: readonly number[]
 ): Result<BurstExportSnapshot, PwrSnapError> {
   const s = sessions.get(burstId);
-  if (s === undefined) {
+  if (s === undefined || s.closing) {
     return {
       ok: false,
       error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
@@ -424,6 +432,52 @@ export function resolveBurstExportFrames(
       sprites: s.sprites
     }
   };
+}
+
+/**
+ * Pin a burst session for the duration of a direct export so a concurrent
+ * `discardBurst` or keep-close waits for `fn` to finish reading `rootDir`
+ * before removing the temp directory.
+ */
+export async function withBurstExportSession<T>(
+  burstId: string,
+  frameIndexes: readonly number[],
+  fn: (snapshot: BurstExportSnapshot) => Promise<Result<T, PwrSnapError>>
+): Promise<Result<T, PwrSnapError>> {
+  const s = sessions.get(burstId);
+  if (s === undefined || s.closing) {
+    return {
+      ok: false,
+      error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
+    };
+  }
+  while (s.busy !== null) await s.busy.catch(() => undefined);
+  if (sessions.get(burstId) !== s || s.closing) {
+    return {
+      ok: false,
+      error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
+    };
+  }
+  const resolved = resolveBurstExportFrames(burstId, frameIndexes);
+  if (!resolved.ok) return resolved;
+
+  let release!: () => void;
+  const pin = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  s.activeExports.add(pin);
+  try {
+    return await fn(resolved.value);
+  } finally {
+    s.activeExports.delete(pin);
+    release();
+  }
+}
+
+async function drainActiveExports(s: BurstSession): Promise<void> {
+  while (s.activeExports.size > 0) {
+    await Promise.allSettled([...s.activeExports]);
+  }
 }
 
 // ── the capture-time label ─────────────────────────────────────────────
@@ -512,9 +566,9 @@ export async function keepBurstFrames(
   withPointer = true
 ): Promise<Result<{ captureIds: string[] }, PwrSnapError>> {
   const s = sessions.get(burstId);
-  if (s === undefined) return { ok: false, error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." } };
+  if (s === undefined || s.closing) return { ok: false, error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." } };
   while (s.busy !== null) await s.busy.catch(() => undefined);
-  if (sessions.get(burstId) !== s) {
+  if (sessions.get(burstId) !== s || s.closing) {
     return { ok: false, error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." } };
   }
   const wanted = new Set(frameIndexes.filter((i) => Number.isInteger(i)));
@@ -590,6 +644,8 @@ export async function keepBurstFrames(
       s.kept.add(frame.index);
       captureIds.push(result.value.id);
     }
+    s.closing = true;
+    await drainActiveExports(s);
     await closeSession(s);
     log.info("burst kept", { burstId, kept: captureIds.length, of: s.frames.length });
     return { ok: true, value: { captureIds } };
@@ -621,14 +677,14 @@ export async function keepBurstContactSheet(
   persist: PersistStill
 ): Promise<Result<{ captureId: string } & KeepSheetBakeOutcome, PwrSnapError>> {
   const s = sessions.get(burstId);
-  if (s === undefined) {
+  if (s === undefined || s.closing) {
     return {
       ok: false,
       error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
     };
   }
   while (s.busy !== null) await s.busy.catch(() => undefined);
-  if (sessions.get(burstId) !== s) {
+  if (sessions.get(burstId) !== s || s.closing) {
     return {
       ok: false,
       error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." }
@@ -650,6 +706,8 @@ export async function keepBurstContactSheet(
         tags: ["burst", "contact-sheet"]
       });
       if (!persisted.ok) return persisted;
+      s.closing = true;
+      await drainActiveExports(s);
       await closeSession(s);
       log.info("burst kept as contact sheet", {
         burstId,
@@ -683,7 +741,11 @@ export async function keepBurstContactSheet(
 export async function discardBurst(burstId: string): Promise<void> {
   const s = sessions.get(burstId);
   if (s === undefined) return;
-  while (s.busy !== null) await s.busy.catch(() => undefined);
+  s.closing = true;
+  while (s.busy !== null || s.activeExports.size > 0) {
+    if (s.busy !== null) await s.busy.catch(() => undefined);
+    if (s.activeExports.size > 0) await drainActiveExports(s);
+  }
   if (sessions.get(burstId) !== s) return;
   await closeSession(s);
   log.info("burst discarded", { burstId, frames: s.frames.length, kept: s.kept.size });

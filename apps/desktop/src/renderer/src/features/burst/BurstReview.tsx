@@ -54,6 +54,7 @@ import { closeWhenFocusLeaves } from "../shared/close-when-focus-leaves";
 import { BurstExportPopover, type BurstExportMode } from "./BurstExportPopover";
 import {
   applyCull,
+  applyCullStepToView,
   centeredScrollLeft,
   cullTargets,
   EMPTY_CULL_HISTORY,
@@ -380,45 +381,46 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     }
   }, [busy, selection, focusIndex, frames, kept]);
 
-  const performUndoCull = useCallback(() => {
-    if (cullHistory.undoStack.length === 0) return;
-    const { history: next, restored } = undoCull(cullHistory);
-    setCullHistory(next);
-    if (restored.length > 0) {
-      const restoredSet = new Set(restored);
-      setExiting((prev) => prev.filter((e) => !restoredSet.has(e.index)));
-      follow.current = "center";
-      setFocusIndex(restored[0]!);
-      setAnchor(restored[0]!);
-      if (restored.length > 1) {
-        setSelection(restored);
+  const applyCullStep = useCallback(
+    (step: { history: CullHistory; restored: readonly number[]; removed: readonly number[] }, selectRestoredBatch: boolean) => {
+      const nextVisible = visibleFrames(allFrames, new Set(step.history.culled));
+      const next = applyCullStepToView({
+        currentVisible: frames,
+        nextVisible,
+        selection,
+        focusIndex,
+        restored: step.restored,
+        removed: step.removed,
+        selectRestoredBatch
+      });
+      setCullHistory(step.history);
+      if (step.restored.length > 0) {
+        const restoredSet = new Set(step.restored);
+        setExiting((prev) => prev.filter((e) => !restoredSet.has(e.index)));
       }
-    }
-  }, [cullHistory]);
+      setSelection(next.selection);
+      follow.current = step.restored.length > 0 ? "center" : "reveal";
+      setFocusIndex(next.focusIndex);
+      setAnchor(next.anchor);
+    },
+    [allFrames, frames, selection, focusIndex]
+  );
+
+  const performUndoCull = useCallback(() => {
+    if (busy !== null || cullHistory.undoStack.length === 0) return;
+    applyCullStep(undoCull(cullHistory), true);
+  }, [busy, cullHistory, applyCullStep]);
 
   const performRedoCull = useCallback(() => {
-    if (cullHistory.redoStack.length === 0) return;
-    const { history: next, removed } = redoCull(cullHistory);
-    const removedSet = new Set(removed);
-    const nextFocus = nextFocusAfterCull(frames, focusIndex, removedSet);
-    setCullHistory(next);
-    setSelection((prev) => prev.filter((i) => !removedSet.has(i)));
-    follow.current = "reveal";
-    setFocusIndex(nextFocus);
-    setAnchor(nextFocus);
-  }, [cullHistory, frames, focusIndex]);
+    if (busy !== null || cullHistory.redoStack.length === 0) return;
+    applyCullStep(redoCull(cullHistory), false);
+  }, [busy, cullHistory, applyCullStep]);
 
   const performRestoreAll = useCallback(() => {
-    if (cullHistory.culled.length === 0) return;
-    const { history: next, restored } = restoreAllCulled(cullHistory);
-    setCullHistory(next);
+    if (busy !== null || cullHistory.culled.length === 0) return;
     setExiting([]);
-    if (focusIndex === null && restored.length > 0) {
-      follow.current = "center";
-      setFocusIndex(restored[0]!);
-      setAnchor(restored[0]!);
-    }
-  }, [cullHistory, focusIndex]);
+    applyCullStep(restoreAllCulled(cullHistory), false);
+  }, [busy, cullHistory, applyCullStep]);
 
   const keep = useCallback(async (): Promise<void> => {
     if (burstId === null || busy !== null || selection.length === 0) return;
@@ -595,6 +597,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (exportOpen || keepMenuOpen) return;
       if (isTypingTarget(event.target)) return;
       const mod = event.metaKey || event.ctrlKey;
       if (mod && !event.altKey) {
@@ -652,7 +655,8 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
           return;
         case "Delete":
         case "Backspace":
-          if (isControlTarget(event.target)) return;
+          // isTypingTarget already guards text fields; Delete/Backspace must
+          // still cull when focus sits on a thumb checkbox or toolbar button.
           event.preventDefault();
           cullSelected();
           return;
@@ -670,6 +674,8 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    exportOpen,
+    keepMenuOpen,
     frames,
     focusPos,
     focused,

@@ -17,10 +17,12 @@ import {
   keepBurstContactSheet,
   openBurstSession,
   resolveBurstExportFrames,
+  withBurstExportSession,
   type PersistStill
 } from "../burst-session";
 import {
   bakeBurstContactSheet,
+  commitBurstClipboardBatch,
   renderBurstSeparateFiles,
   stageBurstClipboardBatch,
   writeBurstZip
@@ -248,5 +250,112 @@ describe("burst direct exports", () => {
     expect(persist).toHaveBeenCalledTimes(1);
     expect(getBurstSessionView(burstId)).toBeNull();
     expect(existsSync(rootDir)).toBe(false);
+  });
+
+  test("withBurstExportSession pins rootDir against concurrent discardBurst until export completes", async () => {
+    const { burstId, rootDir } = await makeRealBurst(2);
+
+    let releaseExport!: () => void;
+    let exportStarted!: () => void;
+    const startedPromise = new Promise<void>((r) => {
+      exportStarted = r;
+    });
+    const gatePromise = new Promise<void>((r) => {
+      releaseExport = r;
+    });
+
+    const exportPromise = withBurstExportSession(burstId, [0, 1], async (snapshot) => {
+      exportStarted();
+      await gatePromise;
+      // rootDir and its frames must still exist on disk while pinned.
+      expect(existsSync(rootDir)).toBe(true);
+      expect(existsSync(snapshot.frames[0]!.path)).toBe(true);
+      return { ok: true as const, value: snapshot.frames.length };
+    });
+
+    await startedPromise;
+    // Trigger discard concurrently while the export is in flight.
+    const discardPromise = discardBurst(burstId);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(rootDir)).toBe(true);
+
+    // New exports started while draining must be rejected cleanly.
+    const rejected = await withBurstExportSession(burstId, [0], async () => ({
+      ok: true as const,
+      value: 1
+    }));
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.error.code).toBe("burst_not_found");
+
+    releaseExport();
+    const res = await exportPromise;
+    expect(res).toEqual({ ok: true, value: 2 });
+    await discardPromise;
+    expect(existsSync(rootDir)).toBe(false);
+  });
+
+  test("commitBurstClipboardBatch serializes concurrent copies and preserves prior batch on write error", async () => {
+    const clipboardDir = await mkdtemp(join(tmpdir(), "pwrsnap-burst-clip-race-"));
+    roots.push(clipboardDir);
+    const srcDir = await mkdtemp(join(tmpdir(), "pwrsnap-burst-clip-src-"));
+    roots.push(srcDir);
+    const srcA = join(srcDir, "a.png");
+    const srcB = join(srcDir, "b.png");
+    await solidPng(srcA, 40, 40, { r: 255, g: 0, b: 0, alpha: 1 });
+    await solidPng(srcB, 40, 40, { r: 0, g: 0, b: 255, alpha: 1 });
+
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const enteredPromise = new Promise<void>((r) => {
+      firstEntered = r;
+    });
+    const order: string[] = [];
+
+    const first = commitBurstClipboardBatch({
+      files: [{ sourcePath: srcA, fileName: "sheet-a.png" }],
+      clipboardDir,
+      writeClipboard: async ([stagedPath]) => {
+        order.push("first:start");
+        firstEntered();
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+        // Second copy must NOT have deleted first's staged file while first was writing.
+        expect(existsSync(stagedPath!)).toBe(true);
+        order.push("first:end");
+      }
+    });
+
+    await enteredPromise;
+    const second = commitBurstClipboardBatch({
+      files: [{ sourcePath: srcB, fileName: "sheet-b.png" }],
+      clipboardDir,
+      writeClipboard: async ([stagedPath]) => {
+        order.push("second:start");
+        expect(existsSync(stagedPath!)).toBe(true);
+        order.push("second:end");
+      }
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    releaseFirst();
+
+    const [stagedA] = await first;
+    const [stagedB] = await second;
+    expect(order).toEqual(["first:start", "first:end", "second:start", "second:end"]);
+    expect(existsSync(stagedB!)).toBe(true);
+    expect(existsSync(stagedA!)).toBe(false);
+
+    // A failing clipboard write cleans up its own batch and leaves stagedB intact.
+    await expect(
+      commitBurstClipboardBatch({
+        files: [{ sourcePath: srcA, fileName: "sheet-c.png" }],
+        clipboardDir,
+        writeClipboard: async () => {
+          throw new Error("pasteboard boom");
+        }
+      })
+    ).rejects.toThrow("pasteboard boom");
+    expect(existsSync(stagedB!)).toBe(true);
   });
 });

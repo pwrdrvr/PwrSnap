@@ -27,15 +27,16 @@ import {
   keepBurstContactSheet,
   keepBurstFrames,
   markBurstExported,
-  resolveBurstExportFrames
+  resolveBurstExportFrames,
+  withBurstExportSession
 } from "../burst/burst-session";
 import {
   bakeBurstContactSheet,
   burstFileStem,
+  commitBurstClipboardBatch,
   createBurstDragDir,
   publishFileAtomic,
   renderBurstSeparateFiles,
-  stageBurstClipboardBatch,
   writeBurstZip
 } from "../burst/burst-export";
 import {
@@ -270,8 +271,7 @@ export function registerBurstHandlers(): void {
     }
     const resolved = resolveBurstExportFrames(req.burstId, req.frameIndexes);
     if (!resolved.ok) return resolved;
-    const snapshot = resolved.value;
-    if (snapshot.frames.length > MAX_CONTACT_SHEET_IMAGES) {
+    if (resolved.value.frames.length > MAX_CONTACT_SHEET_IMAGES) {
       return err({
         kind: "validation",
         code: "too_many",
@@ -279,7 +279,7 @@ export function registerBurstHandlers(): void {
       });
     }
 
-    const stem = burstFileStem(snapshot);
+    const stem = burstFileStem(resolved.value);
     const fileName = `PwrSnap-${stem}-contact-sheet-${req.size}.png`;
     let saveDest: string | null = null;
     if (req.action === "save") {
@@ -287,53 +287,59 @@ export function registerBurstHandlers(): void {
       if (saveDest === null) return err(CANCELLED);
     }
 
-    const workDir = await createBurstDragDir("sheet-work");
-    const builtPath = join(workDir, fileName);
-    let writingClipboard = false;
-    try {
-      const { plan } = await bakeBurstContactSheet({
-        snapshot,
-        size: req.size,
-        layout,
-        stampTime: req.stampTime,
-        withPointer: req.pointer ?? true,
-        destPath: builtPath,
-        signal: ctx.signal
-      });
-      let finalPath: string;
-      if (saveDest !== null) {
-        await publishFileAtomic(builtPath, saveDest);
-        shell.showItemInFolder(saveDest);
-        finalPath = saveDest;
-      } else {
-        const [staged] = await stageBurstClipboardBatch([{ sourcePath: builtPath, fileName }]);
-        finalPath = staged!;
-        writingClipboard = true;
-        await copySheetToClipboard(finalPath, snapshot.frames.length);
-        notifyClipboardChanged();
+    return withBurstExportSession(req.burstId, req.frameIndexes, async (snapshot) => {
+      const workDir = await createBurstDragDir("sheet-work");
+      const builtPath = join(workDir, fileName);
+      let writingClipboard = false;
+      try {
+        const { plan } = await bakeBurstContactSheet({
+          snapshot,
+          size: req.size,
+          layout,
+          stampTime: req.stampTime,
+          withPointer: req.pointer ?? true,
+          destPath: builtPath,
+          signal: ctx.signal
+        });
+        let finalPath: string;
+        if (saveDest !== null) {
+          await publishFileAtomic(builtPath, saveDest);
+          shell.showItemInFolder(saveDest);
+          finalPath = saveDest;
+        } else {
+          const [staged] = await commitBurstClipboardBatch({
+            files: [{ sourcePath: builtPath, fileName }],
+            writeClipboard: async ([stagedPath]) => {
+              writingClipboard = true;
+              await copySheetToClipboard(stagedPath!, snapshot.frames.length);
+            }
+          });
+          finalPath = staged!;
+          notifyClipboardChanged();
+        }
+        markBurstExported(req.burstId);
+        return ok({
+          width: plan.width,
+          height: plan.height,
+          imageCount: snapshot.frames.length,
+          scaledDown: plan.scaledDown,
+          path: finalPath
+        });
+      } catch (cause) {
+        log.warn("burst:exportSheet failed", {
+          burstId: req.burstId,
+          action: req.action,
+          message: cause instanceof Error ? cause.message : String(cause)
+        });
+        return err(
+          writingClipboard
+            ? clipboardError(cause, "copy_failed")
+            : { kind: "render", code: "export_failed", message: "Could not make the contact sheet" }
+        );
+      } finally {
+        await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
       }
-      markBurstExported(req.burstId);
-      return ok({
-        width: plan.width,
-        height: plan.height,
-        imageCount: snapshot.frames.length,
-        scaledDown: plan.scaledDown,
-        path: finalPath
-      });
-    } catch (cause) {
-      log.warn("burst:exportSheet failed", {
-        burstId: req.burstId,
-        action: req.action,
-        message: cause instanceof Error ? cause.message : String(cause)
-      });
-      return err(
-        writingClipboard
-          ? clipboardError(cause, "copy_failed")
-          : { kind: "render", code: "export_failed", message: "Could not make the contact sheet" }
-      );
-    } finally {
-      await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    });
   });
 
   bus.register("burst:exportImages", async (req, ctx) => {
@@ -353,8 +359,7 @@ export function registerBurstHandlers(): void {
     }
     const resolved = resolveBurstExportFrames(req.burstId, req.frameIndexes);
     if (!resolved.ok) return resolved;
-    const snapshot = resolved.value;
-    if (req.action === "copy" && snapshot.frames.length > MAX_COPY_ALL_IMAGES) {
+    if (req.action === "copy" && resolved.value.frames.length > MAX_COPY_ALL_IMAGES) {
       return err({
         kind: "validation",
         code: "too_many",
@@ -362,7 +367,7 @@ export function registerBurstHandlers(): void {
       });
     }
 
-    const stem = burstFileStem(snapshot);
+    const stem = burstFileStem(resolved.value);
     let zipDest: string | null = null;
     if (req.action === "zip") {
       zipDest = await askBurstSavePath(req.burstId, `PwrSnap-${stem}-burst-${req.preset}.zip`, {
@@ -372,45 +377,49 @@ export function registerBurstHandlers(): void {
       if (zipDest === null) return err(CANCELLED);
     }
 
-    const workDir = await createBurstDragDir("images-work");
-    let writingClipboard = false;
-    try {
-      const rendered = await renderBurstSeparateFiles({
-        snapshot,
-        preset: req.preset,
-        stampTime: req.stampTime,
-        withPointer: req.pointer ?? true,
-        outDir: workDir,
-        signal: ctx.signal
-      });
-      if (zipDest !== null) {
-        await writeBurstZip(rendered, zipDest);
-        shell.showItemInFolder(zipDest);
+    return withBurstExportSession(req.burstId, req.frameIndexes, async (snapshot) => {
+      const workDir = await createBurstDragDir("images-work");
+      let writingClipboard = false;
+      try {
+        const rendered = await renderBurstSeparateFiles({
+          snapshot,
+          preset: req.preset,
+          stampTime: req.stampTime,
+          withPointer: req.pointer ?? true,
+          outDir: workDir,
+          signal: ctx.signal
+        });
+        if (zipDest !== null) {
+          await writeBurstZip(rendered, zipDest);
+          shell.showItemInFolder(zipDest);
+          markBurstExported(req.burstId);
+          return ok({ fileCount: rendered.length, path: zipDest });
+        }
+        const staged = await commitBurstClipboardBatch({
+          files: rendered.map((sourcePath) => ({ sourcePath, fileName: basename(sourcePath) })),
+          writeClipboard: async (stagedPaths) => {
+            writingClipboard = true;
+            await copyFilesToClipboard(stagedPaths, req.preset);
+          }
+        });
+        notifyClipboardChanged();
         markBurstExported(req.burstId);
-        return ok({ fileCount: rendered.length, path: zipDest });
+        return ok({ fileCount: staged.length });
+      } catch (cause) {
+        log.warn("burst:exportImages failed", {
+          burstId: req.burstId,
+          action: req.action,
+          message: cause instanceof Error ? cause.message : String(cause)
+        });
+        return err(
+          writingClipboard
+            ? clipboardError(cause, "copy_failed")
+            : { kind: "render", code: "export_failed", message: "Could not export the burst images" }
+        );
+      } finally {
+        await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
       }
-      const staged = await stageBurstClipboardBatch(
-        rendered.map((sourcePath) => ({ sourcePath, fileName: basename(sourcePath) }))
-      );
-      writingClipboard = true;
-      await copyFilesToClipboard(staged, req.preset);
-      notifyClipboardChanged();
-      markBurstExported(req.burstId);
-      return ok({ fileCount: staged.length });
-    } catch (cause) {
-      log.warn("burst:exportImages failed", {
-        burstId: req.burstId,
-        action: req.action,
-        message: cause instanceof Error ? cause.message : String(cause)
-      });
-      return err(
-        writingClipboard
-          ? clipboardError(cause, "copy_failed")
-          : { kind: "render", code: "export_failed", message: "Could not export the burst images" }
-      );
-    } finally {
-      await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    });
   });
 
   bus.register("burst:prepareDrag", async (req, ctx) => {
@@ -422,10 +431,6 @@ export function registerBurstHandlers(): void {
     ) {
       return err({ kind: "validation", code: "invalid_request", message: "Invalid burst drag request" });
     }
-    const resolved = resolveBurstExportFrames(req.burstId, req.frameIndexes);
-    if (!resolved.ok) return resolved;
-    const snapshot = resolved.value;
-    const stem = burstFileStem(snapshot);
     const withPointer = req.pointer ?? true;
 
     if (req.kind === "sheet") {
@@ -433,47 +438,50 @@ export function registerBurstHandlers(): void {
       if (!isContactSheetSize(req.size) || layout === null) {
         return err({ kind: "validation", code: "invalid_request", message: "size and layout are required" });
       }
-      if (snapshot.frames.length > MAX_CONTACT_SHEET_IMAGES) {
-        return err({
-          kind: "validation",
-          code: "too_many",
-          message: `A contact sheet takes up to ${MAX_CONTACT_SHEET_IMAGES} images`
-        });
-      }
-      try {
-        const dir = await createBurstDragDir("sheet");
-        const sheetPath = join(dir, `PwrSnap-${stem}-contact-sheet-${req.size}.png`);
-        await bakeBurstContactSheet({
-          snapshot,
-          size: req.size,
-          layout,
-          stampTime: req.stampTime,
-          withPointer,
-          destPath: sheetPath,
-          signal: ctx.signal
-        });
-        const iconDest = join(dir, "drag.png");
-        let iconPath: string | null = sheetPath;
-        try {
-          await composeCartDragIcon({
-            imagePath: sheetPath,
-            count: snapshot.frames.length,
-            destPath: iconDest,
-            chip: "SHEET"
+      return withBurstExportSession(req.burstId, req.frameIndexes, async (snapshot) => {
+        if (snapshot.frames.length > MAX_CONTACT_SHEET_IMAGES) {
+          return err({
+            kind: "validation",
+            code: "too_many",
+            message: `A contact sheet takes up to ${MAX_CONTACT_SHEET_IMAGES} images`
           });
-          iconPath = iconDest;
-        } catch {
-          // keep sheet itself
         }
-        markBurstExported(req.burstId);
-        return ok({ paths: [sheetPath], iconPath });
-      } catch (cause) {
-        log.warn("burst:prepareDrag sheet failed", {
-          burstId: req.burstId,
-          message: cause instanceof Error ? cause.message : String(cause)
-        });
-        return err({ kind: "render", code: "export_failed", message: "Could not make the contact sheet" });
-      }
+        const stem = burstFileStem(snapshot);
+        try {
+          const dir = await createBurstDragDir("sheet");
+          const sheetPath = join(dir, `PwrSnap-${stem}-contact-sheet-${req.size}.png`);
+          await bakeBurstContactSheet({
+            snapshot,
+            size: req.size,
+            layout,
+            stampTime: req.stampTime,
+            withPointer,
+            destPath: sheetPath,
+            signal: ctx.signal
+          });
+          const iconDest = join(dir, "drag.png");
+          let iconPath: string | null = sheetPath;
+          try {
+            await composeCartDragIcon({
+              imagePath: sheetPath,
+              count: snapshot.frames.length,
+              destPath: iconDest,
+              chip: "SHEET"
+            });
+            iconPath = iconDest;
+          } catch {
+            // keep sheet itself
+          }
+          markBurstExported(req.burstId);
+          return ok({ paths: [sheetPath], iconPath });
+        } catch (cause) {
+          log.warn("burst:prepareDrag sheet failed", {
+            burstId: req.burstId,
+            message: cause instanceof Error ? cause.message : String(cause)
+          });
+          return err({ kind: "render", code: "export_failed", message: "Could not make the contact sheet" });
+        }
+      });
     }
 
     if (req.kind !== "files" && req.kind !== "zip") {
@@ -482,26 +490,48 @@ export function registerBurstHandlers(): void {
     if (!isRenderPreset(req.preset)) {
       return err({ kind: "validation", code: "invalid_request", message: "preset is required" });
     }
-    if (req.kind === "files" && snapshot.frames.length > MAX_COPY_ALL_IMAGES) {
-      return err({
-        kind: "validation",
-        code: "too_many",
-        message: `Copy all takes up to ${MAX_COPY_ALL_IMAGES} images`
-      });
-    }
+    const dragKind = req.kind;
+    const preset = req.preset;
 
-    try {
-      const dir = await createBurstDragDir(req.kind);
-      const rendered = await renderBurstSeparateFiles({
-        snapshot,
-        preset: req.preset,
-        stampTime: req.stampTime,
-        withPointer,
-        outDir: join(dir, "files"),
-        signal: ctx.signal
-      });
-      const firstPath = rendered[0]!;
-      if (req.kind === "files") {
+    return withBurstExportSession(req.burstId, req.frameIndexes, async (snapshot) => {
+      if (dragKind === "files" && snapshot.frames.length > MAX_COPY_ALL_IMAGES) {
+        return err({
+          kind: "validation",
+          code: "too_many",
+          message: `Copy all takes up to ${MAX_COPY_ALL_IMAGES} images`
+        });
+      }
+      const stem = burstFileStem(snapshot);
+      try {
+        const dir = await createBurstDragDir(dragKind);
+        const rendered = await renderBurstSeparateFiles({
+          snapshot,
+          preset,
+          stampTime: req.stampTime,
+          withPointer,
+          outDir: join(dir, "files"),
+          signal: ctx.signal
+        });
+        const firstPath = rendered[0]!;
+        if (dragKind === "files") {
+          const iconDest = join(dir, "drag.png");
+          let iconPath: string | null = firstPath;
+          try {
+            await composeCartDragIcon({
+              imagePath: firstPath,
+              count: rendered.length,
+              destPath: iconDest,
+              chip: "PNG"
+            });
+            iconPath = iconDest;
+          } catch {
+            // keep first rendered frame
+          }
+          markBurstExported(req.burstId);
+          return ok({ paths: rendered, iconPath });
+        }
+        const zipPath = join(dir, `PwrSnap-${stem}-burst-${preset}.zip`);
+        await writeBurstZip(rendered, zipPath);
         const iconDest = join(dir, "drag.png");
         let iconPath: string | null = firstPath;
         try {
@@ -509,40 +539,23 @@ export function registerBurstHandlers(): void {
             imagePath: firstPath,
             count: rendered.length,
             destPath: iconDest,
-            chip: "PNG"
+            chip: "ZIP"
           });
           iconPath = iconDest;
         } catch {
           // keep first rendered frame
         }
         markBurstExported(req.burstId);
-        return ok({ paths: rendered, iconPath });
-      }
-      const zipPath = join(dir, `PwrSnap-${stem}-burst-${req.preset}.zip`);
-      await writeBurstZip(rendered, zipPath);
-      const iconDest = join(dir, "drag.png");
-      let iconPath: string | null = firstPath;
-      try {
-        await composeCartDragIcon({
-          imagePath: firstPath,
-          count: rendered.length,
-          destPath: iconDest,
-          chip: "ZIP"
+        return ok({ paths: [zipPath], iconPath });
+      } catch (cause) {
+        log.warn("burst:prepareDrag failed", {
+          burstId: req.burstId,
+          kind: dragKind,
+          message: cause instanceof Error ? cause.message : String(cause)
         });
-        iconPath = iconDest;
-      } catch {
-        // keep first rendered frame
+        return err({ kind: "render", code: "export_failed", message: "Could not prepare the burst files for dragging" });
       }
-      markBurstExported(req.burstId);
-      return ok({ paths: [zipPath], iconPath });
-    } catch (cause) {
-      log.warn("burst:prepareDrag failed", {
-        burstId: req.burstId,
-        kind: req.kind,
-        message: cause instanceof Error ? cause.message : String(cause)
-      });
-      return err({ kind: "render", code: "export_failed", message: "Could not prepare the burst files for dragging" });
-    }
+    });
   });
 
   bus.register("burst:discard", async (req) => {

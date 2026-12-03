@@ -726,7 +726,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   const keepKeys = acceleratorToDisplayKeys("CommandOrControl+Enter", platform).join("");
   const copyKeys = acceleratorToDisplayKeys("CommandOrControl+C", platform).join("");
   const undoKeys = acceleratorToDisplayKeys("CommandOrControl+Z", platform).join("");
-  const modKey = platform === "darwin" ? "⌘" : "Ctrl";
+  const modKey = acceleratorToDisplayKeys("CommandOrControl", platform)[0] ?? "Ctrl";
   const shiftKey = acceleratorToDisplayKeys("Shift", platform)[0] ?? "Shift";
 
   const exportBusyKey = busy !== null && busy.startsWith("export:") ? busy.slice("export:".length) : null;

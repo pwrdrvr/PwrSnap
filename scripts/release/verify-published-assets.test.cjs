@@ -1,11 +1,13 @@
-import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
-import { verifyPublishedAssets } from "./verify-published-assets.mjs";
+// Standalone Node tests: the audit workflow intentionally installs no dependencies.
+const assert = require("node:assert/strict");
+const { mkdtemp, rm, writeFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const helpers = import("./verify-published-assets.mjs");
 
 test("published metadata must describe exactly the retained bytes and tagged notes", async (t) => {
+  const { verifyPublishedAssets } = await helpers;
   const dir = await mkdtemp(join(tmpdir(), "pwrsnap-verify-release-"));
   t.after(() => rm(dir, { recursive: true }));
   const file = join(dir, "PwrSnap.dmg");

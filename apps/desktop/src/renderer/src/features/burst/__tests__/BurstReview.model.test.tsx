@@ -326,11 +326,23 @@ describe("BurstReview DOM model", () => {
                     const chosen = domChosenIndexes(host);
                     if (chosen.length > 0) {
                       const newlyKept = chosen[0]!;
-                      // Reconcile model stacks the same way reconcileCullHistory does.
+                      // Reconcile model stacks the same way reconcileCullHistory does:
+                      // strip the newly kept frame and prune steps that become no-ops.
                       const strip = (xs: number[]) => xs.filter((i) => i !== newlyKept);
-                      culled = strip(culled);
-                      undoStack = undoStack.map(strip);
-                      redoStack = redoStack.map(strip);
+                      const same = (a: number[], b: number[]) =>
+                        a.length === b.length && a.every((v, idx) => v === b[idx]);
+                      const nextCulled = strip(culled);
+                      const strippedUndo = undoStack.map(strip);
+                      const strippedRedo = redoStack.map(strip);
+                      undoStack = strippedUndo.filter((snap, idx) => {
+                        const after = idx + 1 < strippedUndo.length ? strippedUndo[idx + 1]! : nextCulled;
+                        return !same(snap, after);
+                      });
+                      redoStack = strippedRedo.filter((snap, idx) => {
+                        const before = idx + 1 < strippedRedo.length ? strippedRedo[idx + 1]! : nextCulled;
+                        return !same(before, snap);
+                      });
+                      culled = nextCulled;
                     }
                     keepBtn.click();
                   }

@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Test audit failure handling and release asset verification
-        run: node --test scripts/release/audit-package-channels.test.cjs scripts/release/verify-published-assets.test.mjs
+        run: node --test scripts/release/audit-package-channels.test.cjs scripts/release/verify-published-assets.test.cjs
 
       - name: Audit public package sources and existing submissions
         env:

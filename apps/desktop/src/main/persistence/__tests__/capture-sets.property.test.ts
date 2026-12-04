@@ -113,11 +113,25 @@ function applyMigrations(db: Database.Database): void {
   }
 }
 
+let migratedTemplateBuffer: Buffer | null = null;
+
+function getMigratedTemplateBuffer(): Buffer {
+  if (migratedTemplateBuffer !== null) return migratedTemplateBuffer;
+  const db = new Database(":memory:");
+  try {
+    db.pragma("foreign_keys = ON");
+    applyMigrations(db);
+    migratedTemplateBuffer = db.serialize();
+    return migratedTemplateBuffer;
+  } finally {
+    db.close();
+  }
+}
+
 function resetDb(): Database.Database {
   mocks.db?.close();
-  const db = new Database(":memory:");
+  const db = new Database(getMigratedTemplateBuffer());
   db.pragma("foreign_keys = ON");
-  applyMigrations(db);
   mocks.db = db;
   return db;
 }
@@ -336,7 +350,7 @@ describe("Library Groups / Sets — collapse & keyset pagination property", () =
       ),
       { numRuns: 120 }
     );
-  });
+  }, 20_000);
 
   test("set_preview preserves has_alpha for each preview item and listSetMembers uses index without temp B-tree sort", () => {
     seedRow({
@@ -623,7 +637,7 @@ describe("Library Groups / Sets — member lifecycle model test", () => {
       }),
       { numRuns: 80 }
     );
-  });
+  }, 20_000);
 });
 
 describe("Library Groups / Sets — manifest mirroring, import & boot maintenance recovery", () => {

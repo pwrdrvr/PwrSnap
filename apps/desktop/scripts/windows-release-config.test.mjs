@@ -265,7 +265,8 @@ describe("Windows release configuration", () => {
     expect(workflow).toContain("- windows-sign");
     expect(workflow).toContain("gh release create");
     expect(workflow).toContain("--verify-tag");
-    expect(workflow).toContain("--json isPrerelease");
+    expect(workflow).toContain("jq -e '.prerelease == true'");
+    expect(workflow).toContain("scripts/release/verify-published-assets.mjs");
     expect(workflow).not.toContain("WINDOWS_UNSIGNED_RELEASE");
     expect(workflow).not.toContain("WIN_CSC_LINK");
     expect(workflow).not.toContain("FFMPEG_BUILDS_PAT");

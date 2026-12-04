@@ -6390,6 +6390,8 @@
 
 .psl__cell-stack {
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   overflow: hidden;
@@ -6435,22 +6437,45 @@
 }
 .psl__cell-set-badge {
   position: absolute;
-  top: 13px;
-  left: 7px;
+  top: 5px;
+  left: 5px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--psl-ov-bg);
-  border: 1px solid var(--psl-ov-border);
-  color: var(--psl-ov-fg);
-  font: 600 10px/1.1 var(--font-mono);
+  justify-content: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: var(--psl-chip-radius);
+  background: var(--accent);
+  box-shadow:
+    var(--psl-ov-ring),
+    0 2px 6px color-mix(in srgb, var(--shadow-base) 45%, transparent);
+  color: var(--button-text-on-accent);
+  font: 700 13px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
+  transition: left 120ms var(--ease-out);
+}
+.psl__cell-set-badge svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+@container psl-thumb (width >= 340px) {
+  .psl__cell-set-badge {
+    min-height: 28px;
+    padding: 0 11px;
+    gap: 6px;
+    font-size: 15px;
+  }
+  .psl__cell-set-badge svg {
+    width: 16px;
+    height: 16px;
+  }
 }
 /* When the cart checkbox is hovered/checked (top-left of cell), shift the
-   stack count badge cleanly below it so the two never collide. */
+   stack count badge cleanly to its right so the two never collide. */
 .psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
 .psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
   left: 34px;
@@ -6467,10 +6492,16 @@
   inset: 5px 1px 0 1px;
 }
 .psl__frame--group .psl__cell-set-badge {
-  top: 7px;
-  left: 4px;
-  padding: 1px 4px;
-  font-size: 9px;
+  top: 3px;
+  left: 3px;
+  min-height: 18px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 11px;
+}
+.psl__frame--group .psl__cell-set-badge svg {
+  width: 11px;
+  height: 11px;
 }
 
 /* Inline Group Filmstrip — docked below the Stage canvas in Focus & Reel,

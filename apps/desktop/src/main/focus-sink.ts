@@ -127,6 +127,10 @@ export function installFocusSink(): void {
  * closing, then again defensively from `will-quit`. Safe to call when the
  * sink isn't installed.
  */
+export function isFocusSinkWindow(window: BrowserWindow): boolean {
+  return sink !== null && !sink.isDestroyed() && window === sink;
+}
+
 export function disposeFocusSink(): void {
   if (sink !== null && !sink.isDestroyed()) {
     sink.destroy();

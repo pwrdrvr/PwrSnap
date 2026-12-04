@@ -148,6 +148,24 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("electron", () => ({
+  BrowserWindow: vi.fn(function AnchorWindowMock() {
+    return {
+      isDestroyed: () => false,
+      setMinimumSize: vi.fn(),
+      setBounds: vi.fn(),
+      setIgnoreMouseEvents: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      setVisibleOnAllWorkspaces: vi.fn(),
+      setMenuBarVisibility: vi.fn(),
+      setContentProtection: vi.fn(),
+      excludedFromShownWindowsMenu: false,
+      loadURL: vi.fn().mockResolvedValue(undefined),
+      on: vi.fn(),
+      showInactive: vi.fn(),
+      hide: vi.fn(),
+      destroy: vi.fn()
+    };
+  }),
   app: {
     getAppPath: () => "/fake/app",
     quit: vi.fn()
@@ -157,7 +175,11 @@ vi.mock("electron", () => ({
     removeAllListeners: vi.fn()
   },
   Menu: {
-    buildFromTemplate: vi.fn((template: unknown) => ({ template }))
+    buildFromTemplate: vi.fn((template: unknown) => ({
+      template,
+      popup: vi.fn(),
+      closePopup: vi.fn()
+    }))
   },
   nativeImage: {
     createFromPath: vi.fn(() => ({

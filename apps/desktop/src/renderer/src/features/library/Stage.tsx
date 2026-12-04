@@ -121,6 +121,10 @@ export type StageProps = {
   /** Optional content to render above the stage — used by Reel mode
    *  to host the filmstrip. Focus passes nothing (no filmstrip). */
   readonly aboveStageSlot?: ReactElement;
+  /** Optional content to render below the stage — used when a collapsed
+   *  Library group is active to show its inline member filmstrip without
+   *  polluting the main Reel. */
+  readonly belowStageSlot?: ReactElement;
 };
 
 export function Stage(props: StageProps): ReactElement {
@@ -141,6 +145,7 @@ function FocusStage(props: StageProps): ReactElement {
       <div className="psl__stage-wrap">
         <StageBody {...props} />
       </div>
+      {props.belowStageSlot}
     </div>
   );
 }
@@ -153,6 +158,7 @@ function ReelStage(props: StageProps): ReactElement {
       <div className="psl__stage-wrap">
         <StageBody {...props} />
       </div>
+      {props.belowStageSlot}
     </div>
   );
 }

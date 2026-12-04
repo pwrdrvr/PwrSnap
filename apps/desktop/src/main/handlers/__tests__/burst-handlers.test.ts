@@ -390,4 +390,41 @@ describe("burst command handlers", () => {
     expect(getBurstSessionView(burstId)).toBeNull();
     expect(existsSync(rootDir)).toBe(false);
   });
+
+  test("burst:keep validates group and forwards shared set metadata when group: true", async () => {
+    const { burstId } = await makeBurst(2);
+
+    const invalid = await bus.dispatch(
+      "burst:keep",
+      {
+        burstId,
+        frameIndexes: [0, 1],
+        stampTime: false,
+        group: "yes" as unknown as boolean
+      },
+      { principal: "ipc" }
+    );
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) expect(invalid.error.code).toBe("invalid_request");
+
+    let n = 0;
+    h.persistStillCapture.mockImplementation(async () => ({
+      ok: true,
+      value: { id: `cap_burst_${(n += 1)}` } as unknown as CaptureRecord
+    }));
+
+    const kept = await bus.dispatch(
+      "burst:keep",
+      { burstId, frameIndexes: [0, 1], stampTime: false, group: true },
+      { principal: "ipc" }
+    );
+    expect(kept.ok).toBe(true);
+    if (!kept.ok) return;
+    expect(kept.value.captureIds).toEqual(["cap_burst_1", "cap_burst_2"]);
+    expect(typeof kept.value.setId).toBe("string");
+    const firstOpts = h.persistStillCapture.mock.calls[0]?.[2] as { set?: { setId: string; setIndex: number } };
+    const secondOpts = h.persistStillCapture.mock.calls[1]?.[2] as { set?: { setId: string; setIndex: number } };
+    expect(firstOpts.set).toEqual({ setId: kept.value.setId, setIndex: 0 });
+    expect(secondOpts.set).toEqual({ setId: kept.value.setId, setIndex: 1 });
+  });
 });

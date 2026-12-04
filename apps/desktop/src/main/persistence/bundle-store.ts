@@ -126,6 +126,20 @@ export function manifestLineage(
 }
 
 /**
+ * The manifest's copy of a capture's Library group / set membership
+ * (`captures.set_id` / `captures.set_index`, migration 0040). Omitted when
+ * standalone so non-grouped captures keep their existing manifest shape.
+ */
+export function manifestSet(
+  record: Pick<CaptureRecord, "set_id" | "set_index">
+): Pick<BundleManifestV2, "set_id" | "set_index"> {
+  return {
+    ...(record.set_id != null ? { set_id: record.set_id } : {}),
+    ...(record.set_id != null && record.set_index != null ? { set_index: record.set_index } : {})
+  };
+}
+
+/**
  * Atomically write a bundle (or any byte buffer) to `destPath`. The
  * temp file lives in the SAME directory as the destination — never
  * `os.tmpdir()` — so APFS rename is single-volume and atomic. fsync
@@ -733,6 +747,12 @@ export type PersistCaptureFromTempArgs = {
    */
   lineage?: { familyId: string; duplicatedFrom: string } | undefined;
   /**
+   * Capture set / Library group membership (`set_id` + 0-based `set_index`).
+   * Written to the row and bundle manifest up front so a rebuilt index
+   * preserves groups without a repack pass.
+   */
+  set?: { setId: string; setIndex: number } | undefined;
+  /**
    * Ordinary user annotations the capture starts with, stacked above the
    * source (and the cursor layer) in order. Burst capture uses this for the
    * capture-time label on each kept frame: an annotation, not pixels, so the
@@ -990,6 +1010,7 @@ export function buildInitialV2Tree(args: {
   heightPx: number;
   pairedPngFilename: string;
   lineage?: { familyId: string; duplicatedFrom: string } | undefined;
+  set?: { setId: string; setIndex: number } | undefined;
 }): { manifest: BundleManifestV2; rootGroupId: string; layers: BundleLayerNode[] } {
   const now = args.createdAt;
   const rootGroupId = nanoid(16);
@@ -1007,6 +1028,12 @@ export function buildInitialV2Tree(args: {
       : manifestLineage({
           family_id: args.lineage.familyId,
           duplicated_from: args.lineage.duplicatedFrom
+        })),
+    ...(args.set === undefined
+      ? {}
+      : manifestSet({
+          set_id: args.set.setId,
+          set_index: args.set.setIndex
         }))
   };
 
@@ -1098,7 +1125,8 @@ export async function persistCaptureFromTempV2(
         widthPx,
         heightPx,
         pairedPngFilename: `${id}.png`,
-        lineage: args.lineage
+        lineage: args.lineage,
+        set: args.set
       });
 
       // Optional cursor layer (cursor-capture Phase 3): embed the sampled
@@ -1286,7 +1314,9 @@ export async function persistCaptureFromTempV2(
       sha256,
       has_alpha: hasAlpha,
       family_id: args.lineage?.familyId ?? null,
-      duplicated_from: args.lineage?.duplicatedFrom ?? null
+      duplicated_from: args.lineage?.duplicatedFrom ?? null,
+      set_id: args.set?.setId ?? null,
+      set_index: args.set?.setIndex ?? null
     });
 
     // Seed the layers table so listLayerTree returns the initial tree
@@ -1425,7 +1455,8 @@ async function runRepackV2(captureId: string): Promise<void> {
         paired_png_filename: `${filenameStem}.png`,
         created_at: snapshot.record.captured_at,
         bundle_modified_at: now,
-        ...manifestLineage(snapshot.record)
+        ...manifestLineage(snapshot.record),
+        ...manifestSet(snapshot.record)
       };
       const acceptedDescription = snapshot.enrichment?.acceptedDescription ?? null;
       const acceptedTags = snapshot.enrichment?.acceptedTags ?? [];

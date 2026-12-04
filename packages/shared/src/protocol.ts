@@ -140,12 +140,40 @@ export type CaptureRecord = {
   family_id?: string | null;
   duplicated_from?: string | null;
   /**
+   * Library group / capture set membership (migration 0040).
+   * Captures created together (Burst Review "Keep as group", Multi-pick
+   * Separate, or Cart "Save as group") share one opaque `set_id` and carry
+   * their 0-based order in `set_index`. Non-FK: trashing or purging one
+   * member leaves the others intact. Optional so hand-built records may omit
+   * them; every repo read fills both.
+   */
+  set_id?: string | null;
+  set_index?: number | null;
+  /**
+   * Populated on the representative row of a collapsed live group (2+ live
+   * members) when `library:list` is called with `collapseSets: true`. Absent
+   * on standalone captures and unwrapped single-member sets.
+   */
+  set_count?: number | undefined;
+  /**
+   * Ordered preview descriptors (up to 3, in `set_index` order) for stacked
+   * group cards in Library Grid & Reel when `set_count >= 2`.
+   */
+  set_preview?: CaptureSetPreviewItem[] | undefined;
+  /**
    * Set for `kind === "video"` rows. Carries duration, audio-track
    * availability, default range, and preview asset path so the
    * float-over and Library can render without a second round-trip.
    * Null for images.
    */
   video?: VideoCaptureMetadata | null;
+};
+
+/** One member preview carried on a collapsed group card from `library:list`. */
+export type CaptureSetPreviewItem = {
+  id: string;
+  edits_version: number;
+  kind: "image" | "video";
 };
 
 /**
@@ -4772,6 +4800,11 @@ export type Commands = {
        *  does NOT get the head-page `appStats` / `totalLive` payload. */
       excludeAppBundleIds?: ReadonlyArray<string | null> | undefined;
       includeDeleted?: boolean | undefined;
+      /** Collapse live captures sharing a `set_id` into one representative
+       *  row (newest matching member by `(captured_at DESC, id DESC)`) with
+       *  `set_count` and `set_preview` attached when 2+ live members share
+       *  the set. Preserves O(log N) keyset pagination. */
+      collapseSets?: boolean | undefined;
     };
     res: {
       rows: CaptureRecord[];
@@ -4908,6 +4941,27 @@ export type Commands = {
   "library:family": {
     req: { familyId: string };
     res: { members: CaptureRecord[] };
+  };
+  /** Live members of one capture set (`set_id`), ordered by `set_index` then capture time. */
+  "library:set": {
+    req: { setId: string };
+    res: { members: CaptureRecord[] };
+  };
+  /** Group 2+ live captures under a shared `set_id` with 0-based `set_index` in input order. */
+  "library:createSet": {
+    req: { captureIds: string[] };
+    res: { setId: string; captureIds: string[] };
+  };
+  /** Detach one capture from its group without trashing it. If only 1 live
+   *  member remains in that set, unwraps it to a standalone snap too. */
+  "library:removeFromSet": {
+    req: { captureId: string };
+    res: { setId: string | null; remainingCount: number; unwrappedCaptureId?: string | undefined };
+  };
+  /** Dissolve a group so all its live members become standalone snaps. */
+  "library:ungroupSet": {
+    req: { setId: string };
+    res: { captureIds: string[] };
   };
   /** Add a user-typed tag to a capture. Normalizes the label, creates
    *  the `tags` row if it doesn't already exist (kind = 'content'),
@@ -5705,9 +5759,17 @@ export type Commands = {
    */
   "burst:keep": {
     /** `pointer`: give each kept still its tracked pointer as a removable
-     *  Cursor layer (default true). */
-    req: { burstId: string; frameIndexes: number[]; stampTime: boolean; pointer?: boolean };
-    res: { captureIds: string[] };
+     *  Cursor layer (default true). `group`: when true and 2+ stills are
+     *  chosen, assign a shared `set_id` + 0-based `set_index` so they save
+     *  as one grouped card in the Library timeline. */
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      group?: boolean;
+    };
+    res: { captureIds: string[]; setId?: string };
   };
   /**
    * Compose the chosen burst stills into ONE contact sheet snap in the Library

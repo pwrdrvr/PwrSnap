@@ -26,6 +26,9 @@ export interface CartPanelProps {
    *  Provided by Library so it routes through the undo stack (toast + ⌘Z).
    *  When omitted, the Move-to-Trash button is hidden. */
   readonly onTrashAll?: ((captureIds: string[]) => void) | undefined;
+  /** Called after "Save as group" succeeds and empties the cart, so Library
+   *  can switch to Info and select the newly collapsed group card. */
+  readonly onSavedAsGroup?: ((setId: string) => void) | undefined;
 }
 
 // The Project Asset Cart panel. Renders the single global draft cart:
@@ -74,7 +77,7 @@ function previewText(row: CartRow): string {
   return "Untitled capture";
 }
 
-export function CartPanel({ onJumpTo, onTrashAll }: CartPanelProps = {}): ReactElement {
+export function CartPanel({ onJumpTo, onTrashAll, onSavedAsGroup }: CartPanelProps = {}): ReactElement {
   const undoChord = acceleratorToDisplayText(
     "CommandOrControl+Z",
     rendererShortcutPlatform()
@@ -201,6 +204,18 @@ export function CartPanel({ onJumpTo, onTrashAll }: CartPanelProps = {}): ReactE
   const onClear = useCallback(() => {
     void dispatch("cart:clear", {});
   }, []);
+
+  const onSaveAsGroup = useCallback(() => {
+    if (cart.captureIds.length < 2) return;
+    setCommitting(true);
+    void dispatch("library:createSet", { captureIds: cart.captureIds }).then(async (r) => {
+      if (r.ok) {
+        await dispatch("cart:clear", {});
+        onSavedAsGroup?.(r.value.setId);
+      }
+      setCommitting(false);
+    });
+  }, [cart.captureIds, onSavedAsGroup]);
 
   // True while some cart ids haven't hydrated their metadata yet — the
   // export estimates only sum the rows they have, so they're still climbing.
@@ -363,6 +378,23 @@ export function CartPanel({ onJumpTo, onTrashAll }: CartPanelProps = {}): ReactE
             )}
           </DeleteConfirm>
         )}
+
+        {/* Save as group — collapses the collected captures into one saved
+            group card in the Library timeline. */}
+        <button
+          type="button"
+          className="psl__cart-btn"
+          data-testid="cart-save-as-group"
+          disabled={cart.captureIds.length < 2 || committing}
+          data-tip={
+            cart.captureIds.length < 2
+              ? "Collect at least 2 captures to save as a group"
+              : "Group these captures into one stacked card in your Library"
+          }
+          onClick={onSaveAsGroup}
+        >
+          Save as group
+        </button>
 
         {/* Sizzle Reel — now one action among several, not the headline. */}
         <button

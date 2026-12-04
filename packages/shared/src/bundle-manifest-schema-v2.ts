@@ -113,7 +113,12 @@ export const BundleManifestV2 = z.object({
   // family without the index. Absent on every bundle that was never part
   // of a duplicate family; readers that predate them drop them.
   family_id: z.string().min(8).max(32).optional(),
-  duplicated_from: z.string().min(8).max(32).optional()
+  duplicated_from: z.string().min(8).max(32).optional(),
+  // Capture set / Library group membership, mirrored from `captures.set_id` /
+  // `captures.set_index` (migration 0040) so a rebuilt index preserves groups.
+  // Absent on standalone captures; readers that predate them drop them.
+  set_id: z.string().min(8).max(64).optional(),
+  set_index: z.number().int().nonnegative().max(1_000_000).optional()
 });
 export type BundleManifestV2 = z.infer<typeof BundleManifestV2>;
 

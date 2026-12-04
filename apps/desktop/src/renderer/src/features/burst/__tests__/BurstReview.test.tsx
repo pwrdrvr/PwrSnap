@@ -145,7 +145,8 @@ describe("BurstReview", () => {
       burstId: "burst-abc123",
       frameIndexes: [10, 11, 12],
       stampTime: true,
-      pointer: true
+      pointer: true,
+      group: true
     });
   });
 
@@ -463,11 +464,14 @@ describe("BurstReview", () => {
     expect($("burst-export-popover")).toBeNull();
     expect(chosen()).toEqual([12, 13, 14]);
 
-    // Keep menu → Save as 1 contact sheet.
+    // Keep menu → Save as 1 contact sheet, Keep as group, or Keep N individual snaps.
     await act(async () => {
       $("burst-keep-menu-trigger")!.click();
     });
     expect($("burst-keep-menu")).not.toBeNull();
+    expect($("burst-keep")?.textContent).toBe("Keep as group (3)");
+    expect($("burst-keep-as-group")).not.toBeNull();
+    expect($("burst-keep-as-snaps")).not.toBeNull();
     await act(async () => {
       $("burst-keep-as-sheet")!.click();
     });
@@ -478,6 +482,34 @@ describe("BurstReview", () => {
       pointer: true,
       size: "m",
       layout: { columns: "auto", spacing: "tight", background: "hatch" }
+    });
+  });
+
+  test("Keep menu lets the user explicitly keep individual snaps with group: false", async () => {
+    mocks.dispatch.mockImplementation(async (channel: string) => {
+      if (channel === "burst:get") return { ok: true, value: view() };
+      if (channel === "burst:keep") return { ok: true, value: { captureIds: ["a", "b"] } };
+      throw new Error(`unexpected ${channel}`);
+    });
+    await mount();
+
+    await press(" "); // 14
+    await press("ArrowLeft");
+    await press(" "); // 13
+    expect($("burst-keep")?.textContent).toBe("Keep as group (2)");
+
+    await act(async () => {
+      $("burst-keep-menu-trigger")!.click();
+    });
+    await act(async () => {
+      $("burst-keep-as-snaps")!.click();
+    });
+    expect(mocks.dispatch).toHaveBeenCalledWith("burst:keep", {
+      burstId: "burst-abc123",
+      frameIndexes: [13, 14],
+      stampTime: true,
+      pointer: true,
+      group: false
     });
   });
 

@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { screen } from "electron";
+import { nanoid } from "nanoid";
 import sharp, { type OverlayOptions } from "sharp";
 import {
   ok,
@@ -1691,6 +1692,7 @@ async function captureSelectionAsSet(args: {
   // Pixels are in hand: drop the selector before any file write.
   await args.tearDownSelector();
   const liveWindows = liveWindowsPromise === null ? null : await liveWindowsPromise;
+  const setId = cropped.length >= 2 ? nanoid(16) : null;
   const records: CaptureRecord[] = [];
   for (let i = 0; i < cropped.length; i += 1) {
     const { item, tempPath, scaleFactor } = cropped[i]!;
@@ -1721,7 +1723,8 @@ async function captureSelectionAsSet(args: {
                 snappedWindowId,
                 selection.windowListSnapshot,
                 liveWindows
-              )
+              ),
+        ...(setId === null ? {} : { set: { setId, setIndex: i } })
       }
     );
     if (!persisted.ok) {
@@ -2189,6 +2192,7 @@ async function persistAndBroadcast(
     devicePixelRatio?: number | undefined;
     cursorLayer?: CursorLayerPlacement | undefined;
     sourceWindowTitle?: string | null | undefined;
+    set?: { setId: string; setIndex: number } | undefined;
   } = {}
 ): Promise<Result<CaptureRecord, PwrSnapError>> {
   return persistStillCapture(tempPath, sourceApp, options);

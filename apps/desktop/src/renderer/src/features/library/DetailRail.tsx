@@ -89,9 +89,11 @@ import { cacheUrl, captureSrcUrl, dispatch, startCaptureDrag, subscribe } from "
 import { copyImagePreset, copyImagePresetPath } from "../../lib/clipboard-copy";
 import { useSizzleProjects } from "../../lib/useSizzleProjects";
 import { useCart, useCartLoaded } from "./CartContext";
+import { CartExportPanel } from "./CartExportPanel";
 import { CartPanel } from "./CartPanel";
 import { DuplicateChooser, type DuplicateRequest } from "./DuplicateChooser";
 import { FamilyTab } from "./FamilyTab";
+import { GroupFilmstrip } from "./GroupFilmstrip";
 import { mapBundleIdToAppId } from "./adapter";
 import type { LibraryView } from "./library-view";
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
@@ -155,6 +157,9 @@ export type DetailRailProps = {
   /** Bulk-trash the cart's captures (wired through Library's undo stack
    *  so the toast + ⌘Z restore the batch). Threaded to the CartPanel. */
   readonly onCartTrashAll?: (captureIds: string[]) => void;
+  /** Called after CartPanel's "Save as group" groups the cart captures and
+   *  clears the cart, so Library can focus the newly created group card. */
+  readonly onCartSavedAsGroup?: (setId: string) => void;
   /** Controlled grid-mode active tab (Info/OCR/Cart). Lifted to Library so
    *  a cart-item jump can keep the rail on Cart instead of flipping to
    *  Info. When omitted, the rail owns it locally. */
@@ -183,6 +188,22 @@ export type DetailRailProps = {
   readonly onOpenEnrichmentRepair?: () => void;
   /** Snaps AI failed on, across all time, for the rail's re-run link. */
   readonly enrichmentFailedCount?: number | null;
+  /** Active collapsed Library group when a grouped card is selected. Reuses
+   *  CartExportPanel in the inspector so saved groups support Copy all, Zip,
+   *  and Contact sheet out of the box. */
+  readonly group?: DetailRailGroupProps | null;
+};
+
+export type DetailRailGroupProps = {
+  readonly setId: string;
+  readonly members: readonly CaptureRecord[];
+  readonly activeMemberId: string;
+  readonly onSelectMember: (captureId: string) => void;
+  readonly onOpenMember: (captureId: string) => void;
+  readonly onRemoveMember: (captureId: string) => void;
+  readonly onTrashMember: (captureId: string) => void;
+  readonly onTrashGroup: () => void;
+  readonly onUngroup: () => void;
 };
 
 export function DetailRail({
@@ -202,6 +223,7 @@ export function DetailRail({
   onDontAskAgainTrash,
   onCartJumpTo,
   onCartTrashAll,
+  onCartSavedAsGroup,
   gridActiveTab: gridActiveTabProp,
   onGridActiveTabChange,
   selectedLayerIds = [],
@@ -213,8 +235,26 @@ export function DetailRail({
   onDuplicate,
   duplicatePrefs = DEFAULT_DUPLICATE_PREFS,
   onOpenEnrichmentRepair,
-  enrichmentFailedCount
+  enrichmentFailedCount,
+  group = null
 }: DetailRailProps): ReactElement | null {
+  const activeGroup = group !== null && group.members.length >= 2 ? group : null;
+  const activeGroupSetId = activeGroup?.setId ?? null;
+  const [groupExportScope, setGroupExportScope] = useState<"group" | "snap">("group");
+  useEffect(() => {
+    setGroupExportScope("group");
+  }, [activeGroupSetId]);
+  const groupMemberIds = useMemo(
+    () => (activeGroup === null ? [] : activeGroup.members.map((member) => member.id)),
+    [activeGroup]
+  );
+  const groupRecordsMap = useMemo(() => {
+    const out = new Map<string, CaptureRecord | null>();
+    if (activeGroup !== null) {
+      for (const member of activeGroup.members) out.set(member.id, member);
+    }
+    return out;
+  }, [activeGroup]);
   // Skip the image render-metrics IPC for video captures — the
   // sharp-based preset pipeline is image-only and the video branch
   // below renders GIF / MP4 export cards instead of Low / Med / High
@@ -841,7 +881,11 @@ export function DetailRail({
             onPinChange={writePinned}
             renderPanel={() => (
               <div className="psl__right-body psl__right-body--cart">
-                <CartPanel onJumpTo={onCartJumpTo} onTrashAll={onCartTrashAll} />
+                <CartPanel
+                  onJumpTo={onCartJumpTo}
+                  onTrashAll={onCartTrashAll}
+                  onSavedAsGroup={onCartSavedAsGroup}
+                />
               </div>
             )}
             testIdPrefix="psl-right"
@@ -949,6 +993,21 @@ export function DetailRail({
     if (id === "info") {
       return (
         <div className="psl__right-body">
+          {isGrid && activeGroup !== null ? (
+            <GroupFilmstrip
+              members={activeGroup.members}
+              activeMemberId={activeGroup.activeMemberId}
+              onSelectMember={activeGroup.onSelectMember}
+              onOpenMember={activeGroup.onOpenMember}
+              onRemoveFromGroup={activeGroup.onRemoveMember}
+              onTrashMember={activeGroup.onTrashMember}
+              confirmBeforeTrash={confirmBeforeTrash}
+              {...(onDontAskAgainTrash !== undefined
+                ? { onDontAskAgainTrash }
+                : {})}
+              compact
+            />
+          ) : null}
           <DetailTab
             record={record}
             enrichment={enrichment}
@@ -1007,7 +1066,11 @@ export function DetailRail({
       // useDraftCart and doesn't need the selected record.
       return (
         <div className="psl__right-body psl__right-body--cart">
-          <CartPanel onJumpTo={onCartJumpTo} onTrashAll={onCartTrashAll} />
+          <CartPanel
+            onJumpTo={onCartJumpTo}
+            onTrashAll={onCartTrashAll}
+            onSavedAsGroup={onCartSavedAsGroup}
+          />
         </div>
       );
     }
@@ -1066,8 +1129,112 @@ export function DetailRail({
     // whole collection). Omit it there — the cart's own export (Zip)
     // lives in the Cart panel.
     if (id === "cart") return null;
+    const showGroupExport = activeGroup !== null && groupExportScope === "group";
+    const groupSuggestedName =
+      enrichmentTitle ??
+      activeGroup?.members[0]?.source_app_name ??
+      "group";
     return (
       <div className="psl__right-footer" data-testid="psl-right-footer">
+        {activeGroup !== null ? (
+          <div
+            className="psl__group-export-scope"
+            role="radiogroup"
+            aria-label="Export target"
+            data-testid="group-export-scope"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={groupExportScope === "group"}
+              className={
+                "psl__group-export-scope-btn" +
+                (groupExportScope === "group" ? " is-on" : "")
+              }
+              onClick={() => setGroupExportScope("group")}
+            >
+              Group ({activeGroup.members.length})
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={groupExportScope === "snap"}
+              className={
+                "psl__group-export-scope-btn" +
+                (groupExportScope === "snap" ? " is-on" : "")
+              }
+              onClick={() => setGroupExportScope("snap")}
+            >
+              This snap
+            </button>
+          </div>
+        ) : null}
+        {showGroupExport ? (
+          <>
+            <CartExportPanel
+              captureIds={groupMemberIds}
+              records={groupRecordsMap}
+              settling={false}
+              suggestedName={groupSuggestedName}
+              scopeLabel="group"
+            />
+            <div className="psl__action-row">
+              {isGrid ? (
+                <button
+                  type="button"
+                  data-tip="Open group on the stage"
+                  onClick={() => activeGroup.onOpenMember(activeGroup.activeMemberId)}
+                >
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                  Edit
+                </button>
+              ) : null}
+              <button
+                type="button"
+                data-tip="Split into individual snaps"
+                onClick={() => activeGroup.onUngroup()}
+                data-testid="group-ungroup-btn"
+              >
+                Ungroup
+              </button>
+              <DeleteConfirm
+                message={`Move group of ${activeGroup.members.length} captures to Trash?`}
+                detail={`All ${activeGroup.members.length} captures can be restored with Undo.`}
+                placement="top"
+                enabled={confirmBeforeTrash}
+                {...(onDontAskAgainTrash !== undefined
+                  ? { onDontAskAgain: onDontAskAgainTrash }
+                  : {})}
+                onConfirm={() => activeGroup.onTrashGroup()}
+              >
+                {(trigger) => (
+                  <button
+                    type="button"
+                    className="is-danger"
+                    aria-label="Move group to Trash"
+                    data-tip={`Move all ${activeGroup.members.length} snaps to Trash`}
+                    data-testid="group-trash-btn"
+                    {...trigger}
+                  >
+                    <PsIcon name="trash" size={13} line={1.2} />
+                  </button>
+                )}
+              </DeleteConfirm>
+            </div>
+          </>
+        ) : (
+        <>
         <div>
           <div className="psl__copy-eyebrow">
             <span data-testid="psl-export-eyebrow">
@@ -1280,6 +1447,8 @@ export function DetailRail({
             </>
           )}
         </div>
+        </>
+        )}
       </div>
     );
   };

@@ -162,19 +162,19 @@ export function resolveTrayInteractionAnchor(options: {
   // Reconcile when reported tray rect(s) disagree with the cursor's display
   // (or when neither rect is usable, e.g. Electron #36031 `{0, 0, 0, 0}`).
   //
-  // On macOS, a real pointer click on a secondary monitor's menu bar can still
-  // report `event.window` / `tray.getBounds()` on the active Space's monitor.
-  // VoiceOver activation, by contrast, emits a synthetic event with empty
-  // `eventBounds` while the cursor may be anywhere in the middle of another
-  // screen — so when `eventRect` is absent and `liveRect` is usable, only
-  // override `liveRect` if the pointer is actually in `cursorDisplay`'s menu
-  // bar strip.
+  // On macOS, a real pointer click on a secondary monitor's replicated menu bar
+  // can still report `event.window` / `tray.getBounds()` on the active Space's
+  // monitor, and the pointer is always inside `cursorDisplay`'s menu bar strip.
+  // Keyboard or accessibility activation (`Ctrl+F8` / VoiceOver on macOS,
+  // `Win+B` / `Shift+F10` on Windows) can fire with valid tray bounds while the
+  // cursor rests anywhere on another monitor — so only override a usable tray
+  // rect when the pointer is actually in a macOS menu bar strip on another
+  // display (or when neither `eventBounds` nor `liveTrayBounds` is usable).
   if (cursorDisplay !== undefined && isFinitePoint(cursor)) {
-    const pointerClickDisagreedWithCursor = eventRect !== undefined;
     const noUsableTrayRect = eventRect === undefined && liveRect === undefined;
     const cursorInMacMenuBar =
       platform === "darwin" && isCursorInMacMenuBarStrip(cursor, cursorDisplay);
-    if (pointerClickDisagreedWithCursor || noUsableTrayRect || cursorInMacMenuBar) {
+    if (noUsableTrayRect || cursorInMacMenuBar) {
       return {
         display: cursorDisplay,
         displayId: cursorDisplayId,

@@ -90,12 +90,14 @@ type MenuPopupEvent = {
   template: Array<{ label?: string; click?: () => void }>;
   close: () => void;
   closed: boolean;
+  callbackInvokedCount: number;
 };
 
 const env = vi.hoisted(() => ({
   displays: [] as MockDisplay[],
   activeMenuBarDisplayIndex: 0,
   trayBoundsDegenerate: false,
+  deferClosePopupCallbacks: false,
   cursor: { x: 0, y: 0 } as Point,
   windows: [] as FakeWindowRecord[],
   trayHandlers: new Map<string, Array<(...args: unknown[]) => void>>(),
@@ -320,9 +322,11 @@ vi.mock("electron", () => {
               anchorVisibleAtPopup: visible,
               template,
               closed: false,
+              callbackInvokedCount: 0,
               close: () => {
                 if (event.closed) return;
                 event.closed = true;
+                event.callbackInvokedCount += 1;
                 opts?.callback?.();
               }
             };
@@ -330,7 +334,9 @@ vi.mock("electron", () => {
             env.popupEvents.push(event);
           }),
           closePopup: vi.fn(() => {
-            activePopup?.close();
+            if (!env.deferClosePopupCallbacks) {
+              activePopup?.close();
+            }
           })
         };
       })
@@ -381,6 +387,7 @@ vi.mock("electron", () => {
             anchorVisibleAtPopup: false,
             template: menu?.template ?? [],
             closed: false,
+            callbackInvokedCount: 0,
             close: () => {
               event.closed = true;
             }
@@ -452,6 +459,7 @@ function resetHarness(displays: MockDisplay[], activeIndex = 0): void {
   env.displays = displays;
   env.activeMenuBarDisplayIndex = activeIndex;
   env.trayBoundsDegenerate = false;
+  env.deferClosePopupCallbacks = false;
   env.cursor = { x: displays[0]!.bounds.x + 100, y: displays[0]!.bounds.y + 12 };
   env.windows.length = 0;
   env.trayHandlers.clear();
@@ -729,15 +737,17 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
       fc.property(
         multiDisplayArb,
         fc.integer({ min: 0, max: 2 }),
+        fc.boolean(),
         fc.array(actionArb, { minLength: 1, maxLength: 24 }),
-        (displays, rawInitialActiveIndex, actions) => {
+        (displays, rawInitialActiveIndex, deferClosePopupCallbacks, actions) => {
           const initialActiveIndex = rawInitialActiveIndex % displays.length;
           setPlatform("darwin");
           resetHarness(displays, initialActiveIndex);
+          env.deferClosePopupCallbacks = deferClosePopupCallbacks;
           installTray();
 
           let popoverOpenDisplayId: number | null = null;
-          let latestMenu: MenuPopupEvent | null = null;
+          let activeMenu: MenuPopupEvent | null = null;
 
           try {
             for (const action of actions) {
@@ -748,10 +758,11 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
               }
 
               if (action.kind === "destroy-anchor") {
-                const anchor = latestMenu?.anchorWindow ?? null;
+                const anchor = activeMenu?.anchorWindow ?? null;
                 if (anchor !== null && !anchor.isDestroyed()) {
                   anchor.destroy();
                 }
+                activeMenu = null;
                 continue;
               }
 
@@ -768,21 +779,20 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
                 const idx = Math.max(0, openMenus.length - 1 - action.indexFromEnd);
                 const target = openMenus[idx]!;
                 target.close();
+                if (target === activeMenu) {
+                  activeMenu = null;
+                }
                 if (
-                  latestMenu !== null &&
-                  !latestMenu.closed &&
-                  latestMenu.anchorWindow !== null &&
-                  !latestMenu.anchorWindow.isDestroyed()
+                  activeMenu !== null &&
+                  !activeMenu.closed &&
+                  activeMenu.anchorWindow !== null &&
+                  !activeMenu.anchorWindow.isDestroyed()
                 ) {
-                  // A stale close callback from a superseded menu must NEVER hide
-                  // the anchor window underneath a newer live menu.
-                  expect(latestMenu.anchorWindow.isVisible()).toBe(true);
-                } else if (
-                  latestMenu !== null &&
-                  latestMenu.closed &&
-                  latestMenu.anchorWindow !== null
-                ) {
-                  expect(latestMenu.anchorWindow.isVisible()).toBe(false);
+                  // A stale deferred close callback from a superseded menu must
+                  // NEVER hide the anchor window underneath a newer live menu.
+                  expect(activeMenu.anchorWindow.isVisible()).toBe(true);
+                } else if (target.anchorWindow !== null && !target.anchorWindow.isDestroyed()) {
+                  expect(target.anchorWindow.isVisible()).toBe(false);
                 }
                 continue;
               }
@@ -799,7 +809,7 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
                 expect(env.popupEvents.length).toBe(beforeCount + 1);
 
                 const popup = env.popupEvents.at(-1)!;
-                latestMenu = popup;
+                activeMenu = popup;
 
                 // Broken Promise #1: macOS right-click menu MUST open on the clicked
                 // display, inside its workArea, with a visible anchor window (never via
@@ -840,8 +850,10 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
 
                 // Left-clicking the tray icon closes any lingering context menu
                 // anchor so the popover and right-click menu never coexist.
-                if (latestMenu !== null && latestMenu.anchorWindow !== null) {
-                  expect(latestMenu.anchorWindow.isVisible()).toBe(false);
+                const priorMenu = activeMenu;
+                activeMenu = null;
+                if (priorMenu !== null && priorMenu.anchorWindow !== null) {
+                  expect(priorMenu.anchorWindow.isVisible()).toBe(false);
                 }
 
                 if (popoverOpenDisplayId === clickedDisplay.id) {
@@ -915,28 +927,33 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
     expect(displayMatchingRect(LEFT_RIGHT_DISPLAYS, sourceBounds).id).toBe(2);
   });
 
-  test("regression: rapid right-clicks across monitors do not let an older menu close hide the newer anchor", () => {
+  test("regression: rapid right-clicks across monitors do not let an older deferred menu close hide the newer anchor", () => {
     setPlatform("darwin");
     resetHarness(LEFT_RIGHT_DISPLAYS, 0);
+    env.deferClosePopupCallbacks = true;
     installTray();
 
-    // Open menu #1 on right monitor, then right-click left monitor before menu #1's callback runs.
+    // Open menu #1 on right monitor, then right-click left monitor while menu #1's
+    // close callback is still deferred (not fired synchronously by closePopup).
     emitTrayRightClick(1, "clicked-display", 0.85);
     const first = env.popupEvents[0]!;
-    // Simulate a deferred close callback by manually holding off on `first.close()` until after #2 opens.
-    first.closed = false;
     emitTrayRightClick(0, "clicked-display", 0.85);
     const second = env.popupEvents[1]!;
 
+    expect(first.closed).toBe(false);
+    expect(first.callbackInvokedCount).toBe(0);
     expect(second.displayId).toBe(1);
     expect(second.anchorWindow!.isVisible()).toBe(true);
 
-    // Late close from menu #1 must not hide the anchor window under menu #2.
+    // Late deferred close from menu #1 actually runs its callback, yet must
+    // NOT hide the shared anchor window underneath menu #2.
     first.close();
+    expect(first.callbackInvokedCount).toBe(1);
     expect(second.anchorWindow!.isVisible()).toBe(true);
 
     // Closing menu #2 hides the anchor cleanly.
     second.close();
+    expect(second.callbackInvokedCount).toBe(1);
     expect(second.anchorWindow!.isVisible()).toBe(false);
   });
 
@@ -989,6 +1006,48 @@ describe("tray multi-monitor right-click & popover placement (model-based bug hu
 
     const placed = getTrayPopoverWindow().getBounds();
     expect(displayMatchingRect(LEFT_RIGHT_DISPLAYS, placed).id).toBe(1);
+  });
+
+  test("regression: macOS keyboard/accessibility activation with non-empty eventBounds does not jump to an out-of-menubar cursor", () => {
+    setPlatform("darwin");
+    resetHarness(LEFT_RIGHT_DISPLAYS, 0);
+    installTray();
+
+    // Pointer rests in the middle of the right monitor (outside its menu bar),
+    // while Ctrl+F8 / VoiceOver activates the left monitor's status item with its real bounds.
+    env.cursor = { x: 2600, y: 540 };
+    const leftTrayRect = trayIconRectForDisplay(LEFT_RIGHT_DISPLAYS[0]!, 0.85);
+    for (const cb of env.trayHandlers.get("click") ?? []) {
+      cb({}, leftTrayRect, { x: 0, y: 0 });
+    }
+
+    const placed = getTrayPopoverWindow().getBounds();
+    expect(displayMatchingRect(LEFT_RIGHT_DISPLAYS, placed).id).toBe(1);
+  });
+
+  test("regression: Windows keyboard activation (Win+B / Shift+F10) with non-empty eventBounds stays on the taskbar display despite cursor on another monitor", () => {
+    setPlatform("win32");
+    resetHarness(LEFT_RIGHT_DISPLAYS, 0);
+    installTray();
+
+    // Pointer rests on the right monitor (even near its top edge), while keyboard
+    // activation fires on the left monitor's taskbar tray icon with real Shell_NotifyIconGetRect bounds.
+    env.cursor = { x: 2600, y: 12 };
+    const leftTaskbarTrayRect = { x: 1780, y: 1044, width: 24, height: 36 };
+    for (const cb of env.trayHandlers.get("click") ?? []) {
+      cb({}, leftTaskbarTrayRect, { x: 0, y: 0 });
+    }
+    expect(displayMatchingRect(LEFT_RIGHT_DISPLAYS, getTrayPopoverWindow().getBounds()).id).toBe(1);
+
+    for (const cb of env.trayHandlers.get("right-click") ?? []) {
+      cb({}, leftTaskbarTrayRect);
+    }
+    const popup = env.popupEvents.at(-1)!;
+    const settingsItem = popup.template.find((item) => item.label === "Settings…");
+    settingsItem?.click?.();
+    const call = env.dispatches.at(-1)!;
+    const sourceBounds = (call.options as { sourceBounds?: Rect }).sourceBounds!;
+    expect(displayMatchingRect(LEFT_RIGHT_DISPLAYS, sourceBounds).id).toBe(1);
   });
 
   test("Windows right-click keeps native tray.popUpContextMenu while targeting Settings to the clicked monitor", () => {

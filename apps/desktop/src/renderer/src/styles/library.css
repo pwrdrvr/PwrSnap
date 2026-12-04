@@ -6444,7 +6444,7 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-height: 24px;
+  height: 24px;
   padding: 0 9px;
   border-radius: var(--psl-chip-radius);
   background: var(--accent);
@@ -6462,9 +6462,15 @@
   height: 14px;
   flex: none;
 }
+/* When the cart checkbox is hovered/checked (top-left of cell), shift the
+   stack count badge cleanly to its right with comfortable breathing room. */
+.psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
+.psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
+  left: 37px;
+}
 @container psl-thumb (width >= 340px) {
   .psl__cell-set-badge {
-    min-height: 28px;
+    height: 28px;
     padding: 0 11px;
     gap: 6px;
     font-size: 15px;
@@ -6473,12 +6479,15 @@
     width: 16px;
     height: 16px;
   }
-}
-/* When the cart checkbox is hovered/checked (top-left of cell), shift the
-   stack count badge cleanly to its right so the two never collide. */
-.psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
-.psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
-  left: 34px;
+  /* Vertically center the 24px cart checkbox against the 28px badge
+     (top: 5px + (28px - 24px) / 2 = 7px) and add extra gap between them. */
+  .psl__cell--group .psl__cell-cart {
+    top: 7px;
+  }
+  .psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
+  .psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
+    left: 39px;
+  }
 }
 
 /* Compact Reel filmstrip stacked card */

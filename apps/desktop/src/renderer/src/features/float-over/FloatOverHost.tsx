@@ -316,6 +316,38 @@ export function FloatOverHost({
       }),
     []
   );
+  // Main's macOS dock-shrink opacity shield: wait `frames` display vsyncs
+  // (`requestAnimationFrame`) so AppKit's `opacity = 0` or the resized web
+  // surface has committed to WindowServer, then acknowledge `token`.
+  useEffect(() => {
+    const pendingFrames = new Set<number>();
+    const unsubscribe = window.pwrsnapApi?.on(EVENT_CHANNELS.floatOverDockResizeSync, (payload) => {
+      const { token, frames } = (payload ?? {}) as { token?: unknown; frames?: unknown };
+      if (typeof token !== "number" || !Number.isFinite(token)) return;
+      let left =
+        typeof frames === "number" && Number.isFinite(frames) && frames >= 1
+          ? Math.min(4, Math.floor(frames))
+          : 1;
+      const schedule = (): void => {
+        const id = window.requestAnimationFrame(() => {
+          pendingFrames.delete(id);
+          left -= 1;
+          if (left <= 0) {
+            window.pwrsnapApi?.ackFloatOverDockResize?.(token);
+            return;
+          }
+          schedule();
+        });
+        pendingFrames.add(id);
+      };
+      schedule();
+    });
+    return () => {
+      unsubscribe?.();
+      for (const id of pendingFrames) window.cancelAnimationFrame(id);
+      pendingFrames.clear();
+    };
+  }, []);
   // Bumped on every state event so the layout effect re-posts even when
   // the new shape measures the same as the old one. Main parks the window
   // when its shape changes and shows it again only on a post for the new

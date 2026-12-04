@@ -152,6 +152,25 @@ and
   rim, around the window's whole shape, which outlined the gap between
   the tabs. `setWindowShape` turns it off for the dock and back on for
   the toast.
+- **macOS origin-moving dock shrinks are shielded behind `setOpacity(0)`
+  across a frame barrier.** When a right-edge dock shrinks (`84 → 18`
+  after the tabs slide in, or `408 → 84` when a peek closes), or a peek
+  near the bottom shrinks upward, `BrowserWindow.setBounds` updates the
+  `NSWindow` origin in the browser process's `CATransaction` while
+  Chromium's GPU process commits the resized web surface through its own
+  `CAContext`. Calling `setBounds` while WindowServer still has
+  `alphaValue = 1` — even right after `setOpacity(0)` in the same turn —
+  lets the GPU process commit the smaller surface (whose right-pinned
+  sliver now sits at local `x = 0`) at the old window origin, flashing
+  the sliver at `workArea.right - 84` (or `-342`) before jumping to the
+  edge. On `darwin` only (`dockResizeNeedsOpacityShield`), `applyDockLayout`
+  sets `setOpacity(0)`, waits one renderer `requestAnimationFrame`
+  (`floatOverDockResizeSync` / `ackFloatOverDockResize`, with a bounded
+  fallback timeout) so WindowServer latches `alphaValue = 0`, calls
+  `setBounds`, waits two frames for Blink/GPU to paint the resized
+  viewport, and restores `setOpacity(1)`. Never run this on Windows
+  (`setOpacity` breaks transparent windows there). Pinned by
+  [float-over-dock-shrink.model.test.ts](../../apps/desktop/src/main/__tests__/float-over-dock-shrink.model.test.ts).
 - **No rounded window corners, ever** (`roundedCorners: false` in
   `createFloatOverWindow`). macOS and Windows 11 round a frameless
   window's corners unless told not to. The toast's own 14px radius hid

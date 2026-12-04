@@ -354,8 +354,10 @@ describe("float-over dock", () => {
     expect(peek.x + peek.width).toBe(rest.x + rest.width);
     expect(peek.height).toBe(300);
 
-    // Closing the card puts the window back on the stack.
+    // Closing the card puts the window back on the stack (shielded behind
+    // opacity=0 on macOS until the renderer acknowledges the frame barrier).
     postLayout({ width: 84, height: 174, mode: "dock" });
+    vi.advanceTimersByTime(250);
     expect(window.getBounds()).toEqual(rest);
   });
 
@@ -373,6 +375,7 @@ describe("float-over dock", () => {
     drag("end");
     // The card closes at the press; the stack lands 100px lower.
     postLayout({ width: 84, height: 174, mode: "dock" });
+    vi.advanceTimersByTime(250);
     expect(window.getBounds().y).toBe(rest.y + 100);
 
     // Put the session-lifetime placement back for any later test.

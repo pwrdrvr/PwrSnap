@@ -57,6 +57,18 @@ const FLOAT_OVER_RESIZE_CHANNEL = "float-over:resize";
 const FLOAT_OVER_STATE_REQUEST_CHANNEL = "float-over:request-state";
 const FLOAT_OVER_DOCK_DRAG_CHANNEL = "float-over:dock-drag";
 const FLOAT_OVER_PASS_THROUGH_CHANNEL = "float-over:pass-through";
+const FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL = "float-over:dock-resize-ack";
+/** Pre-resize frames: wait one display vsync so AppKit's `alphaValue = 0`
+ *  CATransaction commits to WindowServer before `setBounds` triggers a
+ *  new GPU `CAContext` frame. */
+const DOCK_RESIZE_SHIELD_PRE_FRAMES = 1;
+/** Post-resize frames: wait two display vsyncs so Blink receives the new
+ *  viewport size (which can land after the first rAF) and GPU commits
+ *  the resized frame before restoring `opacity = 1`. */
+const DOCK_RESIZE_SHIELD_POST_FRAMES = 2;
+/** Backstop if the renderer is busy or reloading: never strand the dock
+ *  at opacity 0. */
+const DOCK_RESIZE_SHIELD_TIMEOUT_MS = 100;
 /** Backstop for a renderer measurement bug. The widest real layout is
  *  the toast plus its rail. */
 const FLOAT_OVER_WIDTH_MAX_DIP = 720;
@@ -168,6 +180,35 @@ let everShown = false;
  *  float-over-owned timer survives app teardown. */
 let topmostRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
+type PendingDockLayout = {
+  readonly widthDip: number;
+  readonly heightDip: number;
+  readonly stack: FloatOverDockStack | null;
+};
+
+type DockResizeShield =
+  | {
+      phase: "pre";
+      token: number;
+      timer: ReturnType<typeof setTimeout>;
+      pending: PendingDockLayout;
+    }
+  | {
+      phase: "post";
+      token: number;
+      timer: ReturnType<typeof setTimeout>;
+    };
+
+/** In-flight macOS opacity shield for an origin-moving dock shrink. */
+let dockResizeShield: DockResizeShield | null = null;
+let dockResizeShieldSeq = 0;
+
+function cancelDockResizeShield(): void {
+  if (dockResizeShield === null) return;
+  clearTimeout(dockResizeShield.timer);
+  dockResizeShield = null;
+}
+
 /** Where we park the float-over between uses. Far enough off-screen that
  *  no real display layout includes it, even on a 16K virtual workspace. */
 const PARK_X = -20_000;
@@ -181,6 +222,7 @@ function clearTopmostRetryTimer(): void {
 
 function resetFloatOverRuntimeState(): void {
   clearTopmostRetryTimer();
+  cancelDockResizeShield();
   singleton = null;
   dockStack = null;
   dockRoomSent = null;
@@ -251,6 +293,7 @@ export function floatOverHideModelForPlatform(
  * Linux — which is why both of those really hide the window.
  */
 function parkOffScreen(window: BrowserWindow): void {
+  cancelDockResizeShield();
   window.setIgnoreMouseEvents(true);
   takingMouse = false;
   passThrough = false;
@@ -293,6 +336,7 @@ function parkOffScreen(window: BrowserWindow): void {
  * window at PARK_X/PARK_Y and we don't want a one-frame flash.
  */
 function restoreOnScreen(window: BrowserWindow): void {
+  cancelDockResizeShield();
   window.setIgnoreMouseEvents(false);
   takingMouse = true;
   passThrough = false;
@@ -519,6 +563,7 @@ function getOrCreate(): BrowserWindow {
   wireFloatOverStateRequestChannel();
   wireFloatOverDockDragChannel();
   wireFloatOverPassThroughChannel();
+  wireFloatOverDockResizeAckChannel();
   if (unsubscribeRecordingState === null) {
     recordingOwnsScreen = isRecordingActive();
     unsubscribeRecordingState = subscribeToRecordingState(onRecordingStateChanged);
@@ -534,6 +579,11 @@ function getOrCreate(): BrowserWindow {
     rendererSubscribed = false;
     // The new document has not heard the dock's room yet.
     dockRoomSent = null;
+    const hadShield = dockResizeShield !== null;
+    cancelDockResizeShield();
+    if (hadShield && state.kind === "tucked" && !dockParked() && layoutPending === null) {
+      window.setOpacity(1);
+    }
   });
   // NOTE: deliberately no `zoom-changed` hook — that event is
   // mouse-wheel-only and never fires for programmatic zoom or
@@ -736,6 +786,116 @@ function publishDockRoom(window: BrowserWindow, workArea: Electron.Rectangle, st
 }
 
 /**
+ * Whether shrinking the dock from `from` to `to` moves its origin on a
+ * platform using the opacity-park model (macOS).
+ *
+ * On macOS, `BrowserWindow.setBounds` updates the `NSWindow` frame in
+ * the browser process's `CATransaction`, while Chromium's GPU process
+ * commits the resized web surface through its own `CAContext`. Inside
+ * `setFrame:`, `RenderWidgetHostViewCocoa` waits for the resized frame;
+ * the GPU process can commit the smaller surface (whose right-pinned
+ * content now sits at local `x = 0`) to WindowServer before AppKit
+ * commits the new `origin.x`, flashing the collapsed sliver at the old
+ * rolled-out `x` (`workArea.right - 84`, or `-342` on peek close) before
+ * jumping flush to the screen edge. The same race applies vertically
+ * when a peek shrinks above a dock near the bottom of the screen.
+ *
+ * Strictly `darwin` (`opacity-park`): on Windows `setOpacity(0) → 1`
+ * breaks transparent windows permanently, and Linux uses `hide()`.
+ */
+export function dockResizeNeedsOpacityShield(
+  from: Electron.Rectangle,
+  to: Electron.Rectangle,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (floatOverHideModelForPlatform(platform) !== "opacity-park") return false;
+  return (
+    (to.x !== from.x && to.width < from.width) ||
+    (to.y !== from.y && to.height < from.height)
+  );
+}
+
+function sameRect(a: Electron.Rectangle, b: Electron.Rectangle): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function commitDockLayoutBounds(window: BrowserWindow, layout: PendingDockLayout): void {
+  const workArea = dockDisplay().workArea;
+  const heightDip = Math.max(1, layout.heightDip);
+  const bounds = floatOverDockWindowBounds(workArea, dock, layout.widthDip, heightDip, layout.stack);
+  dockStack = layout.stack;
+  window.setBounds(bounds, false);
+  // Under Electron 44, Windows will not make a window narrower than 32 DIP,
+  // so the 18px sliver comes back wider than asked. The renderer pins the
+  // tab to the window's edge, so it is the window's real width that has to
+  // sit flush with the screen's edge; placed by the requested width, the
+  // window hung 14px off the right of the work area with 4px of tab showing.
+  const placed = window.getBounds();
+  if (placed.width !== bounds.width || placed.height !== bounds.height) {
+    window.setBounds(
+      floatOverDockWindowBounds(workArea, dock, placed.width, placed.height, layout.stack),
+      false
+    );
+  }
+  publishDockRoom(window, workArea, layout.stack?.height ?? heightDip);
+  setWindowShape(window, "dock");
+  if (layoutPending === "dock" && !dockParked()) {
+    layoutPending = null;
+    restoreOnScreen(window);
+  }
+}
+
+function requestDockResizeSync(
+  window: BrowserWindow,
+  frames: number
+): { token: number; timer: ReturnType<typeof setTimeout> } {
+  const token = ++dockResizeShieldSeq;
+  const timer = setTimeout(() => finishDockResizeShieldStep(token), DOCK_RESIZE_SHIELD_TIMEOUT_MS);
+  if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+    window.webContents.send(EVENT_CHANNELS.floatOverDockResizeSync, { token, frames });
+  }
+  return { token, timer };
+}
+
+function finishDockResizeShieldStep(token: number): void {
+  if (dockResizeShield === null || dockResizeShield.token !== token) return;
+  const shield = dockResizeShield;
+  cancelDockResizeShield();
+  if (
+    singleton === null ||
+    singleton.isDestroyed() ||
+    state.kind !== "tucked" ||
+    dockParked() ||
+    layoutPending !== null
+  ) {
+    return;
+  }
+  if (shield.phase === "pre") {
+    commitDockLayoutBounds(singleton, shield.pending);
+    const { token: postToken, timer } = requestDockResizeSync(
+      singleton,
+      DOCK_RESIZE_SHIELD_POST_FRAMES
+    );
+    dockResizeShield = { phase: "post", token: postToken, timer };
+    return;
+  }
+  singleton.setOpacity(1);
+}
+
+let dockResizeAckChannelWired = false;
+function wireFloatOverDockResizeAckChannel(): void {
+  if (dockResizeAckChannelWired) return;
+  dockResizeAckChannelWired = true;
+  ipcMain.on(FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL, (event, payload: unknown) => {
+    if (singleton === null || singleton.isDestroyed()) return;
+    if (event.sender !== singleton.webContents) return;
+    const token = (payload as { token?: unknown } | null)?.token;
+    if (typeof token !== "number" || !Number.isFinite(token)) return;
+    finishDockResizeShieldStep(token);
+  });
+}
+
+/**
  * Size and place the dock from the renderer's layout, and show it if a
  * tuck parked the window waiting for exactly this.
  */
@@ -747,27 +907,51 @@ function applyDockLayout(
 ): void {
   if (!windowPlacementIsOurs()) return;
   const workArea = dockDisplay().workArea;
-  dockStack = stack;
-  const bounds = floatOverDockWindowBounds(workArea, dock, widthDip, Math.max(1, heightDip), stack);
-  window.setBounds(bounds, false);
-  // Under Electron 44, Windows will not make a window narrower than 32 DIP,
-  // so the 18px sliver comes back wider than asked. The renderer pins the
-  // tab to the window's edge, so it is the window's real width that has to
-  // sit flush with the screen's edge; placed by the requested width, the
-  // window hung 14px off the right of the work area with 4px of tab showing.
-  const placed = window.getBounds();
-  if (placed.width !== bounds.width || placed.height !== bounds.height) {
-    window.setBounds(
-      floatOverDockWindowBounds(workArea, dock, placed.width, placed.height, stack),
-      false
-    );
+  const clampedHeight = Math.max(1, heightDip);
+  const bounds = floatOverDockWindowBounds(workArea, dock, widthDip, clampedHeight, stack);
+  const pending: PendingDockLayout = { widthDip, heightDip: clampedHeight, stack };
+  const current = window.getBounds();
+
+  if (dockResizeShield !== null) {
+    if (dockResizeShield.phase === "pre") {
+      // Waiting for WindowServer to commit `opacity = 0` before calling
+      // `setBounds`. If superseded back to the window's current bounds,
+      // skip the resize and restore visibility right away.
+      if (sameRect(current, bounds)) {
+        dockStack = stack;
+        publishDockRoom(window, workArea, stack?.height ?? clampedHeight);
+        setWindowShape(window, "dock");
+        cancelDockResizeShield();
+        if (!dockParked() && layoutPending === null) window.setOpacity(1);
+        return;
+      }
+      dockResizeShield.pending = pending;
+      return;
+    }
+    // Phase "post": `opacity = 0` is already committed on WindowServer.
+    if (sameRect(current, bounds)) {
+      dockStack = stack;
+      publishDockRoom(window, workArea, stack?.height ?? clampedHeight);
+      return;
+    }
+    cancelDockResizeShield();
+    commitDockLayoutBounds(window, pending);
+    const { token, timer } = requestDockResizeSync(window, DOCK_RESIZE_SHIELD_POST_FRAMES);
+    dockResizeShield = { phase: "post", token, timer };
+    return;
   }
-  publishDockRoom(window, workArea, stack?.height ?? heightDip);
-  setWindowShape(window, "dock");
-  if (layoutPending === "dock" && !dockParked()) {
-    layoutPending = null;
-    restoreOnScreen(window);
+
+  // Only shield while visibly on screen: a pending dock show is already
+  // parked at opacity 0 and revealed by `restoreOnScreen`.
+  const visibleOnScreen = layoutPending === null && takingMouse && !dockParked();
+  if (visibleOnScreen && dockResizeNeedsOpacityShield(current, bounds)) {
+    window.setOpacity(0);
+    const { token, timer } = requestDockResizeSync(window, DOCK_RESIZE_SHIELD_PRE_FRAMES);
+    dockResizeShield = { phase: "pre", token, timer, pending };
+    return;
   }
+
+  commitDockLayoutBounds(window, pending);
 }
 
 /**
@@ -828,6 +1012,10 @@ function wireFloatOverDockDragChannel(): void {
       dock.side = side;
       broadcastState({ kind: "tucked", side });
     }
+    // While waiting for `opacity = 0` to commit on WindowServer, let the
+    // pending shrink commit with the updated `dock` placement instead of
+    // calling `setBounds` early.
+    if (dockResizeShield?.phase === "pre") return;
     singleton.setBounds(
       floatOverDockWindowBounds(wa, dock, bounds.width, bounds.height, dockStack),
       false
@@ -1524,6 +1712,10 @@ export function disposeFloatOver(): void {
   if (passThroughChannelWired) {
     ipcMain.removeAllListeners(FLOAT_OVER_PASS_THROUGH_CHANNEL);
     passThroughChannelWired = false;
+  }
+  if (dockResizeAckChannelWired) {
+    ipcMain.removeAllListeners(FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL);
+    dockResizeAckChannelWired = false;
   }
   stopPassThroughWatch();
   unsubscribeRecordingState?.();

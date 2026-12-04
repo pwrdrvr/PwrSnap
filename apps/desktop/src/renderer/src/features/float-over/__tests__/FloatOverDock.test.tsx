@@ -118,6 +118,7 @@ type HostApi = {
   dispatch: ReturnType<typeof vi.fn>;
   resize: ReturnType<typeof vi.fn>;
   passThrough: ReturnType<typeof vi.fn>;
+  ackDockResize: ReturnType<typeof vi.fn>;
   /** What `library:list` serves, newest first. `showSnap` adds to it. */
   library: CaptureRecord[];
   /** Runs of a verb, as `[request]` tuples. */
@@ -189,6 +190,7 @@ function installHostApi(options: {
   });
   const resize = vi.fn();
   const passThrough = vi.fn();
+  const ackDockResize = vi.fn();
   window.pwrsnapApi = {
     dispatch,
     on: (channel: string, handler: EventHandler) => {
@@ -202,6 +204,7 @@ function installHostApi(options: {
     requestFloatOverResize: resize,
     requestFloatOverDockDrag: vi.fn(),
     requestFloatOverState: vi.fn(),
+    ackFloatOverDockResize: ackDockResize,
     setFloatOverPassThrough: passThrough,
     startCaptureDrag: vi.fn()
   } as unknown as NonNullable<Window["pwrsnapApi"]>;
@@ -212,6 +215,7 @@ function installHostApi(options: {
     dispatch,
     resize,
     passThrough,
+    ackDockResize,
     library,
     calls: (verb) =>
       dispatch.mock.calls.filter(([name]) => name === verb).map(([, req]) => req)
@@ -1277,5 +1281,33 @@ describe("FloatOverHost dock peek", () => {
     await press(tab(el, 0));
     expect(peek(el)).toBeNull();
     expect(api.calls("float-over:open")).toEqual([{ captureId: "cap_2" }]);
+  });
+
+  test("acknowledges floatOverDockResizeSync after the requested animation frames", async () => {
+    const rafQueue: Array<FrameRequestCallback> = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    try {
+      const api = installHostApi();
+      await mountHost();
+
+      await push(api, EVENT_CHANNELS.floatOverDockResizeSync, { token: 7, frames: 2 });
+      expect(api.ackDockResize).not.toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!(16);
+      expect(api.ackDockResize).not.toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!(32);
+      expect(api.ackDockResize).toHaveBeenCalledTimes(1);
+      expect(api.ackDockResize).toHaveBeenCalledWith(7);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });

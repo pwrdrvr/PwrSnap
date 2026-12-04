@@ -148,6 +148,7 @@ const FLOAT_OVER_STATE_REQUEST_CHANNEL = "float-over:request-state";
 // wireFloatOverDockDragChannel in main/float-over.ts.
 const FLOAT_OVER_DOCK_DRAG_CHANNEL = "float-over:dock-drag";
 const FLOAT_OVER_PASS_THROUGH_CHANNEL = "float-over:pass-through";
+const FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL = "float-over:dock-resize-ack";
 // Failed recording cards are content-sized as well. This channel is accepted
 // only from the live recording-controller webContents in main.
 const RECORDING_CONTROLLER_RESIZE_CHANNEL = "recording-controller:resize";
@@ -522,6 +523,14 @@ const pwrsnapApi = {
       FLOAT_OVER_PASS_THROUGH_CHANNEL,
       solid === undefined ? { through } : { through, solid }
     );
+  },
+  /**
+   * Float-over renderer → main: acknowledge a `floatOverDockResizeSync`
+   * frame barrier once the requested number of `requestAnimationFrame`
+   * ticks have fired.
+   */
+  ackFloatOverDockResize(token: number): void {
+    ipcRenderer.send(FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL, { token });
   },
   /**
    * Float-over renderer → main: ask for the current toast state. Call it

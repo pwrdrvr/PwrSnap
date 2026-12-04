@@ -267,6 +267,16 @@ export const EVENT_CHANNELS = {
    */
   floatOverDockRoom: "events:float-over:dock-room",
   /**
+   * Main → float-over renderer: wait `frames` display vsyncs
+   * (`requestAnimationFrame`) and acknowledge `token` via
+   * `ackFloatOverDockResize`. Used on macOS to shield origin-moving dock
+   * shrinks behind `setOpacity(0)` until WindowServer commits the alpha
+   * change and then until Chromium paints the resized viewport.
+   *
+   * Payload: `{ token: number; frames: number }`.
+   */
+  floatOverDockResizeSync: "events:float-over:dock-resize-sync",
+  /**
    * Main → float-over renderer: a native/global video export shortcut
    * fired while the toast was visible. The renderer owns the live trim
    * range, so it must dispatch the export instead of main falling back to

@@ -142,22 +142,36 @@ const sha24 = (...parts: Array<string | Buffer>): string => {
   return hash.digest("hex").slice(0, 24);
 };
 
+/** Every generated file the spec reads. */
+const REQUIRED_ASSETS = [
+  "layout.json", "walkthrough.json", "storefront-walkthrough.mp4", "launch-board-clip.mp4",
+  "narration-0.mp3", "narration-0.json", "narration-1.mp3", "narration-1.json",
+  ...STILLS.map((still) => path.join("stills", `${still.slug}.png`))
+];
+
 /** Build the generated fixture media unless assets/.stamp matches the
- *  generator's sources (same file list as build-fixtures.mjs `SOURCES`). */
-async function ensureAssets(): Promise<void> {
+ *  generator's sources (same file list as build-fixtures.mjs `SOURCES`) and
+ *  every file the spec reads is there. */
+async function ensureAssets(ffmpeg: string | null): Promise<void> {
   const hash = createHash("sha256");
   for (const name of ["mock-screens.mjs", "build-fixtures.mjs", "reel-scripts.json"]) {
     hash.update(await readFile(path.join(PORTFOLIO, name)));
   }
   const want = hash.digest("hex");
   const have = await readFile(path.join(ASSETS, ".stamp"), "utf8").then((s) => s.trim(), () => "");
-  if (have === want) return;
+  if (have === want && REQUIRED_ASSETS.every((name) => existsSync(path.join(ASSETS, name)))) return;
   // eslint-disable-next-line no-console
   console.log("[portfolio] building fixture media (stills, recording, narration)…");
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
     [path.join(PORTFOLIO, "build-fixtures.mjs")],
-    { cwd: path.resolve(here, ".."), maxBuffer: 16 * 1024 * 1024 }
+    {
+      cwd: path.resolve(here, ".."),
+      env: { ...process.env, ...(ffmpeg !== null ? { PWRSNAP_FFMPEG_PATH: ffmpeg } : {}) },
+      maxBuffer: 16 * 1024 * 1024,
+      // Killed before the beforeAll budget (600 s) so it cannot outlive the run.
+      timeout: 540_000
+    }
   );
   // eslint-disable-next-line no-console
   console.log(`[portfolio] ${`${stdout}${stderr}`.trim().split("\n").slice(-4).join(" | ")}`);
@@ -358,8 +372,15 @@ async function launchDemo(): Promise<LaunchedApp> {
   const ffmpeg = findFfmpeg();
   // eslint-disable-next-line no-console
   console.log(`[portfolio] ffmpeg: ${ffmpeg ?? "NOT FOUND"}`);
+  if (!existsSync(path.resolve(here, "..", "build", "native", "window-list"))) {
+    // eslint-disable-next-line no-console
+    console.log("[portfolio] WARNING: no native window-list helper; run `pnpm build:native` or source-app icons show as letters");
+  }
   const app = await launchPwrSnap({
     env: {
+      // The seeds below are written under the scratch home; an inherited data
+      // root would send the app's caches and chats somewhere else.
+      PWRSNAP_DATA_ROOT: undefined,
       PWRSNAP_E2E_DISABLE_GPU: "1",
       PWRSNAP_E2E_APP_VERSION: APP_VERSION,
       ...(ffmpeg !== null ? { PWRSNAP_FFMPEG_PATH: ffmpeg } : {})
@@ -413,7 +434,7 @@ async function launchDemo(): Promise<LaunchedApp> {
     return app;
   } catch (cause) {
     await dumpAll(app, "launch-failed");
-    await app.close();
+    await app.close().catch(() => undefined);
     throw cause;
   }
 }
@@ -730,7 +751,7 @@ test.describe("portfolio shots", () => {
 
   test.beforeAll(async ({}, testInfo) => {
     testInfo.setTimeout(600_000);
-    await ensureAssets();
+    await ensureAssets(findFfmpeg());
   });
 
   test("01 video editor with speech cut suggestions", async () => {

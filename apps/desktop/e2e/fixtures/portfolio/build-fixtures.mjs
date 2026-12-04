@@ -43,6 +43,9 @@ async function sourceStamp(dir = here) {
   return hash.digest("hex");
 }
 
+// The spec passes the ffmpeg it resolved; by hand, PATH's ffmpeg is used.
+const FFMPEG = process.env.PWRSNAP_FFMPEG_PATH || "ffmpeg";
+
 const RATE = 48000;
 const VOICE = "Samantha";
 
@@ -50,7 +53,7 @@ async function speak(text, file) {
   const aiff = `${file}.aiff`;
   await run("say", ["-v", VOICE, "-r", "170", "-o", aiff, text]);
   const raw = `${file}.raw`;
-  await run("ffmpeg", ["-y", "-loglevel", "error", "-i", aiff, "-f", "s16le", "-ar", String(RATE), "-ac", "1", raw]);
+  await run(FFMPEG, ["-y", "-loglevel", "error", "-i", aiff, "-f", "s16le", "-ar", String(RATE), "-ac", "1", raw]);
   const buf = await readFile(raw);
   const pcm = new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 2));
   // Trim the synthesizer's leading / trailing silence so timings are tight.
@@ -137,12 +140,19 @@ async function encodeVideo({ frames, fps, audioRaw, out }) {
   args.push("-c:v", "libx264", "-preset", "slow", "-crf", "17", "-pix_fmt", "yuv420p", "-r", "30", "-g", "60", "-movflags", "+faststart");
   if (audioRaw) args.push("-c:a", "aac", "-b:a", "128k", "-shortest");
   args.push(out);
-  const ff = spawn("ffmpeg", args, { stdio: ["pipe", "inherit", "inherit"] });
+  const ff = spawn(FFMPEG, args, { stdio: ["pipe", "inherit", "inherit"] });
   const done = new Promise((resolve, reject) => {
-    ff.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}`))));
+    ff.on("error", reject);
+    ff.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code} encoding ${out}`))));
   });
+  // If ffmpeg dies early, writes fail with EPIPE; let `done` report why.
+  ff.stdin.on("error", () => undefined);
+  const exited = done.then(() => true, () => true);
   for await (const png of frames) {
-    if (!ff.stdin.write(png)) await new Promise((r) => ff.stdin.once("drain", r));
+    if (ff.exitCode !== null) break;
+    if (!ff.stdin.write(png)) {
+      await Promise.race([new Promise((r) => ff.stdin.once("drain", r)), exited]);
+    }
   }
   ff.stdin.end();
   await done;
@@ -152,11 +162,11 @@ const lerp = (a, b, t) => a + (b - a) * Math.min(1, Math.max(0, t));
 
 async function preflight() {
   if (process.platform !== "darwin") throw new Error("build-fixtures needs macOS (it speaks with `say`).");
-  for (const [tool, args] of [["say", ["-v", "?"]], ["ffmpeg", ["-version"]]]) {
+  for (const [tool, args] of [["say", ["-v", "?"]], [FFMPEG, ["-version"]]]) {
     try {
       await run(tool, args);
     } catch {
-      throw new Error(`build-fixtures needs \`${tool}\` on PATH.`);
+      throw new Error(`build-fixtures could not run \`${tool}\` (put it on PATH, or set PWRSNAP_FFMPEG_PATH for ffmpeg).`);
     }
   }
 }
@@ -314,7 +324,7 @@ async function main() {
       for (const s of sentences) parts.push({ text: s }, { pause: 0.32 });
       const track = await buildTrack(parts, `narr-${n}`);
       const mp3 = path.join(assets, `narration-${n}.mp3`);
-      await run("ffmpeg", ["-y", "-loglevel", "error", "-f", "s16le", "-ar", String(RATE), "-ac", "1", "-i", track.rawPath, "-c:a", "libmp3lame", "-b:a", "128k", mp3]);
+      await run(FFMPEG, ["-y", "-loglevel", "error", "-f", "s16le", "-ar", String(RATE), "-ac", "1", "-i", track.rawPath, "-c:a", "libmp3lame", "-b:a", "128k", mp3]);
       await writeFile(
         path.join(assets, `narration-${n}.json`),
         JSON.stringify({ text: script, durationSec: +track.durationSec.toFixed(3), words: track.words }, null, 2)

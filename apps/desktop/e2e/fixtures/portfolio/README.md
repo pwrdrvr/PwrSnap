@@ -29,7 +29,7 @@ not on your own desktop. Follow "Headed macOS E2E" in
 [CONTRIBUTING.md](../../../../../CONTRIBUTING.md), with:
 
 - setup: the usual `nvm install` and `corepack pnpm install --frozen-lockfile`,
-  then `command -v ffmpeg || brew install ffmpeg`;
+  then `command -v ffmpeg || brew install ffmpeg`, then `pnpm build:native`;
 - command: `PWRSNAP_PORTFOLIO_SHOTS=1 PWRSNAP_E2E_DISABLE_GPU=1 corepack pnpm
   --filter @pwrsnap/desktop test:e2e e2e/portfolio-shots.spec.ts`;
 - artifacts: `apps/desktop/portfolio-shots`.
@@ -37,9 +37,15 @@ not on your own desktop. Follow "Headed macOS E2E" in
 On a Mac where taking over the screen is fine, the same command works locally.
 Set `PWRSNAP_PORTFOLIO_SHOTS_DIR` to write the PNGs somewhere else.
 
-The spec needs ffmpeg on `PATH`, macOS `say`, and a headless Chromium (Google
-Chrome if installed, otherwise run `pnpm --filter @pwrsnap/desktop exec
-playwright install chromium`). It does not need `pnpm build:native`.
+The spec needs ffmpeg (on `PATH`, or in `PWRSNAP_FFMPEG_PATH`), macOS `say`,
+and a headless Chromium (Google Chrome if installed, otherwise run
+`pnpm --filter @pwrsnap/desktop exec playwright install chromium`).
+
+Run `pnpm build:native` first. Source-app icons come from the native
+window-list helper; without it every app chip in the Library shows letters
+("SA Safari") instead of an icon, and the spec logs a warning. On a macOS 15
+guest the build stops at the speech-transcriber helper, after window-list is
+built; that failure does not affect the shots.
 
 ## Where the data comes from
 

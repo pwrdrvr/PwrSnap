@@ -836,7 +836,7 @@ export function TrayMenu() {
                 Open
               </button>
               <TrashArmButton
-                key={lastSnap.id}
+                key={`trash-${lastSnap.id}`}
                 className="ps-tray__last-trash"
                 onConfirm={() => {
                   setPicked(null);

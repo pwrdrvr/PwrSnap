@@ -116,8 +116,10 @@ export function FloatOverDockPeek({
         </button>
       </div>
       <div className="fod-peek__row">
-        {isVideo || record === null ? (
+        {isVideo ? (
           <span className="fod-peek__note">Click the tab to copy as GIF or MP4.</span>
+        ) : record === null ? (
+          <span className="fod-peek__note">Click the tab to copy.</span>
         ) : (
           <PeekCopyRow record={record} strategy={strategy} />
         )}
@@ -151,19 +153,25 @@ function PeekCopyRow({
   });
   const [flash, setFlash] = useState<{ preset: ImageCopyPreset; ok: boolean } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    },
-    []
-  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
   const copy = (preset: ImageCopyPreset): void => {
     void copyImagePreset(record.id, preset).then((result) => {
+      if (!mountedRef.current) return;
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       setFlash({ preset, ok: result.ok });
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        setFlash(null);
+        if (mountedRef.current) setFlash(null);
       }, COPY_FLASH_MS);
     });
   };

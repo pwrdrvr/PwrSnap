@@ -4,6 +4,9 @@
 // A pick holds only while the newest snap is the one it was made under:
 // a new capture brings the section back to the newest.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
@@ -76,7 +79,9 @@ async function renderTray(): Promise<HTMLDivElement> {
       return { ok: true, value: { hotkeys: DEFAULT_HOTKEYS, experimental: { dpiAwareExport: false, allowRetinaExport: true } } };
     }
     if (name === "system:listDisplays") return { ok: true, value: { displays: [] } };
-    if (name === "capture:presetMetrics") return { ok: true, value: { metrics: [] } };
+    if (name === "capture:presetMetrics" || name === "video:presetMetrics") {
+      return { ok: true, value: { metrics: [] } };
+    }
     return { ok: true, value: undefined };
   });
   window.pwrsnapApi = {
@@ -182,4 +187,34 @@ test("one snap: no strip", async () => {
   library.rows = [snap(0)];
   const el = await renderTray();
   expect(el.querySelector(".ps-tray__strip")).toBeNull();
+});
+
+test("video preview keeps the tray Open chip clear of bottom native video controls", async () => {
+  library.rows = [
+    {
+      ...snap(0),
+      kind: "video",
+      video: {
+        durationSec: 12,
+        fps: 30,
+        hasSystemAudio: false,
+        hasMicrophoneAudio: false,
+        requestedSystemAudio: false,
+        requestedMicrophone: false
+      }
+    }
+  ];
+  const el = await renderTray();
+  expect(el.querySelector(".ps-tray__last-preview video")).not.toBeNull();
+  expect(el.querySelector(".ps-tray__last-preview .ps-tray__last-edit")).not.toBeNull();
+
+  const cssPath = join(dirname(fileURLToPath(import.meta.url)), "../../../styles/library.css");
+  const css = readFileSync(cssPath, "utf8");
+  const match = css.match(/\.ps-tray__last-preview:has\(video\)\s+\.ps-tray__last-edit\s*\{([^}]*)\}/);
+  expect(match).not.toBeNull();
+  const block = match![1]!;
+  expect(block).toMatch(/top:\s*8px/);
+  expect(block).toMatch(/bottom:\s*auto/);
+  expect(block).toMatch(/left:\s*8px/);
+  expect(block).toMatch(/right:\s*auto/);
 });

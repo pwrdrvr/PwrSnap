@@ -552,8 +552,17 @@
 }
 .ps-tray__last-edit:active { transform: translateY(1px); }
 /* Open sits bottom-right, as on the toast's preview; Trash takes the
-   top-right corner, shown on hover (and to the keyboard). */
+   top-right corner, shown on hover (and to the keyboard). When the
+   preview is a video, native <video controls> occupy the bottom bar, so
+   Open moves to top-left to stay clear of both the controls and the
+   expanding top-right Trash button. */
 .ps-tray__last-edit { top: auto; bottom: 8px; }
+.ps-tray__last-preview:has(video) .ps-tray__last-edit {
+  top: 8px;
+  bottom: auto;
+  left: 8px;
+  right: auto;
+}
 .ps-tray__last-preview img.ps-tray__last-open-img { cursor: zoom-in; }
 .ps-tray__last-trash {
   position: absolute;

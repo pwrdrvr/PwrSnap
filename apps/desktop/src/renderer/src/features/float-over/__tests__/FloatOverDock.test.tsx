@@ -15,6 +15,7 @@ import {
   type VideoRange
 } from "@pwrsnap/shared";
 import { FloatOver } from "../FloatOver";
+import { FloatOverDockPeek } from "../FloatOverDockPeek";
 import { FloatOverHost } from "../FloatOverHost";
 import { DOCK_TUCK_COUNTDOWN_MS, FIRST_RUN_GRACE_MS } from "../float-over-dock-model";
 import { PEEK_INTENT_MS } from "../float-over-dock-peek";
@@ -1308,6 +1309,131 @@ describe("FloatOverHost dock peek", () => {
     } finally {
       rafSpy.mockRestore();
       cancelSpy.mockRestore();
+    }
+  });
+
+  test("unloaded snap (record: null) shows neutral copy note, not video GIF/MP4 instructions", async () => {
+    installHostApi();
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const peekRoot = createRoot(el);
+    try {
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_loading",
+              addedAt: 1,
+              record: null,
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      const note = el.querySelector(".fod-peek__note")?.textContent;
+      expect(note).toBe("Click the tab to copy.");
+      expect(note).not.toMatch(/GIF|MP4/i);
+
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_vid",
+              addedAt: 2,
+              record: { ...record("cap_vid"), kind: "video" } as CaptureRecord,
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      expect(el.querySelector(".fod-peek__note")?.textContent).toBe(
+        "Click the tab to copy as GIF or MP4."
+      );
+    } finally {
+      await act(async () => peekRoot.unmount());
+      el.remove();
+    }
+  });
+
+  test("PeekCopyRow ignores async copy completion after unmount without leaking timers", async () => {
+    let resolveCopy!: (value: { ok: boolean; value: undefined }) => void;
+    const copyPending = new Promise<{ ok: boolean; value: undefined }>((resolve) => {
+      resolveCopy = resolve;
+    });
+    const api = installHostApi();
+    const baseDispatch = api.dispatch.getMockImplementation() as (
+      name: string,
+      req: Record<string, unknown>
+    ) => Promise<unknown>;
+    api.dispatch.mockImplementation((name: string, req: Record<string, unknown>) =>
+      name === "clipboard:copy" ? copyPending : baseDispatch(name, req)
+    );
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const peekRoot = createRoot(el);
+    try {
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_copy",
+              addedAt: 1,
+              record: record("cap_copy"),
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      await flush();
+
+      const medSize = el.querySelectorAll<HTMLButtonElement>(".fod-peek__size")[1]!;
+      await act(async () => {
+        medSize.click();
+      });
+      expect(api.calls("clipboard:copy")).toEqual([{ captureId: "cap_copy", preset: "med" }]);
+
+      // Unmount before clipboard:copy settles (user closed peek or switched tabs).
+      await act(async () => peekRoot.unmount());
+      const timersBeforeResolve = vi.getTimerCount();
+
+      await act(async () => {
+        resolveCopy({ ok: true, value: undefined });
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(timersBeforeResolve);
+    } finally {
+      el.remove();
     }
   });
 });

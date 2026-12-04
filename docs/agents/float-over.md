@@ -117,7 +117,17 @@ and
   exactly where `floatOverDockBounds` puts a stack alone. The card stays
   inside the room main reports on `floatOverDockRoom` (sent after every
   dock layout and drag), so main never has to clamp the window, which
-  would move the tabs. A drag measures from the stack, not the window
+  would move the tabs. **The stack's offset in the window must not depend
+  on which tab the card is for.** Main applies a layout a few frames after
+  the renderer draws it, so every change to that offset draws the tabs off
+  their spot until the window catches up (seen as the tabs popping on a
+  peek's open, close or tab switch). The window grows above the stack only
+  when the card cannot fit below the stack's top, and then by the
+  shortfall alone; a dock near the bottom of the screen still moves once
+  on open and once on close. Pinned by
+  [FloatOverDock-window.model.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverDock-window.model.test.tsx),
+  which also caps the work a sweep across the tabs does (one settings
+  read per dock, one metrics read per snap shown). A drag measures from the stack, not the window
   top. Everything but the card and the tabs passes clicks through
   (`.fod-peek` is in `FLOAT_OVER_SOLID`). Hover is the stack's and the
   card's, never the window's: most of a peek-sized window is

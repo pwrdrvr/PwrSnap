@@ -5,11 +5,10 @@
 // `peekLayout` there; FloatOverDock renders it.
 
 import { useEffect, useRef, useState } from "react";
-import type { FloatOverDockSide } from "@pwrsnap/shared";
+import type { ExportStrategy, FloatOverDockSide } from "@pwrsnap/shared";
 import { cacheUrl, captureSrcUrl } from "../../lib/pwrsnap";
 import { copyImagePreset, type ImageCopyPreset } from "../../lib/clipboard-copy";
 import { resolveImageCopyCards } from "../shared/CopyButton";
-import { useExportStrategy } from "../shared/useExportStrategy";
 import { usePresetRenderMetrics } from "../shared/usePresetRenderMetrics";
 import { TrashArmButton } from "../shared/TrashArmButton";
 import { FoIcon } from "./FoIcons";
@@ -26,6 +25,9 @@ const COPY_FLASH_MS = 1200;
 export type FloatOverDockPeekProps = {
   readonly item: DockItem;
   readonly side: FloatOverDockSide;
+  /** The export strategy, read once by the dock: the card is swapped for
+   *  every tab the pointer crosses, and the strategy is not per snap. */
+  readonly strategy: ExportStrategy;
   /** From the top of the window, CSS px (see `peekLayout`). */
   readonly top: number;
   /** The nub's offset from the card's top, centred on its tab. */
@@ -41,6 +43,7 @@ export type FloatOverDockPeekProps = {
 export function FloatOverDockPeek({
   item,
   side,
+  strategy,
   top,
   nubTop,
   inset,
@@ -116,7 +119,7 @@ export function FloatOverDockPeek({
         {isVideo || record === null ? (
           <span className="fod-peek__note">Click the tab to copy as GIF or MP4.</span>
         ) : (
-          <PeekCopyRow record={record} />
+          <PeekCopyRow record={record} strategy={strategy} />
         )}
         <TrashArmButton
           className="fod-peek__trash"
@@ -130,11 +133,12 @@ export function FloatOverDockPeek({
 }
 
 function PeekCopyRow({
-  record
+  record,
+  strategy
 }: {
   record: NonNullable<DockItem["record"]>;
+  strategy: ExportStrategy;
 }): React.ReactElement {
-  const strategy = useExportStrategy();
   const metrics = usePresetRenderMetrics(record.id, record.edits_version);
   const cards = resolveImageCopyCards({
     widthPx: record.width_px,

@@ -10,8 +10,11 @@
  *  tabs on the way somewhere else opens nothing. */
 export const PEEK_INTENT_MS = 350;
 /** Outside both the card and the tabs this long before the card closes.
- *  Covers the trip across the gap between a tab and its card. */
-export const PEEK_CLOSE_MS = 250;
+ *  Covers the trip across the 10px gap between a tab and its card, and no
+ *  more: the tabs stay out until the card closes, and only then start
+ *  their DOCK_COLLAPSE_MS slide in, so this delay is felt as lag on every
+ *  leave after a peek. */
+export const PEEK_CLOSE_MS = 150;
 
 /** Card geometry, CSS px. The card has a fixed size so the dock's window
  *  can be laid out before the card has painted. */
@@ -109,11 +112,17 @@ export type PeekLayout = {
 
 /**
  * Where the card goes for the tab whose box is `tabTop`..`tabTop +
- * tabHeight` inside a stack `stackHeight` tall. The card centres on the
- * tab, then slides to stay inside the room the work area leaves above
- * (`roomAbove`) and below (`roomBelow`) the stack. The window grows to
- * hold the stack and the card, plus room for the card's shadow where the
- * screen allows it.
+ * tabHeight` inside a stack `stackHeight` tall, given the room the work
+ * area leaves above (`roomAbove`) and below (`roomBelow`) the stack.
+ *
+ * **The stack's offset in the window (`stackTop`) never depends on which
+ * tab the card is for.** Main applies a window layout a few frames after
+ * the renderer draws it, so any change to that offset draws the tabs
+ * away from their spot until the window catches up: the tabs visibly
+ * jump on every peek open, close and tab switch. So the window grows
+ * above the stack only when the card cannot fit below the stack's top,
+ * and then by exactly the shortfall, which depends on the room alone.
+ * The card centres on its tab within that, and its nub points at the tab.
  */
 export function peekLayout(options: {
   readonly stackWidth: number;
@@ -127,28 +136,30 @@ export function peekLayout(options: {
   const roomAbove = Math.max(0, finiteOr(options.roomAbove, 0));
   const roomBelow = Math.max(0, finiteOr(options.roomBelow, 0));
   const tabCentre = tabTop + tabHeight / 2;
-  // Relative to the stack's top. The space the card may use runs from
-  // `roomAbove` above the stack to `roomBelow` below it.
-  const minTop = -roomAbove;
-  const maxTop = stackHeight + roomBelow - PEEK_CARD_HEIGHT;
-  let cardTopInStack = tabCentre - PEEK_CARD_HEIGHT / 2;
-  // Too little room for the card at all: pin it to the top of the room,
-  // and the window backstop in main clips the rest.
-  cardTopInStack = maxTop < minTop ? minTop : clamp(cardTopInStack, minTop, maxTop);
-  // Shadow room where the screen has it, never past the work area.
-  const shadowAbove = Math.min(PEEK_SHADOW, cardTopInStack - minTop);
-  const shadowBelow = Math.min(PEEK_SHADOW, stackHeight + roomBelow - (cardTopInStack + PEEK_CARD_HEIGHT));
-  const windowTopInStack = Math.min(0, cardTopInStack - Math.max(0, shadowAbove));
-  const windowBottomInStack = Math.max(
-    stackHeight,
-    cardTopInStack + PEEK_CARD_HEIGHT + Math.max(0, shadowBelow)
+  // Relative to the stack's top. Below the stack's top there is room for
+  // the card down to `stackHeight + roomBelow`; above it, only what the
+  // card cannot get below, and never past the work area.
+  const roomFromStackTop = stackHeight + roomBelow;
+  const shortfall = Math.max(0, PEEK_CARD_HEIGHT - roomFromStackTop);
+  const above = Math.min(shortfall, roomAbove);
+  const minTop = -above;
+  const maxTop = Math.max(minTop, roomFromStackTop - PEEK_CARD_HEIGHT);
+  const cardTopInStack = clamp(tabCentre - PEEK_CARD_HEIGHT / 2, minTop, maxTop);
+  // Shadow room below the card where the screen has it. Never above: that
+  // would make the window's top depend on the card's place again.
+  const shadowBelow = Math.max(
+    0,
+    Math.min(PEEK_SHADOW, roomFromStackTop - (cardTopInStack + PEEK_CARD_HEIGHT))
   );
-  const stackTop = Math.round(-windowTopInStack);
+  const stackTop = Math.round(above);
   const cardTop = Math.round(cardTopInStack + stackTop);
+  const height = Math.round(
+    Math.max(stackTop + stackHeight, cardTop + PEEK_CARD_HEIGHT + shadowBelow)
+  );
   const nubTop = clamp(Math.round(tabCentre + stackTop - cardTop), 14, PEEK_CARD_HEIGHT - 14);
   return {
     width: stackWidth + PEEK_GAP + PEEK_CARD_WIDTH + PEEK_SHADOW,
-    height: Math.round(windowBottomInStack - windowTopInStack),
+    height,
     stackTop,
     cardTop,
     nubTop

@@ -181,7 +181,7 @@ describe("peek layout", () => {
         expect(layout.cardTop).toBeGreaterThanOrEqual(0);
         expect(layout.cardTop + PEEK_CARD_HEIGHT).toBeLessThanOrEqual(layout.height);
         // The window never reaches past the room around the stack, so
-        // main never has to move it (and the tabs with it).
+        // main never has to clamp it (and move the tabs with it).
         const fits = stackHeight + roomAbove + roomBelow >= PEEK_CARD_HEIGHT;
         if (fits) {
           expect(layout.stackTop).toBeLessThanOrEqual(roomAbove);
@@ -199,8 +199,26 @@ describe("peek layout", () => {
     );
   });
 
-  test("with room all round, the card centres on its tab", () => {
-    const layout = peekLayout({ stackWidth: 84, stackHeight: 234, tabTop: 60, tabHeight: 54, roomAbove: 500, roomBelow: 500 });
-    expect(layout.cardTop + PEEK_CARD_HEIGHT / 2).toBe(layout.stackTop + 60 + 27);
+  // Main moves the window a few frames after the renderer draws, so the
+  // stack's offset in the window must not depend on which tab the card is
+  // for: any change draws the tabs off their spot until the window moves.
+  test("the stack's offset in the window does not depend on the tab", () => {
+    fc.assert(
+      fc.property(geometry, fc.nat(), ({ stackHeight, roomAbove, roomBelow }, other) => {
+        const tabs = (stackHeight + 6) / 60;
+        const at = (tab: number) =>
+          peekLayout({ stackWidth: 84, stackHeight, tabTop: tab * 60, tabHeight: 54, roomAbove, roomBelow });
+        expect(at(other % tabs).stackTop).toBe(at(0).stackTop);
+        // With room below the stack's top, the window never grows above it.
+        if (stackHeight + roomBelow >= PEEK_CARD_HEIGHT) expect(at(other % tabs).stackTop).toBe(0);
+      }),
+      { numRuns: 1000 }
+    );
+  });
+
+  test("with room below, a lower tab's card centres on it", () => {
+    const layout = peekLayout({ stackWidth: 84, stackHeight: 234, tabTop: 180, tabHeight: 54, roomAbove: 500, roomBelow: 500 });
+    expect(layout.stackTop).toBe(0);
+    expect(layout.cardTop + PEEK_CARD_HEIGHT / 2).toBe(180 + 27);
   });
 });

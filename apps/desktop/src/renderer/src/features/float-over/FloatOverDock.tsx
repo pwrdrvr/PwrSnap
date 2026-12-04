@@ -17,6 +17,7 @@ import {
 } from "./float-over-dock-model";
 import { ageTickMs, capturedAtMs, formatThumbAge, useNow } from "./float-over-age";
 import { FloatOverDockPeek } from "./FloatOverDockPeek";
+import { useExportStrategy } from "../shared/useExportStrategy";
 import {
   PEEK_GAP,
   PEEK_IDLE,
@@ -127,6 +128,8 @@ export function FloatOverDock({
   const [hovered, setHovered] = useState(false);
   const [peek, sendPeek] = useReducer(peekReducer, PEEK_IDLE);
   const canPeek = onOpenFull !== undefined && onTrash !== undefined;
+  // Once per dock, not per card: the card remounts for every tab crossed.
+  const strategy = useExportStrategy();
   const [wide, setWide] = useState(false);
   const [underId, setUnderId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -330,6 +333,7 @@ export function FloatOverDock({
           key={peekItem.captureId}
           item={peekItem}
           side={side}
+          strategy={strategy}
           top={layout.cardTop}
           nubTop={layout.nubTop}
           inset={DOCK_TAB_WIDTH + PEEK_GAP}

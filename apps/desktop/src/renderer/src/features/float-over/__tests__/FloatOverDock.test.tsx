@@ -1206,7 +1206,7 @@ describe("FloatOverHost dock peek", () => {
   const peek = (el: HTMLElement): HTMLElement | null =>
     el.querySelector<HTMLElement>('[data-testid="float-over-dock-peek"]');
 
-  test("opens after the pointer rests on a tab, and the window grows around the stack", async () => {
+  test("opens after the pointer rests on a tab, and the window grows beside and below the stack", async () => {
     const { api, el } = await dockWithTwoSnaps();
     expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
     await hover(tab(el, 0));
@@ -1218,7 +1218,9 @@ describe("FloatOverHost dock peek", () => {
     const last = api.resize.mock.calls.at(-1)?.[0] as { mode: string; stackTop?: number; stackHeight?: number };
     expect(last.mode).toBe("dock");
     expect(last.stackHeight).toBe(2 * 54 + 6);
-    expect(last.stackTop).toBeGreaterThan(0);
+    // Room below the stack's top: the window does not grow above it, so
+    // the tabs cannot jump while main catches up.
+    expect(last.stackTop).toBe(0);
   });
 
   test("copy M from the card copies the Med preset of that snap", async () => {

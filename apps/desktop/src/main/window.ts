@@ -19,6 +19,7 @@ import {
 } from "@pwrsnap/shared";
 import { AppWindowFocusOrder, type ActivateWindowState } from "./app-window-focus-order";
 import { bus } from "./command-bus";
+import { isFocusSinkWindow } from "./focus-sink";
 import { installDevelopmentDockIcon, showDockWithDevelopmentIcon } from "./development-dock-icon";
 import { ChromiumTrace } from "./diagnostics/chromium-trace";
 import { createHotCpuProfileSession, type HotCpuProfileSession } from "./diagnostics/hot-cpu-profile-session";
@@ -781,13 +782,28 @@ function centeredWindowBoundsOnDisplay(
 }
 
 function sourceDisplayForWindow(source: PlacementSource = {}): Electron.Display {
-  if (source.sourceBounds !== undefined) {
+  if (
+    source.sourceBounds !== undefined &&
+    source.sourceBounds.width > 0 &&
+    source.sourceBounds.height > 0
+  ) {
     return screen.getDisplayMatching(source.sourceBounds);
   }
-  const sourceWindow =
-    source.sourceWindowId !== undefined
-      ? BrowserWindow.fromId(source.sourceWindowId)
-      : BrowserWindow.getFocusedWindow() ?? libraryWindow;
+  const sourceWindow = (() => {
+    if (source.sourceWindowId !== undefined) {
+      return BrowserWindow.fromId(source.sourceWindowId);
+    }
+    const focused = BrowserWindow.getFocusedWindow();
+    if (
+      focused !== null &&
+      focused !== undefined &&
+      !focused.isDestroyed() &&
+      !isFocusSinkWindow(focused)
+    ) {
+      return focused;
+    }
+    return libraryWindow;
+  })();
   if (sourceWindow !== null && sourceWindow !== undefined && !sourceWindow.isDestroyed()) {
     return screen.getDisplayMatching(sourceWindow.getBounds());
   }
@@ -1900,6 +1916,25 @@ export function createTrayWindow(): BrowserWindow {
  * tray is a native menu (see `traySurfaceForPlatform` in tray.ts); the
  * non-darwin arm below is Windows-only in practice.
  */
+function clampTrayPopoverAxis(
+  desired: number,
+  workStart: number,
+  workExtent: number,
+  windowExtent: number,
+  margin: number
+): number {
+  const minWithMargin = workStart + margin;
+  const maxWithMargin = workStart + workExtent - windowExtent - margin;
+  if (maxWithMargin >= minWithMargin) {
+    return Math.round(Math.min(Math.max(desired, minWithMargin), maxWithMargin));
+  }
+  // When the popover is wider or taller than the margined work area, clamp to
+  // [workStart, max(workStart, workStart + workExtent - windowExtent)] so the
+  // leading edge never spills into the menu bar or onto an adjacent monitor.
+  const maxUnmargined = Math.max(workStart, workStart + workExtent - windowExtent);
+  return Math.round(Math.min(Math.max(desired, workStart), maxUnmargined));
+}
+
 export function positionTrayWindow(window: BrowserWindow, trayBounds: Rectangle): void {
   const winBounds = window.getBounds();
   // getDisplayMatching is more accurate than getDisplayNearestPoint for
@@ -1920,8 +1955,8 @@ export function positionTrayWindow(window: BrowserWindow, trayBounds: Rectangle)
       : wa.y + wa.height - winBounds.height - margin;
   // Clamp inside the work area so the popover never spills off-screen on
   // narrow displays or with the tray icon near the right edge.
-  const clampedX = Math.min(Math.max(x, wa.x + margin), wa.x + wa.width - winBounds.width - margin);
-  const clampedY = Math.min(Math.max(y, wa.y + margin), wa.y + wa.height - winBounds.height - margin);
+  const clampedX = clampTrayPopoverAxis(x, wa.x, wa.width, winBounds.width, margin);
+  const clampedY = clampTrayPopoverAxis(y, wa.y, wa.height, winBounds.height, margin);
   window.setPosition(clampedX, clampedY, false);
 }
 

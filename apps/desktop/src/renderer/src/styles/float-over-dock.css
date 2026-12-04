@@ -229,8 +229,8 @@ body[data-stage="float-over"] .fo-host[data-side="right"] .fo.is-tucking { anima
   border-radius: 12px;
   background: var(--bg-app);
   border: 1px solid var(--border-default);
-  /* Inside the PEEK_SHADOW margin the window keeps around the card. */
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
+  /* No shadow: the window has no see-through margin to draw one in, on
+     purpose (see float-over-dock-peek.ts). The border carries the edge. */
   color: var(--text-primary);
   animation: fod-peek-in-right 160ms var(--ease-out) both;
 }

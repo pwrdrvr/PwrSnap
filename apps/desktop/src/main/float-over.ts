@@ -953,10 +953,19 @@ function checkPassThroughCursor(): void {
   stopPassThroughWatch();
   passThrough = false;
   singleton.setIgnoreMouseEvents(false);
+  if (singleton.webContents.isDestroyed()) return;
   // The renderer still remembers "see-through" and would drop its next
   // identical report; let it start over.
-  if (!singleton.webContents.isDestroyed()) {
-    singleton.webContents.send(EVENT_CHANNELS.floatOverPassThroughReset);
+  singleton.webContents.send(EVENT_CHANNELS.floatOverPassThroughReset);
+  if (!inWindow) {
+    // The pointer left across a see-through spot, so the page never saw
+    // it go: Chromium keeps the last point it did see as the mouse
+    // position. When the window then shrinks, its content (pinned to the
+    // screen edge) slides under that stale point, Chromium re-hits it
+    // after the layout change, and a dock tab is "hovered" by nobody: the
+    // tabs roll out and the peek reopens after they had fully closed.
+    // Main is the only one that saw the cursor leave; say so.
+    singleton.webContents.sendInputEvent({ type: "mouseLeave", x: -1, y: -1 });
   }
 }
 

@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
       isDestroyed: vi.fn(() => destroyed),
       on: vi.fn(),
       send: vi.fn(),
+      sendInputEvent: vi.fn(),
       zoomFactor: 1
     };
     return {
@@ -608,6 +609,38 @@ describe("float-over dock", () => {
       cursorAt(window, -50, 200);
       vi.advanceTimersByTime(200);
       expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+    });
+
+    // Regression: the dock's tabs and peek card popped back open after
+    // they had fully closed. Leaving the window across a see-through spot
+    // hides the exit from the page: Chromium keeps the last point it saw
+    // as the mouse position. Then the window shrinks, the content (pinned
+    // to the screen edge) slides under that stale point, Chromium re-hits
+    // it after the layout change, and a tab is "hovered" by nobody. Main
+    // is the only one that sees the cursor leave, so it must tell the page.
+    it("tells the page the mouse left when the cursor leaves through a see-through spot", () => {
+      const window = showToast();
+      cursorAt(window, 200, 440);
+      passThrough(true, window.webContents, [TOAST]);
+      vi.advanceTimersByTime(200);
+      expect(window.webContents.sendInputEvent).not.toHaveBeenCalled();
+
+      cursorAt(window, -50, 200);
+      vi.advanceTimersByTime(200);
+      expect(window.webContents.sendInputEvent).toHaveBeenCalledTimes(1);
+      expect(window.webContents.sendInputEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "mouseLeave" })
+      );
+    });
+
+    it("does not tell the page the mouse left when it only came back over a drawn part", () => {
+      const window = showToast();
+      cursorAt(window, 200, 440);
+      passThrough(true, window.webContents, [TOAST]);
+      cursorAt(window, 300, 300);
+      vi.advanceTimersByTime(200);
+      expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+      expect(window.webContents.sendInputEvent).not.toHaveBeenCalled();
     });
 
     it("uses page zoom to place the drawn parts", () => {

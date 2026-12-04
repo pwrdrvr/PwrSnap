@@ -127,7 +127,19 @@ and
   on open and once on close. Pinned by
   [FloatOverDock-window.model.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverDock-window.model.test.tsx),
   which also caps the work a sweep across the tabs does (one settings
-  read per dock, one metrics read per snap shown). A drag measures from the stack, not the window
+  read per dock, one metrics read per snap shown).
+- **A pointer that leaves across a see-through spot must be reported as
+  having left.** There the window is click-through, so the page never sees
+  the exit and Chromium keeps the last point it saw as the mouse position.
+  When the window then shrinks, its content (pinned to the screen edge)
+  slides under that stale point, Chromium re-hits it after the layout
+  change, and a tab is hovered by nobody: the tabs rolled out and the
+  peek reopened after they had fully closed. Main's pass-through watch is
+  the only thing that sees the cursor leave, so it sends the page a
+  `mouseLeave` input event (`checkPassThroughCursor`). The peek card is
+  flush with the window's far edge and bottom (no shadow margin), so
+  leaving the card is a real window exit. Pinned by the "tells the page
+  the mouse left" case in float-over-dock.test.ts. A drag measures from the stack, not the window
   top. Everything but the card and the tabs passes clicks through
   (`.fod-peek` is in `FLOAT_OVER_SOLID`). Hover is the stack's and the
   card's, never the window's: most of a peek-sized window is

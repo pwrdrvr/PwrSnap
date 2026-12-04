@@ -12,6 +12,8 @@ import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import {
   PEEK_CARD_HEIGHT,
+  PEEK_CARD_WIDTH,
+  PEEK_GAP,
   PEEK_CLOSE_MS,
   PEEK_IDLE,
   PEEK_INTENT_MS,
@@ -175,6 +177,9 @@ describe("peek layout", () => {
     fc.assert(
       fc.property(geometry, ({ stackHeight, tabTop, roomAbove, roomBelow }) => {
         const layout = peekLayout({ stackWidth: 84, stackHeight, tabTop, tabHeight: 54, roomAbove, roomBelow });
+        // Nothing see-through on the card's far side: leaving the card
+        // outward is a real window exit, which the page always sees.
+        expect(layout.width).toBe(84 + PEEK_GAP + PEEK_CARD_WIDTH);
         // Stack and card are inside the window.
         expect(layout.stackTop).toBeGreaterThanOrEqual(0);
         expect(layout.stackTop + stackHeight).toBeLessThanOrEqual(layout.height);

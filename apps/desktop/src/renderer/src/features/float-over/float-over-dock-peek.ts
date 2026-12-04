@@ -22,9 +22,12 @@ export const PEEK_CARD_WIDTH = 300;
 export const PEEK_CARD_HEIGHT = 262;
 /** Between the card and the pulled-out tabs. */
 export const PEEK_GAP = 10;
-/** Room left for the card's shadow inside the window, on every side but
- *  the stack's. */
-export const PEEK_SHADOW = 14;
+// No see-through margin around the card (none for a shadow either). Every
+// see-through pixel is a place the pointer can leave the window without
+// the page seeing it (the window is click-through there), and a page that
+// did not see the pointer leave re-hovers the tabs when the window shrinks
+// under the stale point. The card is flush with the window's far edge and
+// with its bottom, so leaving the card is a real window exit.
 
 export type PeekState =
   | { readonly kind: "idle" }
@@ -145,20 +148,14 @@ export function peekLayout(options: {
   const minTop = -above;
   const maxTop = Math.max(minTop, roomFromStackTop - PEEK_CARD_HEIGHT);
   const cardTopInStack = clamp(tabCentre - PEEK_CARD_HEIGHT / 2, minTop, maxTop);
-  // Shadow room below the card where the screen has it. Never above: that
-  // would make the window's top depend on the card's place again.
-  const shadowBelow = Math.max(
-    0,
-    Math.min(PEEK_SHADOW, roomFromStackTop - (cardTopInStack + PEEK_CARD_HEIGHT))
-  );
   const stackTop = Math.round(above);
   const cardTop = Math.round(cardTopInStack + stackTop);
   const height = Math.round(
-    Math.max(stackTop + stackHeight, cardTop + PEEK_CARD_HEIGHT + shadowBelow)
+    Math.max(stackTop + stackHeight, cardTop + PEEK_CARD_HEIGHT)
   );
   const nubTop = clamp(Math.round(tabCentre + stackTop - cardTop), 14, PEEK_CARD_HEIGHT - 14);
   return {
-    width: stackWidth + PEEK_GAP + PEEK_CARD_WIDTH + PEEK_SHADOW,
+    width: stackWidth + PEEK_GAP + PEEK_CARD_WIDTH,
     height,
     stackTop,
     cardTop,

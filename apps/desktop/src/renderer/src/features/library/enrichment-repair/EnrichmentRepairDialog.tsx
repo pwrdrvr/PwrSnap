@@ -626,7 +626,7 @@ function RepairFailureList({
         type="button"
         className="ps-repair-fails__toggle"
         aria-expanded={open}
-        aria-controls="ps-repair-fails-list"
+        {...(open ? { "aria-controls": "ps-repair-fails-list" } : {})}
         onClick={() => setOpen((value) => !value)}
       >
         <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" className="ps-repair-fails__chev">

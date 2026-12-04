@@ -87,12 +87,10 @@ export function repairCaptureBaseSourceSha(captureId: string): string | null {
   const healed = driftedBaseSourceSha(captureId);
   if (before === undefined || healed === null) return null;
   try {
-    db.prepare(`UPDATE captures SET sha256 = @healed WHERE id = @id AND sha256 = @before`).run({
-      id: captureId,
-      healed,
-      before: before.sha256
-    });
-    log.info("repaired drifted base source hash", { captureId });
+    const { changes } = db
+      .prepare(`UPDATE captures SET sha256 = @healed WHERE id = @id AND sha256 = @before`)
+      .run({ id: captureId, healed, before: before.sha256 });
+    if (changes > 0) log.info("repaired drifted base source hash", { captureId });
   } catch (cause) {
     log.warn("could not persist repaired base source hash", {
       captureId,
@@ -103,12 +101,15 @@ export function repairCaptureBaseSourceSha(captureId: string): string | null {
 }
 
 /** Boot pass: repair every drifted row. Database only. Returns how many
- *  rows now point at their real base source. */
+ *  rows the pass actually rewrote (a row it could not write, or one with
+ *  no base raster to point at, still drifts and is not counted). */
 export function repairBaseSourceDriftOnBoot(): number {
   let repaired = 0;
   for (const captureId of listCapturesWithBaseSourceDrift()) {
     try {
-      if (repairCaptureBaseSourceSha(captureId) !== null) repaired += 1;
+      if (repairCaptureBaseSourceSha(captureId) !== null && driftedBaseSourceSha(captureId) === null) {
+        repaired += 1;
+      }
     } catch (cause) {
       log.warn("base source drift repair skipped a capture", {
         captureId,

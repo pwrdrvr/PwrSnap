@@ -3674,10 +3674,12 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // because it may be far outside the loaded window.
   const showRepairFailure = useCallback(
     (captureId: string): void => {
-      setEnrichmentRepair(null);
       void (async () => {
         const result = await dispatch("library:byId", { id: captureId });
+        // A snap that is gone or in the Trash leaves the dialog open,
+        // rather than closing it onto nothing.
         if (!result.ok || result.value === null || result.value.deleted_at !== null) return;
+        setEnrichmentRepair(null);
         retainOpenedRecord(result.value);
         const cur = viewRef.current;
         if (cur.kind === "focus") {

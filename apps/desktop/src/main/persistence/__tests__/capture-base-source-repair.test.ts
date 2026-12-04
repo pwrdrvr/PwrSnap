@@ -214,4 +214,12 @@ describe("capture base source drift", () => {
     expect(repairCaptureBaseSourceSha("ro")).toBe(SHA_BUNDLE);
     expect(rowSha("ro")).toBe(SHA_ROW);
   });
+
+  test("the boot pass counts only rows it rewrote", () => {
+    seedCapture("ro");
+    seedTree("ro", [{ id: "ro-base", sha: SHA_BUNDLE }]);
+    testDb.pragma("query_only = ON");
+    expect(repairBaseSourceDriftOnBoot()).toBe(0);
+    expect(listCapturesWithBaseSourceDrift()).toEqual(["ro"]);
+  });
 });

@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.4.9 - 2026-12-04
+
+- Library Groups - Added stacked cards for related snaps in Grid and Reel.
+  Browse members in a filmstrip, detach individual snaps, or trash and
+  restore the whole group together.
+- Multi-Snap Capture - Separate multi-picks now appear together in the
+  Library. Burst Review defaults to keeping multiple snaps as a group,
+  and the Cart can save snaps as a group.
+- Group Exports - Copy or drag all snaps in a group, export them as a ZIP,
+  or create a contact sheet directly from the Library.
+
 ## v1.4.8 - 2026-12-02
 
 - Burst Review - Added culling with undo and redo, plus a live contact sheet

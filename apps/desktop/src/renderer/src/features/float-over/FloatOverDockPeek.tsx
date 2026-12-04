@@ -82,7 +82,7 @@ export function FloatOverDockPeek({
         <span className="fod-peek__title" data-tip={title}>
           {title}
         </span>
-        {at !== null ? <span className="fod-peek__age">{formatThumbAge(at, now)} ago</span> : null}
+        {at !== null ? <span className="fod-peek__age">{formatThumbAge(at, now)}</span> : null}
       </div>
       <div
         className="fod-peek__img"

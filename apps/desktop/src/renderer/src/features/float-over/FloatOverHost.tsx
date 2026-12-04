@@ -195,6 +195,15 @@ type AiRunUpdatedPayload = {
  *  app behind the window. */
 const FLOAT_OVER_SOLID = ".fo-shell__toast, .fo-rail, .fod-tab, .fod-more, .fod-peek";
 
+/** The dock's room in CSS px at the current zoom (main reports DIP). */
+function dockRoomCss(
+  room: { above: number; below: number } | null
+): { above: number; below: number } | null {
+  if (room === null) return null;
+  const zoom = window.pwrsnapApi?.getZoomFactor?.() ?? 1;
+  return { above: room.above / zoom, below: room.below / zoom };
+}
+
 /** What the window is showing: the toast (with the rail beside it when
  *  other snaps are waiting), or the tabs on the screen edge. */
 type HostMode = "toast" | "dock";
@@ -292,9 +301,10 @@ export function FloatOverHost({
   // stale "waiting" ring) without a round trip first.
   const enrichmentsRef = useRef(new Map<string, CaptureEnrichment>());
   const [menuOpen, setMenuOpen] = useState(false);
-  // The room the work area leaves above and below the dock's stack, CSS
-  // px, from main (`floatOverDockRoom`, sent in DIP). The peek keeps its
-  // card inside it.
+  // The room the work area leaves above and below the dock's stack, in
+  // DIP as main sent it (`floatOverDockRoom`). Converted to CSS px where
+  // it is used, with the zoom at that moment: the zoom can change under
+  // a live dock.
   const [dockRoom, setDockRoom] = useState<{ above: number; below: number } | null>(null);
   useEffect(
     () =>
@@ -302,8 +312,7 @@ export function FloatOverHost({
         const { above, below } = (payload ?? {}) as { above?: unknown; below?: unknown };
         if (typeof above !== "number" || typeof below !== "number") return;
         if (!Number.isFinite(above) || !Number.isFinite(below)) return;
-        const zoom = window.pwrsnapApi?.getZoomFactor?.() ?? 1;
-        setDockRoom({ above: Math.max(0, above / zoom), below: Math.max(0, below / zoom) });
+        setDockRoom({ above: Math.max(0, above), below: Math.max(0, below) });
       }),
     []
   );
@@ -1357,7 +1366,7 @@ export function FloatOverHost({
         items={visible}
         overflowCount={overflow.length}
         side={dockSide}
-        room={dockRoom}
+        room={dockRoomCss(dockRoom)}
         onOpen={openSnap}
         onMore={() => popOverflow(overflow, null)}
         onOpenFull={(captureId) => {

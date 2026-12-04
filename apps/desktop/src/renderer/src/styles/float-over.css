@@ -231,6 +231,10 @@
   opacity: 0; transition: opacity 140ms var(--ease-out);
 }
 .fo__preview:hover .fo__preview-actions { opacity: 1; }
+/* The row spans the preview's width; only its buttons take the pointer,
+   so a click anywhere else on the picture reaches it and opens the snap. */
+.fo__preview-actions { pointer-events: none; }
+.fo__preview-actions button { pointer-events: auto; }
 /* The keyboard reaches these buttons too, and at opacity 0 a focused one
    drew nothing: opacity fades an element's outline with it. */
 .fo__preview-actions:has(:focus-visible) { opacity: 1; }

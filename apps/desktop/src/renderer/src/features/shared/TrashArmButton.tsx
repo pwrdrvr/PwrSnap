@@ -49,9 +49,6 @@ export type TrashArmButtonProps = {
    *  `.ps-trash-arm.is-armed`. */
   readonly className: string;
   readonly iconSize?: number;
-  /** Reported so a surface can hold what an armed button needs held
-   *  (the toast's countdown). */
-  readonly onArmedChange?: (armed: boolean) => void;
   readonly testId?: string;
 };
 
@@ -59,15 +56,9 @@ export function TrashArmButton({
   onConfirm,
   className,
   iconSize = 12,
-  onArmedChange,
   testId
 }: TrashArmButtonProps): React.ReactElement {
   const action = useArmedAction(onConfirm);
-  const reportRef = useRef(onArmedChange);
-  reportRef.current = onArmedChange;
-  useEffect(() => {
-    reportRef.current?.(action.armed);
-  }, [action.armed]);
   return (
     <button
       type="button"

@@ -300,6 +300,7 @@ body[data-stage="float-over"] .fo-host[data-side="right"] .fo.is-tucking { anima
   border-color: var(--accent);
   color: var(--button-text-on-accent);
 }
+.fod-peek__open:focus-visible { box-shadow: 0 0 0 4px var(--bg-app); }
 .fod-peek__img:hover .fod-peek__open-label,
 .fod-peek__open:focus-visible .fod-peek__open-label { display: inline; }
 .fod-peek__row { flex: none; display: flex; align-items: center; gap: 6px; }

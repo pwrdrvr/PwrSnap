@@ -807,7 +807,7 @@ export function TrayMenu() {
                 // it full size in the Library.
                 <img
                   src={cacheUrl(lastSnap.id, 800, "webp", lastSnap.edits_version)}
-                  alt={lastSnap === newest ? "Last snap" : "Picked snap"}
+                  alt={lastSnap === newest ? "Last snap" : `${lastSnapIsVideo ? "Recording" : "Snap"} · ${relativeTime(lastSnap.captured_at)}`}
                   className="ps-tray__last-open-img"
                   onClick={() => {
                     void dispatch("library:openInLibrary", { captureId: lastSnap.id });

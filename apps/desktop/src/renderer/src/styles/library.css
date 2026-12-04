@@ -584,6 +584,7 @@
   cursor: pointer;
 }
 .ps-tray__last-all:hover { color: var(--accent); }
+.ps-tray__last-all:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
 /* The Recent strip: the five newest snaps; a click shows that one above. */
 .ps-tray__strip {
   display: grid;

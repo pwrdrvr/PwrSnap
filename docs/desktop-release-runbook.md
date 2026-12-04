@@ -297,6 +297,41 @@ The release workflow separates preparation, signing, and publication:
    Windows installer/updater metadata, the stable `PwrSnap.Setup.exe` alias,
    and checksums.
 
+### Verify published assets
+
+The publication job compares every asset's name, size, and SHA-256 from the
+GitHub Release metadata with the files supplied by the signing jobs. It also
+compares the published notes with the tagged changelog. Use its verification
+result for routine handoff. For checks that need the actual files, use both
+retained artifacts from the successful run that published the exact tag.
+Public release downloads add to the counters, including downloads made only
+for verification. Restore the original artifacts or report the verification
+blocker if they have expired.
+
+```bash
+tag=v<version>
+run_id=<successful-release-run-id>
+mkdir -p ".local/release/$tag"
+verify_dir="$(mktemp -d ".local/release/$tag/actions.XXXXXXXX")"
+gh run download "$run_id" --repo pwrdrvr/PwrSnap \
+  --name desktop-release-macos-artifacts --name windows-installer --dir "$verify_dir"
+mac_dir="$verify_dir/desktop-release-macos-artifacts"
+win_dir="$verify_dir/windows-installer"
+mv "$win_dir/SHA256SUMS" "$win_dir/PwrSnap-windows-SHA256SUMS"
+gh api "repos/pwrdrvr/PwrSnap/releases/tags/$tag" > "$verify_dir/metadata.json"
+node scripts/check-desktop-release-metadata.mjs --tag "$tag" \
+  --notes-file "$verify_dir/expected-notes.md"
+node scripts/release/verify-published-assets.mjs "$tag" \
+  "$verify_dir/expected-notes.md" "$verify_dir/metadata.json" \
+  "$mac_dir"/dist/* "$mac_dir"/build/ffmpeg-source/* "$win_dir"/*
+```
+
+Run the notes extraction from a checkout of the release tag. If it predates
+the verifier, invoke the verifier from the current checkout with those files.
+Use the verified local DMGs and installers for signature and updater checks.
+
+### Stable asset aliases
+
 Both stable-name aliases exist so a download link never has to name a version:
 
 | Alias | Stable URL |

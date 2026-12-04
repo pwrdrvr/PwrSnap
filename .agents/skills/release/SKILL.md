@@ -366,13 +366,13 @@ On failure, inspect logs yourself:
 gh run view <run-id> --log-failed
 ```
 
-After success, verify the release and generated assets:
-
-```bash
-gh release view v<version>
-gh release download v<version> --dir .local/release/v<version>
-ls .local/release/v<version>
-```
+After success, verify the publication log reports that the published asset names,
+sizes, and SHA-256 digests match the signed Actions artifacts. Inspect the release
+with `gh release view v<version>`. For checks that need the actual bytes, follow
+the [artifact verification procedure](../../../docs/desktop-release-runbook.md#verify-published-assets).
+Use the original release run's Actions artifacts for automated verification and
+package preparation. Public asset downloads increment the release counters.
+If the original artifacts are unavailable, report what could not be verified.
 
 Expect signed/notarized universal and Apple Silicon macOS DMG/ZIP pairs,
 `PwrSnap.dmg` (universal), `PwrSnap-arm64.dmg`, and one merged `latest-mac.yml`

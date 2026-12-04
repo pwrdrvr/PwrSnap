@@ -15,6 +15,7 @@ on:
       - .github/workflows/distribution-audit.yml
       - .github/workflows/release.yml
       - scripts/release/audit-package-channels*
+      - scripts/release/verify-published-assets*
       - .agents/skills/release/**
       - docs/package-manager-release-runbook.md
 
@@ -30,8 +31,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test audit failure handling
-        run: node --test scripts/release/audit-package-channels.test.cjs
+      - name: Test audit failure handling and release asset verification
+        run: node --test scripts/release/audit-package-channels.test.cjs scripts/release/verify-published-assets.test.mjs
 
       - name: Audit public package sources and existing submissions
         env:

@@ -598,7 +598,10 @@ export async function keepBurstFrames(
       group === false
         ? false
         : s.keepSetId !== null || (group === true && chosen.length >= 2);
-    const activeSetId = shouldGroup ? (s.keepSetId ??= nanoid(16)) : null;
+    // Do not latch `s.keepSetId` until a frame actually persists: if the very
+    // first frame fails and the user narrows to 1 frame on retry, that single
+    // snap must not inherit an unused setId.
+    const candidateSetId = shouldGroup ? (s.keepSetId ?? nanoid(16)) : null;
     // One read per distinct sprite. The pointer is an optional layer: a
     // sprite that cannot be read costs that layer, never the still.
     const spriteBytes = new Map<number, Promise<Buffer | null>>();
@@ -645,7 +648,7 @@ export async function keepBurstFrames(
           ...(stampTime ? { annotations: [captureTimeLabel(frame, firstKept)] } : {}),
           ...(cursorLayer === undefined ? {} : { cursorLayer }),
           tags: ["burst"],
-          ...(activeSetId === null ? {} : { set: { setId: activeSetId, setIndex: s.keepSetNextIndex } })
+          ...(candidateSetId === null ? {} : { set: { setId: candidateSetId, setIndex: s.keepSetNextIndex } })
         });
       } catch (cause) {
         result = {
@@ -664,18 +667,22 @@ export async function keepBurstFrames(
         return result;
       }
       s.kept.add(frame.index);
-      if (activeSetId !== null) s.keepSetNextIndex += 1;
+      if (candidateSetId !== null) {
+        s.keepSetId ??= candidateSetId;
+        s.keepSetNextIndex += 1;
+      }
       captureIds.push(result.value.id);
     }
+    const finalSetId = candidateSetId !== null ? s.keepSetId : null;
     s.closing = true;
     await drainActiveExports(s);
     await closeSession(s);
-    log.info("burst kept", { burstId, kept: captureIds.length, of: s.frames.length, grouped: activeSetId !== null });
+    log.info("burst kept", { burstId, kept: captureIds.length, of: s.frames.length, grouped: finalSetId !== null });
     return {
       ok: true,
       value: {
         captureIds,
-        ...(activeSetId === null ? {} : { setId: activeSetId })
+        ...(finalSetId === null ? {} : { setId: finalSetId })
       }
     };
   })();

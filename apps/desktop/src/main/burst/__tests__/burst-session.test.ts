@@ -374,6 +374,50 @@ describe("keepBurstFrames", () => {
     expect(res2).toEqual({ ok: true, value: { captureIds: ["c1", "c2"] } });
     expect(seen2).toEqual([undefined, undefined]);
   });
+
+  test("a grouped keep that fails on frame 0 does not latch keepSetId onto a narrowed 1-frame retry", async () => {
+    const dir = makeBurstDir(2);
+    const id = openBurstSession({
+      ...dir,
+      frames: dir.reported,
+      evictedFrames: 0,
+      droppedFrames: 0,
+      sourceApp: null,
+      sourceWindowTitle: null,
+      devicePixelRatio: 1
+    });
+
+    // Attempt 1: grouped keep of 2 frames fails on the very first frame (0 persisted).
+    const first = await keepBurstFrames(
+      id,
+      [0, 1],
+      false,
+      async () => ({
+        ok: false,
+        error: { kind: "persistence", code: "disk_full", message: "disk full" }
+      }),
+      false,
+      true
+    );
+    expect(first.ok).toBe(false);
+
+    // Attempt 2: user narrows to 1 frame (BurstReview omits `group`). Must NOT carry a setId.
+    const seen: Array<unknown> = [];
+    const retry = await keepBurstFrames(
+      id,
+      [1],
+      false,
+      async (p, _a, o) => {
+        unlinkSync(p);
+        seen.push(o.set);
+        return { ok: true, value: { id: "solo-1" } as CaptureRecord };
+      },
+      false,
+      undefined
+    );
+    expect(retry).toEqual({ ok: true, value: { captureIds: ["solo-1"] } });
+    expect(seen).toEqual([undefined]);
+  });
 });
 
 describe("frame URLs", () => {

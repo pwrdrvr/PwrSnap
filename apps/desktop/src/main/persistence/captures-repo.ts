@@ -615,8 +615,11 @@ function pushSourceAppFacetClauses(
   }
 }
 
-export function listCaptures(filter: ListCapturesArgs): ListCapturesResult {
-  const db = getDb();
+export function buildListCapturesQuery(filter: ListCapturesArgs): {
+  sql: string;
+  params: Record<string, unknown>;
+  limit: number;
+} {
   const limit = Math.min(MAX_LIMIT, filter.limit ?? DEFAULT_LIMIT);
   const where: string[] = [];
   const params: Record<string, unknown> = { limit };
@@ -661,6 +664,14 @@ export function listCaptures(filter: ListCapturesArgs): ListCapturesResult {
         ${where.length > 0 ? "WHERE " + where.join(" AND ") : ""}
         ORDER BY captured_at DESC, id DESC
         LIMIT @limit`;
+
+  return { sql, params, limit };
+}
+
+export function listCaptures(filter: ListCapturesArgs): ListCapturesResult {
+  const db = getDb();
+  const collapseSets = filter.collapseSets === true;
+  const { sql, params, limit } = buildListCapturesQuery(filter);
   const rawRows = db.prepare(sql).all(params) as CaptureRow[];
   const rows = rawRows.map(rowToRecord);
   // Hydrate video metadata in one bulk query rather than N round-

@@ -125,6 +125,8 @@ export async function runBundleFilenameMaintenanceOnBoot(): Promise<BundleFilena
       const setOutcome = repairCaptureSetFromManifest(captureId, manifest);
       if (setOutcome.status === "repaired") {
         result.setRepaired += 1;
+      } else if (setOutcome.status === "repack-owed") {
+        scheduleRepack(captureId);
       } else if (setOutcome.status === "conflict") {
         result.setConflicts += 1;
       }

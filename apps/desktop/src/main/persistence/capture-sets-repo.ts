@@ -28,6 +28,9 @@ export type SetRepairOutcome =
   | { status: "unchanged" }
   /** At least one empty set column was filled from the manifest. */
   | { status: "repaired" }
+  /** The row has unpacked edits (`edits_version > bundle_edits_version`), so
+   *  the manifest is stale and must be repacked instead of restoring from it. */
+  | { status: "repack-owed" }
   /** The row and manifest hold different set values. The row was kept. */
   | { status: "conflict" };
 
@@ -69,11 +72,27 @@ export function repairCaptureSetFromManifest(
   const db = getDb();
   return db.transaction((): SetRepairOutcome => {
     const row = db
-      .prepare<[string], { set_id: string | null; set_index: number | null }>(
-        "SELECT set_id, set_index FROM captures WHERE id = ?"
+      .prepare<
+        [string],
+        {
+          set_id: string | null;
+          set_index: number | null;
+          edits_version: number;
+          bundle_edits_version: number;
+        }
+      >(
+        "SELECT set_id, set_index, edits_version, bundle_edits_version FROM captures WHERE id = ?"
       )
       .get(captureId);
     if (row === undefined) return { status: "unchanged" };
+
+    // A DB row with `edits_version > bundle_edits_version` has an unpacked
+    // mutation (such as ungrouping or detaching from a set whose debounced
+    // repack was cancelled on quit). Never resurrect the stale manifest's
+    // set_id — schedule a repack so the bundle converges to the database.
+    if (row.edits_version > row.bundle_edits_version) {
+      return { status: "repack-owed" };
+    }
 
     const setIdAgrees = row.set_id === null || row.set_id === claim.setId;
     const setIndexAgrees =
@@ -170,7 +189,7 @@ export function createCaptureSet(
 
     const setId = nanoid(16);
     const updateStmt = db.prepare(
-      "UPDATE captures SET set_id = ?, set_index = ? WHERE id = ? AND deleted_at IS NULL"
+      "UPDATE captures SET set_id = ?, set_index = ?, edits_version = edits_version + 1 WHERE id = ? AND deleted_at IS NULL"
     );
     for (const [index, id] of liveIds.entries()) {
       updateStmt.run(setId, index, id);
@@ -208,7 +227,9 @@ export function removeCaptureFromSet(captureId: string): {
       return { setId: null, remainingCount: 0, unwrappedCaptureId: null, updatedIds: [] };
     }
     const setId = row.set_id;
-    db.prepare("UPDATE captures SET set_id = NULL, set_index = NULL WHERE id = ?").run(captureId);
+    db.prepare(
+      "UPDATE captures SET set_id = NULL, set_index = NULL, edits_version = edits_version + 1 WHERE id = ?"
+    ).run(captureId);
     const updatedIds = [captureId];
     const unwrappedCaptureId = unwrapSingletonSetInTx(db, setId);
     if (unwrappedCaptureId !== null) {
@@ -244,7 +265,7 @@ export function ungroupCaptureSet(setId: string): { captureIds: string[] } {
       .all(setId);
     if (rows.length === 0) return { captureIds: [] };
     db.prepare(
-      "UPDATE captures SET set_id = NULL, set_index = NULL WHERE set_id = ? AND deleted_at IS NULL"
+      "UPDATE captures SET set_id = NULL, set_index = NULL, edits_version = edits_version + 1 WHERE set_id = ? AND deleted_at IS NULL"
     ).run(setId);
     return { captureIds: rows.map((row) => row.id) };
   })();
@@ -269,6 +290,8 @@ function unwrapSingletonSetInTx(
   if (members.length !== 1) return null;
   const sole = members[0]!;
   if (sole.deleted_at !== null) return null;
-  db.prepare("UPDATE captures SET set_id = NULL, set_index = NULL WHERE id = ?").run(sole.id);
+  db.prepare(
+    "UPDATE captures SET set_id = NULL, set_index = NULL, edits_version = edits_version + 1 WHERE id = ?"
+  ).run(sole.id);
   return sole.id;
 }

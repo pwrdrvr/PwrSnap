@@ -72,6 +72,7 @@ import { GroupFilmstrip } from "./GroupFilmstrip";
 import {
   createLibraryGroupActions,
   isCollapsedGroupRecord,
+  resolveCaptureTimelineTarget,
   useSelectedCaptureGroup
 } from "./useCaptureSet";
 import { ContextMenuChoiceRow, ContextSubmenuRow } from "./ContextSubmenu";
@@ -2614,7 +2615,14 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     activeGroupMemberRecord,
     stageRecord,
     handleCartSavedAsGroup
-  } = useSelectedCaptureGroup(selectedRecord, records, viewRef, viewDispatch, showInfoTabs);
+  } = useSelectedCaptureGroup(
+    selectedRecord,
+    viewRef,
+    viewDispatch,
+    showInfoTabs,
+    refreshLibrary,
+    retainOpenedRecord
+  );
 
   // ── Video trim range: ONE source of truth for the whole window ──────
   //
@@ -3348,7 +3356,8 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // hotkeys, Esc-to-cancel-draft).
   const prevRecordIdRef = useRef(prevRecordId);
   const nextRecordIdRef = useRef(nextRecordId);
-  const selectedRecordRef = useRef(selectedRecord);
+  const stageRecordRef = useRef(stageRecord);
+  stageRecordRef.current = stageRecord;
   // Day-grouped visible record ids + cells-per-row, read by the grid
   // arrow-key navigation in the keydown handler (refs so the single
   // listener never goes stale). The day grouping is what makes ↑/↓
@@ -3369,15 +3378,12 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   useEffect(() => {
     nextRecordIdRef.current = nextRecordId;
   }, [nextRecordId]);
-  useEffect(() => {
-    selectedRecordRef.current = selectedRecord;
-  }, [selectedRecord]);
   const renderQueue = useOptionalVideoRenderQueue();
   const renderQueueRef = useRef(renderQueue);
   renderQueueRef.current = renderQueue;
   const videoShortcutGenRef = useRef(0);
   const activeVideoShortcutRunIdRef = useRef<string | null>(null);
-  const selectedVideoId = selectedRecord?.kind === "video" ? selectedRecord.id : null;
+  const selectedVideoId = stageRecord?.kind === "video" ? stageRecord.id : null;
   const videoTrimRangeDep =
     videoTrim.range === null ? "" : `${videoTrim.range.start}|${videoTrim.range.end}`;
   const videoTrimSegmentsDep = videoSegmentsDepKey(videoTrim.exportSegments);
@@ -3401,11 +3407,11 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   }, [selectedVideoId, videoTrimRangeDep, videoTrimSegmentsDep]);
 
   useSurfaceCopyShortcuts({
-    assetKind: selectedRecord?.kind ?? null,
-    enabled: view.kind === "grid" && selectedRecord !== null,
+    assetKind: stageRecord?.kind ?? null,
+    enabled: view.kind === "grid" && stageRecord !== null,
     platform: shortcutPlatform,
     onShortcut: (shortcut) => {
-      const record = selectedRecordRef.current;
+      const record = stageRecordRef.current;
       if (record === null) return;
       if (shortcut.kind === "image") {
         if (record.kind !== "image") return;
@@ -3595,51 +3601,79 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     });
   }, []);
 
-  const jumpToCapture = useCallback((captureId: string): void => {
-    const cur = viewRef.current;
-    if (cur.kind === "focus") {
-      viewDispatch({ type: "CLOSE_FOCUS" });
-    } else if (cur.kind === "reel") {
-      viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
-    }
-    if (!dayIdGroupsRef.current.flat().includes(captureId)) {
-      activeFilterRef.current = initialLibraryFilter;
-      setActiveFilter(initialLibraryFilter);
-      setSearchQuery("");
-    }
-    // Keep the rail on Cart — you clicked a cart item to find it, not to
-    // inspect it. (Set synchronously with the selection so the inspector
-    // doesn't flip to Info for a frame.)
-    setGridActiveTab("cart");
-    viewDispatch({ type: "SELECT_IN_GRID", recordId: captureId }, { history: "replace" });
-    cartJumpTargetRef.current = captureId;
-  }, [viewDispatch]);
-
-  // Family tab ▸ a member. Fetched by id because the member may be far
-  // outside the loaded keyset window (an original from last month); the
-  // record is retained so the universe holds it, then selected in place —
-  // the grid scrolls to it, Focus/Reel switch to it.
-  const selectFamilyMember = useCallback(
+  const jumpToCapture = useCallback(
     (captureId: string): void => {
-      void (async () => {
-        const result = await dispatch("library:byId", { id: captureId });
-        if (!result.ok || result.value === null || result.value.deleted_at !== null) return;
-        retainOpenedRecord(result.value);
-        if (!dayIdGroupsRef.current.flat().includes(captureId) && familyFilterIdRef.current === null) {
+      const cur = viewRef.current;
+      if (cur.kind === "focus") {
+        viewDispatch({ type: "CLOSE_FOCUS" });
+      } else if (cur.kind === "reel") {
+        viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
+      }
+      setGridActiveTab("cart");
+      void resolveCaptureTimelineTarget(
+        captureId,
+        recordsRef,
+        retainOpenedRecord
+      ).then((target) => {
+        if (target === null) return;
+        if (!dayIdGroupsRef.current.flat().includes(target.timelineId)) {
           activeFilterRef.current = initialLibraryFilter;
           setActiveFilter(initialLibraryFilter);
           setSearchQuery("");
         }
+        // Keep the rail on Cart — you clicked a cart item to find it, not to
+        // inspect it. (Set synchronously with the selection so the inspector
+        // doesn't flip to Info for a frame.)
+        setGridActiveTab("cart");
+        if (target.memberId !== null) {
+          setActiveSetMemberId(target.memberId);
+        }
+        viewDispatch(
+          { type: "SELECT_IN_GRID", recordId: target.timelineId },
+          { history: "replace" }
+        );
+        cartJumpTargetRef.current = target.timelineId;
+      });
+    },
+    [retainOpenedRecord, setActiveSetMemberId, viewDispatch]
+  );
+
+  // Family tab ▸ a member. Fetched by id because the member may be far
+  // outside the loaded keyset window (an original from last month) or
+  // collapsed inside a group; resolved to its timeline card and retained
+  // so the universe holds it, then selected in place.
+  const selectFamilyMember = useCallback(
+    (captureId: string): void => {
+      void resolveCaptureTimelineTarget(
+        captureId,
+        recordsRef,
+        retainOpenedRecord
+      ).then((target) => {
+        if (target === null) return;
+        if (
+          !dayIdGroupsRef.current.flat().includes(target.timelineId) &&
+          familyFilterIdRef.current === null
+        ) {
+          activeFilterRef.current = initialLibraryFilter;
+          setActiveFilter(initialLibraryFilter);
+          setSearchQuery("");
+        }
+        if (target.memberId !== null) {
+          setActiveSetMemberId(target.memberId);
+        }
         if (viewRef.current.kind === "grid") {
           setGridActiveTab("family");
-          viewDispatch({ type: "SELECT_IN_GRID", recordId: captureId }, { history: "replace" });
-          cartJumpTargetRef.current = captureId;
+          viewDispatch(
+            { type: "SELECT_IN_GRID", recordId: target.timelineId },
+            { history: "replace" }
+          );
+          cartJumpTargetRef.current = target.timelineId;
         } else {
-          viewDispatch({ type: "NAVIGATE", recordId: captureId });
+          viewDispatch({ type: "NAVIGATE", recordId: target.timelineId });
         }
-      })();
+      });
     },
-    [retainOpenedRecord, viewDispatch]
+    [retainOpenedRecord, setActiveSetMemberId, viewDispatch]
   );
 
   // Family tab ▸ a family: show it in the grid.
@@ -4228,6 +4262,8 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
       visibleRecordsRef,
       viewRef,
       viewDispatch,
+      refreshLibrary,
+      retainOpenedRecord,
       runExclusiveCaptureMutation,
       holdMutationRecords,
       releaseMutationRecords,
@@ -5527,9 +5563,9 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             />
           </SurfaceVisibleContext.Provider>
         </div>
-        {showGridCopyPalette && selectedRecord !== null ? (
+        {showGridCopyPalette && stageRecord !== null ? (
           <GridCopyPalette
-            record={selectedRecord}
+            record={stageRecord}
             copyPulses={copyPulses}
             onLocate={revealCapture}
             shortcutPlatform={shortcutPlatform}

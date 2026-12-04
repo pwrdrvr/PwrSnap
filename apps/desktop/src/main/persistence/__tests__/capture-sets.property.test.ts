@@ -29,7 +29,8 @@ import type { BundleDocumentV2, BundleManifestV2, CaptureRecord, LibraryCursor }
 const mocks = vi.hoisted(() => ({
   db: null as Database.Database | null,
   dataRoot: "",
-  capturesRoot: ""
+  capturesRoot: "",
+  scheduledRepacks: [] as string[]
 }));
 
 vi.mock("../db", () => ({
@@ -54,7 +55,9 @@ vi.mock("../bundle-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../bundle-store")>();
   return {
     ...actual,
-    scheduleRepack: () => undefined
+    scheduleRepack: (captureId: string) => {
+      mocks.scheduledRepacks.push(captureId);
+    }
   };
 });
 
@@ -68,6 +71,7 @@ vi.mock("../../log", () => ({
 }));
 
 const {
+  buildListCapturesQuery,
   insertCapture,
   listCaptures,
   softDeleteCapture,
@@ -119,6 +123,7 @@ function resetDb(): Database.Database {
 }
 
 beforeEach(() => {
+  mocks.scheduledRepacks = [];
   resetDb();
 });
 
@@ -312,46 +317,26 @@ describe("Library Groups / Sets — collapse & keyset pagination property", () =
     );
   });
 
-  test("EXPLAIN QUERY PLAN uses idx_captures_recency and covering idx_captures_set_member with no temp B-tree sort", () => {
+  test("EXPLAIN QUERY PLAN of real listCaptures() SQL uses idx_captures_recency and covering idx_captures_set_member with no temp B-tree sort", () => {
     const db = mocks.db!;
-    const headPlan = db
-      .prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT c.id FROM captures c
-         WHERE c.deleted_at IS NULL
-           AND (c.set_id IS NULL OR NOT EXISTS (
-             SELECT 1 FROM captures s
-             WHERE s.set_id = c.set_id AND s.deleted_at IS NULL
-               AND (s.captured_at > c.captured_at OR (s.captured_at = c.captured_at AND s.id > c.id))
-           ))
-         ORDER BY c.captured_at DESC, c.id DESC
-         LIMIT 51`
-      )
-      .all() as Array<{ detail: string }>;
-    const headDetails = headPlan.map((r) => r.detail).join("\n");
-    expect(headDetails).toContain("idx_captures_recency");
-    expect(headDetails).toContain("COVERING INDEX idx_captures_set_member");
-    expect(headDetails).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+    const cursor = { capturedAt: "2026-11-20T12:00:05.000Z", id: "cap_005" };
+    const shapes = [
+      { label: "live head", filter: { collapseSets: true, includeDeleted: false, limit: 50 } },
+      { label: "live paged", filter: { collapseSets: true, includeDeleted: false, limit: 50, cursor } },
+      { label: "includeDeleted head", filter: { collapseSets: true, includeDeleted: true, limit: 100 } },
+      { label: "includeDeleted paged", filter: { collapseSets: true, includeDeleted: true, limit: 100, cursor } }
+    ] as const;
 
-    const pagedPlan = db
-      .prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT c.id FROM captures c
-         WHERE c.deleted_at IS NULL
-           AND (c.set_id IS NULL OR NOT EXISTS (
-             SELECT 1 FROM captures s
-             WHERE s.set_id = c.set_id AND s.deleted_at IS NULL
-               AND (s.captured_at > c.captured_at OR (s.captured_at = c.captured_at AND s.id > c.id))
-           ))
-           AND (c.captured_at, c.id) < (?, ?)
-         ORDER BY c.captured_at DESC, c.id DESC
-         LIMIT 51`
-      )
-      .all("2026-11-20T12:00:05.000Z", "cap_005") as Array<{ detail: string }>;
-    const pagedDetails = pagedPlan.map((r) => r.detail).join("\n");
-    expect(pagedDetails).toContain("idx_captures_recency");
-    expect(pagedDetails).toContain("COVERING INDEX idx_captures_set_member");
-    expect(pagedDetails).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+    for (const shape of shapes) {
+      const { sql, params } = buildListCapturesQuery(shape.filter);
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(params) as Array<{ detail: string }>;
+      const details = plan.map((r) => r.detail).join("\n");
+      expect(details, `${shape.label} must use idx_captures_recency`).toContain("idx_captures_recency");
+      expect(details, `${shape.label} must use covering idx_captures_set_member`).toContain(
+        "COVERING INDEX idx_captures_set_member"
+      );
+      expect(details, `${shape.label} must not temp-sort`).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+    }
   });
 });
 
@@ -737,5 +722,22 @@ describe("Library Groups / Sets — manifest mirroring, import & boot maintenanc
     expect(conflictRun.setRepaired).toBe(0);
     expect(conflictRun.setConflicts).toBe(1);
     expect(getCaptureById("cap_imp_1")?.set_id).toBe("set_db_authoritative");
+
+    // Ungrouping or detaching bumps `edits_version` ahead of `bundle_edits_version`.
+    // If the app quits before debounced `scheduleRepack` runs, the bundle manifest
+    // still holds the old `set_id`, and boot maintenance MUST NOT resurrect the
+    // dissolved group — it keeps SQLite NULL and schedules a repack instead.
+    mocks.db!.prepare("UPDATE captures SET set_id = ?, set_index = 0 WHERE id = ?").run(setId, "cap_imp_1");
+    mocks.scheduledRepacks = [];
+    ungroupCaptureSet(setId);
+    expect(getCaptureById("cap_imp_1")?.set_id).toBeNull();
+    expect(getCaptureById("cap_imp_2")?.set_id).toBeNull();
+
+    const afterUngroupBoot = await runBundleFilenameMaintenanceOnBoot();
+    expect(afterUngroupBoot.setRepaired).toBe(0);
+    expect(afterUngroupBoot.setConflicts).toBe(0);
+    expect(getCaptureById("cap_imp_1")?.set_id).toBeNull();
+    expect(getCaptureById("cap_imp_2")?.set_id).toBeNull();
+    expect(new Set(mocks.scheduledRepacks)).toEqual(new Set(["cap_imp_1", "cap_imp_2"]));
   });
 });

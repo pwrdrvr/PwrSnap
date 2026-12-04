@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import type { CaptureEnrichment, CaptureRecord, DraftCart } from "@pwrsnap/shared";
@@ -9,7 +9,14 @@ import { DetailRail } from "../DetailRail";
 import { GroupFilmstrip } from "../GroupFilmstrip";
 import { CartPanel } from "../CartPanel";
 import { CartProvider } from "../CartContext";
-import { resolveGroupMemberAfterRemoval } from "../useCaptureSet";
+import {
+  createLibraryGroupActions,
+  resolveCaptureTimelineTarget,
+  resolveGroupMemberAfterRemoval,
+  synthesizeCollapsedGroupRecord,
+  useSelectedCaptureGroup
+} from "../useCaptureSet";
+import type { LibraryAction, LibraryView } from "../library-view";
 
 beforeAll(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -341,5 +348,265 @@ describe("CartPanel — Save as group", () => {
     expect(dispatch).toHaveBeenCalledWith("library:createSet", { captureIds: ["cap_a", "cap_b"] });
     expect(dispatch).toHaveBeenCalledWith("cart:clear", {});
     expect(onSavedAsGroup).toHaveBeenCalledWith("set_from_cart_1");
+  });
+});
+
+describe("useSelectedCaptureGroup, resolveCaptureTimelineTarget, and createLibraryGroupActions regressions", () => {
+  test("setActiveSetMemberId before library:set resolves is preserved instead of overwritten with members[0]", async () => {
+    const members = [makeCapture("cap_g1", 0), makeCapture("cap_g2", 1), makeCapture("cap_g3", 2)];
+    const rep = synthesizeCollapsedGroupRecord(members)!;
+    let resolveSet!: (v: unknown) => void;
+    const dispatch = vi.fn((channel: string) => {
+      if (channel === "library:set") {
+        return new Promise((resolve) => {
+          resolveSet = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    });
+    (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
+      dispatch,
+      on: () => () => undefined
+    };
+
+    let latestApi!: ReturnType<typeof useSelectedCaptureGroup>;
+    function Harness({ selected }: { selected: CaptureRecord | null }) {
+      const viewRef = useRef<LibraryView>(
+        selected === null
+          ? { kind: "grid", selectedRecordId: null }
+          : { kind: "focus", selectedRecordId: selected.id, returnAnchor: { scrollTop: 0, cellId: selected.id } }
+      );
+      latestApi = useSelectedCaptureGroup(
+        selected,
+        viewRef,
+        vi.fn(),
+        vi.fn(),
+        async () => undefined,
+        vi.fn()
+      );
+      return null;
+    }
+
+    const { root: r } = mountHost();
+    await act(async () => {
+      r.render(createElement(Harness, { selected: null }));
+    });
+    // Switch to the collapsed group AND target member #2 before library:set resolves.
+    await act(async () => {
+      latestApi.setActiveSetMemberId("cap_g2");
+      r.render(createElement(Harness, { selected: rep }));
+    });
+    await act(async () => {
+      resolveSet({ ok: true, value: { setId: "set_group_test1", members } });
+    });
+    expect(latestApi.activeGroupMemberRecord?.id).toBe("cap_g2");
+  });
+
+  test("trashSetMemberById, removeSetMemberById, and ungroupSetById retain target and await refreshLibrary before navigating", async () => {
+    const members = [makeCapture("cap_g1", 0), makeCapture("cap_g2", 1), makeCapture("cap_g3", 2)];
+    const order: string[] = [];
+    let releaseRefresh!: () => void;
+    const refreshLibrary = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          order.push("refresh:start");
+          releaseRefresh = () => {
+            order.push("refresh:end");
+            resolve();
+          };
+        })
+    );
+    const retainOpenedRecord = vi.fn((rec: CaptureRecord) => order.push(`retain:${rec.id}`));
+    const viewDispatch = vi.fn((action: LibraryAction) => order.push(`dispatch:${action.type}`));
+    const dispatch = vi.fn(async () => ({ ok: true, value: {} }));
+    (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
+      dispatch,
+      on: () => () => undefined
+    };
+
+    const viewRef = {
+      current: {
+        kind: "focus",
+        selectedRecordId: "cap_g3",
+        returnAnchor: { scrollTop: 0, cellId: "cap_g3" }
+      } as LibraryView
+    };
+    const actions = createLibraryGroupActions({
+      captureSetMembersRef: { current: members },
+      activeSetMemberIdRef: { current: "cap_g1" },
+      setActiveSetMemberId: vi.fn(),
+      visibleRecordsRef: { current: [] },
+      viewRef,
+      viewDispatch,
+      refreshLibrary,
+      retainOpenedRecord,
+      runExclusiveCaptureMutation: (_key, work) => {
+        void work();
+      },
+      holdMutationRecords: vi.fn(),
+      releaseMutationRecords: vi.fn(),
+      mutateCaptures: async (_ch, ids) => ({ succeededIds: [...ids], failures: [] }),
+      navigateAfterSuccessfulDeletes: vi.fn(),
+      recordSuccessfulDelete: vi.fn(),
+      mutationFailureMessage: () => "failed",
+      setActionError: vi.fn()
+    });
+
+    const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 1. Trashing the representative member (cap_g3) must NOT navigate until refreshLibrary resolves.
+    actions.trashSetMemberById("cap_g3");
+    await flushMicrotasks();
+    expect(order).toEqual(["retain:cap_g2", "refresh:start"]);
+    expect(viewDispatch).not.toHaveBeenCalled();
+    releaseRefresh();
+    await flushMicrotasks();
+    expect(order).toEqual(["retain:cap_g2", "refresh:start", "refresh:end", "dispatch:NAVIGATE"]);
+
+    // 2. Detaching the representative member (cap_g3) awaits refreshLibrary before NAVIGATE.
+    order.length = 0;
+    actions.removeSetMemberById("cap_g3");
+    await flushMicrotasks();
+    expect(order).toEqual(["retain:cap_g2", "refresh:start"]);
+    releaseRefresh();
+    await flushMicrotasks();
+    expect(order).toEqual(["retain:cap_g2", "refresh:start", "refresh:end", "dispatch:NAVIGATE"]);
+
+    // 3. Ungrouping while viewing cap_g1 retains standalone cap_g1 and awaits refreshLibrary before NAVIGATE.
+    order.length = 0;
+    actions.ungroupSetById("set_group_test1");
+    await flushMicrotasks();
+    expect(order).toEqual(["retain:cap_g1", "refresh:start"]);
+    releaseRefresh();
+    await flushMicrotasks();
+    expect(order).toEqual(["retain:cap_g1", "refresh:start", "refresh:end", "dispatch:NAVIGATE"]);
+  });
+
+  test("resolveCaptureTimelineTarget maps collapsed preview, 4th+ member, and off-page group members to their representative", async () => {
+    const members = [
+      makeCapture("cap_1", 0),
+      makeCapture("cap_2", 1),
+      makeCapture("cap_3", 2),
+      makeCapture("cap_4", 3)
+    ];
+    const rep = synthesizeCollapsedGroupRecord(members)!;
+    const offPageMembers = [
+      { ...makeCapture("off_1", 0), set_id: "set_offpage_1" },
+      { ...makeCapture("off_2", 1), set_id: "set_offpage_1" }
+    ];
+    const dispatch = vi.fn(async (channel: string, req: { id?: string; setId?: string }) => {
+      if (channel === "library:byId" && req.id === "cap_4") return { ok: true, value: members[3] };
+      if (channel === "library:byId" && req.id === "off_1") return { ok: true, value: offPageMembers[0] };
+      if (channel === "library:set" && req.setId === "set_offpage_1") {
+        return { ok: true, value: { setId: "set_offpage_1", members: offPageMembers } };
+      }
+      return { ok: true, value: null };
+    });
+    (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
+      dispatch,
+      on: () => () => undefined
+    };
+
+    const retained: CaptureRecord[] = [];
+    const recordsRef = { current: [rep] };
+    // Preview member resolves synchronously to rep + member.
+    expect(await resolveCaptureTimelineTarget("cap_1", recordsRef, (r) => retained.push(r))).toEqual({
+      timelineId: "cap_4",
+      memberId: "cap_1"
+    });
+    // 4th member (not in 3-item preview, though here cap_4 IS rep; test cap_3 when preview truncated):
+    const repShortPreview = { ...rep, set_preview: rep.set_preview?.slice(0, 2) };
+    const dispatch3 = vi.fn(async (channel: string, req: { id?: string }) => {
+      if (channel === "library:byId" && req.id === "cap_3") return { ok: true, value: members[2] };
+      return { ok: true, value: null };
+    });
+    (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
+      dispatch: dispatch3,
+      on: () => () => undefined
+    };
+    expect(
+      await resolveCaptureTimelineTarget("cap_3", { current: [repShortPreview] }, (r) => retained.push(r))
+    ).toEqual({
+      timelineId: "cap_4",
+      memberId: "cap_3"
+    });
+
+    // Off-page group member synthesizes and retains its collapsed rep (off_2) and focuses off_1.
+    (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
+      dispatch,
+      on: () => () => undefined
+    };
+    expect(await resolveCaptureTimelineTarget("off_1", recordsRef, (r) => retained.push(r))).toEqual({
+      timelineId: "off_2",
+      memberId: "off_1"
+    });
+    expect(retained).toHaveLength(1);
+    expect(retained[0]!.id).toBe("off_2");
+    expect(retained[0]!.set_count).toBe(2);
+  });
+
+  test("handleCartSavedAsGroup selects off-page groups immediately and never hijacks selection if the user navigated away", async () => {
+    const offPageMembers = [
+      { ...makeCapture("off_1", 0), set_id: "set_offpage_2" },
+      { ...makeCapture("off_2", 1), set_id: "set_offpage_2" }
+    ];
+    let releaseRefresh!: () => void;
+    const refreshLibrary = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseRefresh = resolve;
+        })
+    );
+    const dispatch = vi.fn(async (channel: string) => {
+      if (channel === "library:set") {
+        return { ok: true, value: { setId: "set_offpage_2", members: offPageMembers } };
+      }
+      return { ok: true, value: undefined };
+    });
+    (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
+      dispatch,
+      on: () => () => undefined
+    };
+
+    const retained: CaptureRecord[] = [];
+    const viewDispatch = vi.fn();
+    const viewRef = { current: { kind: "grid", selectedRecordId: "cap_start" } as LibraryView };
+    let latestApi!: ReturnType<typeof useSelectedCaptureGroup>;
+    function Harness() {
+      latestApi = useSelectedCaptureGroup(
+        null,
+        viewRef,
+        viewDispatch,
+        vi.fn(),
+        refreshLibrary,
+        (rec) => retained.push(rec)
+      );
+      return null;
+    }
+
+    const { root: r } = mountHost();
+    await act(async () => {
+      r.render(createElement(Harness));
+    });
+
+    // Case 1: off-page Cart group is retained and selected immediately.
+    await act(async () => {
+      latestApi.handleCartSavedAsGroup("set_offpage_2");
+      releaseRefresh();
+    });
+    expect(retained.map((rec) => rec.id)).toEqual(["off_2"]);
+    expect(viewDispatch).toHaveBeenCalledWith(
+      { type: "SELECT_IN_GRID", recordId: "off_2" },
+      { history: "replace" }
+    );
+
+    // Case 2: user changes selection while refresh is in flight → no hijack.
+    viewDispatch.mockClear();
+    await act(async () => {
+      latestApi.handleCartSavedAsGroup("set_offpage_2");
+      viewRef.current = { kind: "grid", selectedRecordId: "cap_user_clicked" };
+      releaseRefresh();
+    });
+    expect(viewDispatch).not.toHaveBeenCalled();
   });
 });

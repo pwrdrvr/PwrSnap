@@ -491,6 +491,11 @@ const pwrsnapApi = {
     /** Which shape the renderer drew: the toast, or the screen-edge
      *  dock. Main drops a post for the shape it is not in. */
     mode?: "toast" | "dock";
+    /** Dock only, while the hover peek makes the window taller than the
+     *  tabs: where the stack of tabs sits inside it, CSS px. Main lays
+     *  the window around the stack so the tabs do not move. */
+    stackTop?: number;
+    stackHeight?: number;
   }): void {
     ipcRenderer.send(FLOAT_OVER_RESIZE_CHANNEL, payload);
   },

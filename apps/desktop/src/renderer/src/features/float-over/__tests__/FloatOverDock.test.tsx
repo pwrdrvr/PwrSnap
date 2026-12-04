@@ -17,6 +17,7 @@ import {
 import { FloatOver } from "../FloatOver";
 import { FloatOverHost } from "../FloatOverHost";
 import { DOCK_TUCK_COUNTDOWN_MS, FIRST_RUN_GRACE_MS } from "../float-over-dock-model";
+import { PEEK_INTENT_MS } from "../float-over-dock-peek";
 
 beforeAll(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -1180,5 +1181,99 @@ describe("FloatOverHost rail: the recent-snaps catalog", () => {
     api.library.splice(api.library.findIndex((row) => row.id === "toast_old"), 1);
     await push(api, EVENT_CHANNELS.capturesChanged, { changedIds: ["toast_old"] });
     expect(el.querySelectorAll(".fo-rail__item")).toHaveLength(2);
+  });
+});
+
+// The peek: rest on a tab and a bigger look at that snap flies out beside
+// the stack, with copy S / M / L, Open full size and Move to Trash.
+describe("FloatOverHost dock peek", () => {
+  async function dockWithTwoSnaps(): Promise<{ api: HostApi; el: HTMLDivElement }> {
+    const api = installHostApi();
+    const el = await mountHost();
+    await showSnap(api, "cap_1", "completed");
+    await showSnap(api, "cap_2", "completed");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+    await push(api, EVENT_CHANNELS.floatOverDockRoom, { above: 400, below: 400 });
+    return { api, el };
+  }
+  async function hover(target: Element): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+    });
+  }
+  const tab = (el: HTMLElement, i: number): Element => el.querySelectorAll(".fod-tab")[i]!;
+  const peek = (el: HTMLElement): HTMLElement | null =>
+    el.querySelector<HTMLElement>('[data-testid="float-over-dock-peek"]');
+
+  test("opens after the pointer rests on a tab, and the window grows around the stack", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS - 50);
+    expect(peek(el)).toBeNull();
+    await advance(60);
+    expect(peek(el)?.dataset.captureId).toBe("cap_2");
+    // The post tells main where the stack is inside the taller window.
+    const last = api.resize.mock.calls.at(-1)?.[0] as { mode: string; stackTop?: number; stackHeight?: number };
+    expect(last.mode).toBe("dock");
+    expect(last.stackHeight).toBe(2 * 54 + 6);
+    expect(last.stackTop).toBeGreaterThan(0);
+  });
+
+  test("copy M from the card copies the Med preset of that snap", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 1));
+    await advance(PEEK_INTENT_MS + 10);
+    const sizes = peek(el)!.querySelectorAll<HTMLButtonElement>(".fod-peek__size");
+    expect(Array.from(sizes, (b) => b.querySelector("b")?.textContent)).toEqual(["S", "M", "L"]);
+    await act(async () => {
+      sizes[1]!.click();
+    });
+    await flush();
+    expect(api.calls("clipboard:copy")).toEqual([{ captureId: "cap_1", preset: "med" }]);
+    expect(sizes[1]!.textContent).toBe("Copied");
+  });
+
+  test("Open full size hands the snap to the Library and takes it off the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    await act(async () => {
+      peek(el)!.querySelector<HTMLButtonElement>(".fod-peek__open")!.click();
+    });
+    await flush();
+    expect(api.calls("library:openInLibrary")).toEqual([{ captureId: "cap_2" }]);
+    expect(peek(el)).toBeNull();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+  });
+
+  test("Trash takes two clicks, then moves the snap to Trash and off the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    const trash = peek(el)!.querySelector<HTMLButtonElement>('[data-testid="float-over-dock-peek-trash"]')!;
+    await act(async () => {
+      trash.click();
+    });
+    expect(api.calls("library:delete")).toEqual([]);
+    await act(async () => {
+      trash.click();
+    });
+    await flush();
+    expect(api.calls("library:delete")).toEqual([{ id: "cap_2" }]);
+    expect(api.calls("library:purge")).toEqual([]);
+    expect(peek(el)).toBeNull();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+  });
+
+  test("a press on a tab closes the card and still opens the toast", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    expect(peek(el)).not.toBeNull();
+    await press(tab(el, 0));
+    expect(peek(el)).toBeNull();
+    expect(api.calls("float-over:open")).toEqual([{ captureId: "cap_2" }]);
   });
 });

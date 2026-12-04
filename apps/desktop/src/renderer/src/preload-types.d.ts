@@ -197,6 +197,10 @@ declare global {
         width: number;
         height: number;
         mode?: "toast" | "dock";
+        /** Dock only, while the hover peek makes the window taller than
+         *  the tabs: where the stack sits inside it, CSS px. */
+        stackTop?: number;
+        stackHeight?: number;
       }): void;
       /** Drive a drag of the float-over's screen-edge dock. */
       requestFloatOverDockDrag(phase: "start" | "move" | "end"): void;

@@ -11,12 +11,14 @@
 //   - a capture session that ends without a toast brings the dock back,
 //     unless it handed the screen to a recording.
 
+import fc from "fast-check";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const STATE_CHANNEL = "events:float-over:state";
 const RESIZE_CHANNEL = "float-over:resize";
 const REQUEST_CHANNEL = "float-over:request-state";
 const DRAG_CHANNEL = "float-over:dock-drag";
+const ROOM_CHANNEL = "events:float-over:dock-room";
 
 const WORK_AREA = { x: 0, y: 25, width: 1440, height: 875 };
 
@@ -148,6 +150,8 @@ import {
   ensureFloatOverTopmost,
   floatOverCapabilities,
   floatOverDockBounds,
+  floatOverDockRoom,
+  floatOverDockWindowBounds,
   getFloatOverState,
   releaseFloatOverDock,
   setFloatOverRecentSidebarVisible,
@@ -176,7 +180,13 @@ function stateSends(window: MockWindow): unknown[] {
     .map(([, payload]) => payload);
 }
 
-function postLayout(payload: { width: number; height: number; mode?: "toast" | "dock" }): void {
+function postLayout(payload: {
+  width: number;
+  height: number;
+  mode?: "toast" | "dock";
+  stackTop?: number;
+  stackHeight?: number;
+}): void {
   const handler = mocks.ipcHandlers.get(RESIZE_CHANNEL);
   if (handler === undefined) throw new Error("resize channel is not wired");
   handler({ sender: win().webContents }, payload);
@@ -277,6 +287,100 @@ describe("float-over dock", () => {
         floatOverDockBounds(WORK_AREA, { side: "right", topFraction: -1 }, 18, 174).y
       ).toBe(WORK_AREA.y);
     });
+  });
+
+  // The peek beside the tabs makes the dock's window taller and wider than
+  // the stack. The rule: opening or closing it never moves the tabs. The
+  // renderer keeps the card inside the room main reports, and main lays
+  // the window around the stack.
+  describe("floatOverDockWindowBounds (the peek's window)", () => {
+    const placementArb = fc.record({
+      side: fc.constantFrom("left" as const, "right" as const),
+      topFraction: fc.double({ min: -0.2, max: 1.2, noNaN: true })
+    });
+    it("puts the stack exactly where the stack alone would be", () => {
+      fc.assert(
+        fc.property(
+          placementArb,
+          fc.integer({ min: 1, max: 6 }),
+          fc.integer({ min: 18, max: 420 }),
+          fc.nat({ max: 600 }),
+          fc.nat({ max: 600 }),
+          (placement, tabs, width, wantAbove, wantBelow) => {
+            const stackHeight = tabs * 54 + (tabs - 1) * 6;
+            const room = floatOverDockRoom(WORK_AREA, placement, stackHeight);
+            // What the renderer does: never reach past the room.
+            const above = Math.min(wantAbove, room.above);
+            const below = Math.min(wantBelow, room.below);
+            const window = floatOverDockWindowBounds(WORK_AREA, placement, width, above + stackHeight + below, {
+              top: above,
+              height: stackHeight
+            });
+            const alone = floatOverDockBounds(WORK_AREA, placement, width, stackHeight);
+            expect(window.y + above).toBe(alone.y);
+            expect(window.x).toBe(alone.x);
+            expect(window.y).toBeGreaterThanOrEqual(WORK_AREA.y);
+            expect(window.y + window.height).toBeLessThanOrEqual(WORK_AREA.y + WORK_AREA.height);
+            // The room is what the work area leaves around that stack.
+            expect(room.above).toBe(alone.y - WORK_AREA.y);
+            expect(room.below).toBe(WORK_AREA.y + WORK_AREA.height - alone.y - stackHeight);
+          }
+        ),
+        { numRuns: 500 }
+      );
+    });
+
+    it("with no stack offset is the plain dock bounds", () => {
+      const placement = { side: "right" as const, topFraction: 0.3 };
+      expect(floatOverDockWindowBounds(WORK_AREA, placement, 84, 174, null)).toEqual(
+        floatOverDockBounds(WORK_AREA, placement, 84, 174)
+      );
+    });
+  });
+
+  it("grows the window around the stack for the peek, and the tabs stay put", () => {
+    const window = showToast();
+    tuckFloatOver();
+    postLayout({ width: 84, height: 174, mode: "dock" });
+    const rest = window.getBounds();
+    // Main told the renderer the room around the stack.
+    const room = window.webContents.send.mock.calls.filter((c: unknown[]) => c[0] === ROOM_CHANNEL).at(-1)?.[1];
+    expect(room).toEqual({ above: rest.y - WORK_AREA.y, below: WORK_AREA.y + WORK_AREA.height - rest.y - 174 });
+
+    postLayout({ width: 408, height: 300, mode: "dock", stackTop: 60, stackHeight: 174 });
+    const peek = window.getBounds();
+    expect(peek.y + 60).toBe(rest.y);
+    expect(peek.x + peek.width).toBe(rest.x + rest.width);
+    expect(peek.height).toBe(300);
+
+    // Closing the card puts the window back on the stack.
+    postLayout({ width: 84, height: 174, mode: "dock" });
+    expect(window.getBounds()).toEqual(rest);
+  });
+
+  it("a drag that starts with the peek's window still open moves the stack, not the window top", () => {
+    const window = showToast();
+    tuckFloatOver();
+    postLayout({ width: 84, height: 174, mode: "dock" });
+    const rest = window.getBounds();
+    postLayout({ width: 408, height: 300, mode: "dock", stackTop: 60, stackHeight: 174 });
+    mocks.cursor.x = 1400;
+    mocks.cursor.y = rest.y + 20;
+    drag("start");
+    mocks.cursor.y += 100;
+    drag("move");
+    drag("end");
+    // The card closes at the press; the stack lands 100px lower.
+    postLayout({ width: 84, height: 174, mode: "dock" });
+    expect(window.getBounds().y).toBe(rest.y + 100);
+
+    // Put the session-lifetime placement back for any later test.
+    mocks.cursor.y = rest.y + 120;
+    drag("start");
+    mocks.cursor.y = rest.y + 20;
+    drag("move");
+    drag("end");
+    expect(window.getBounds().y).toBe(rest.y);
   });
 
   it("parks the toast on a tuck and shows the dock only once the tabs are drawn", () => {

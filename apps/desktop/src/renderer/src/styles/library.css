@@ -551,6 +551,72 @@
   background: var(--bg-row-active);
 }
 .ps-tray__last-edit:active { transform: translateY(1px); }
+/* Open sits bottom-right, as on the toast's preview; Trash takes the
+   top-right corner, shown on hover (and to the keyboard). */
+.ps-tray__last-edit { top: auto; bottom: 8px; }
+.ps-tray__last-preview img.ps-tray__last-open-img { cursor: zoom-in; }
+.ps-tray__last-trash {
+  position: absolute;
+  top: 8px; right: 8px;
+  height: 24px; min-width: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg-app) 78%, transparent);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+.ps-tray__last-preview:hover .ps-tray__last-trash,
+.ps-tray__last-trash:focus-visible,
+.ps-tray__last-trash.is-armed { opacity: 1; }
+.ps-tray__last-trash.is-armed { padding: 0 8px 0 7px; }
+.ps-tray__last-trash:focus-visible { box-shadow: 0 0 0 4px var(--bg-app); }
+/* "All in Library" — the way from the five newest to the rest. */
+.ps-tray__last-all {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 0; border: 0; background: none;
+  color: var(--accent-bright);
+  font: 600 11px/1 var(--font-sans);
+  cursor: pointer;
+}
+.ps-tray__last-all:hover { color: var(--accent); }
+/* The Recent strip: the five newest snaps; a click shows that one above. */
+.ps-tray__strip {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+.ps-tray__strip-t {
+  position: relative;
+  aspect-ratio: 16 / 11;
+  padding: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1.5px solid var(--border-default);
+  background: var(--bg-input);
+  cursor: pointer;
+}
+.ps-tray__strip-t > img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.ps-tray__strip-t:hover { border-color: var(--text-secondary); }
+.ps-tray__strip-t.is-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-app), 0 0 0 3.5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.ps-tray__strip-v {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  color: var(--text-primary);
+}
+.ps-tray__hdr-btn--word {
+  width: auto;
+  padding: 0 8px 0 7px;
+  gap: 6px;
+  font: 600 11px/1 var(--font-sans);
+}
 .ps-tray__last-copy {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

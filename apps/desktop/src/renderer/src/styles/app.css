@@ -15,6 +15,7 @@
 @import "./recording-frame.css";
 @import "./permission-guide.css";
 @import "./tooltip.css";
+@import "./trash-arm.css";
 
 /* Thin, themed scrollbars on every scroll container — sidebar, grid,
    inspector rail, reel, chat transcript, settings, dropdowns, … — in

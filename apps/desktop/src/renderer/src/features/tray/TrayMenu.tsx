@@ -17,6 +17,7 @@ import { useExportStrategy } from "../shared/useExportStrategy";
 import { HoverAutoplayVideo } from "../shared/HoverAutoplayVideo";
 import { usePresetRenderMetrics } from "../shared/usePresetRenderMetrics";
 import { Kbd } from "../shared/Primitives";
+import { TrashArmButton } from "../shared/TrashArmButton";
 import { useHotkeys } from "../shared/useHotkeys";
 import { recordedAudioTracks } from "../shared/useMp4ExportAudio";
 import { VideoExportPresetsPanel } from "../shared/VideoExportPresetsPanel";
@@ -94,6 +95,9 @@ const MODES: Array<{
   // The odd fifth tile spans the full width to close the bottom row cleanly.
   { id: "timed", name: "Timed (5s)", available: true, span2: true }
 ];
+
+/** Snaps in the Recent strip, newest first. */
+const RECENT_STRIP_COUNT = 5;
 
 // presetMetrics moved to features/shared/CopyButton.tsx in Phase C.5
 // of the library three-state plan so DetailRail can use it too.
@@ -233,7 +237,17 @@ export function TrayMenu() {
   const [registrationStatus, setRegistrationStatus] =
     useState<HotkeyRegistrationStatusSnapshot | null>(null);
   const [registrationStatusRefresh, setRegistrationStatusRefresh] = useState(0);
-  const lastSnap: CaptureRecord | undefined = rows[0];
+  // The Recent strip picks which snap the section below it shows. A pick
+  // holds only while the newest snap is the one it was made under: a new
+  // capture brings the section back to the newest, without an effect.
+  const [picked, setPicked] = useState<{ id: string; newestId: string } | null>(null);
+  const newest: CaptureRecord | undefined = rows[0];
+  const pickedRow =
+    picked !== null && picked.newestId === newest?.id
+      ? rows.slice(0, RECENT_STRIP_COUNT).find((row) => row.id === picked.id)
+      : undefined;
+  const lastSnap: CaptureRecord | undefined = pickedRow ?? newest;
+  const recentStrip = rows.slice(0, RECENT_STRIP_COUNT);
   const lastSnapIsVideo = lastSnap?.kind === "video";
   const [recordingState, setRecordingState] = useState<RecordingState | null>(null);
   // Skip the image render-metrics IPC for video captures — the
@@ -556,17 +570,20 @@ export function TrayMenu() {
         </div>
         <div className="ps-tray__hdr-actions">
           <button
-            className="ps-tray__hdr-btn"
+            className="ps-tray__hdr-btn ps-tray__hdr-btn--word"
             type="button"
-            // Icon-only: the app's fast tooltip names it, with the chord.
+            // The tooltip adds the chord to the word.
             data-tip="Open Library"
             data-tip-keys={openLibraryKeys}
             onClick={() => { void dispatch("library:focus", {}); }}
           >
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M4 5a2 2 0 0 1 2-2h4l1.5 2H18a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
               <path d="M4 9h16" />
             </svg>
+            {/* Said, not just drawn: the Library is where every snap
+                goes, and a bare folder glyph did not say so. */}
+            <span className="ps-tray__hdr-word" aria-hidden="true">Library</span>
             <span className="sr-only">Open Library</span>
           </button>
           <button
@@ -614,7 +631,7 @@ export function TrayMenu() {
         <span className="ps-tray__quick-l">
           <span className="ps-tray__quick-eyebrow">Quick Capture</span>
           <span className="ps-tray__quick-sub">
-            Smart auto-mode · picks region, window, or full screen
+            Click a window, or drag to snap an area
           </span>
         </span>
         <span className="ps-tray__quick-hk">
@@ -639,7 +656,7 @@ export function TrayMenu() {
         <span className="ps-tray__quick-l">
           <span className="ps-tray__quick-eyebrow">Record Video</span>
           <span className="ps-tray__quick-sub">
-            Pick a region or window to capture as a clip
+            Click a window, or drag an area to record
           </span>
         </span>
         <span className="ps-tray__quick-hk">
@@ -753,14 +770,25 @@ export function TrayMenu() {
           <div className="ps-tray__last">
             <div className="ps-tray__last-hdr">
               <span className="ps-tray__last-eyebrow">
-                {lastSnapIsVideo ? "Last recording" : "Last snap"} · {relativeTime(lastSnap.captured_at)}
+                Recent
+                <span className="ps-tray__last-meta">
+                  {" · "}
+                  {relativeTime(lastSnap.captured_at)} · {lastSnap.width_px}×{lastSnap.height_px}
+                  {lastSnapIsVideo && lastSnap.video !== null && lastSnap.video !== undefined
+                    ? ` · ${fmtTrayDuration(lastSnap.video.durationSec)}`
+                    : ""}
+                </span>
               </span>
-              <span className="ps-tray__last-meta">
-                {lastSnap.width_px}×{lastSnap.height_px}
-                {lastSnapIsVideo && lastSnap.video !== null && lastSnap.video !== undefined
-                  ? ` · ${fmtTrayDuration(lastSnap.video.durationSec)}`
-                  : ""}
-              </span>
+              <button
+                type="button"
+                className="ps-tray__last-all"
+                onClick={() => { void dispatch("library:focus", {}); }}
+              >
+                All in Library
+                <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m9 6 6 6-6 6" />
+                </svg>
+              </button>
             </div>
             <div className="ps-tray__last-preview">
               {lastSnapIsVideo ? (
@@ -775,30 +803,79 @@ export function TrayMenu() {
                   video={lastSnap.video}
                 />
               ) : (
+                // The picture is the door, as on the toast: a click opens
+                // it full size in the Library.
                 <img
                   src={cacheUrl(lastSnap.id, 800, "webp", lastSnap.edits_version)}
-                  alt="Last snap"
+                  alt={lastSnap === newest ? "Last snap" : "Picked snap"}
+                  className="ps-tray__last-open-img"
+                  onClick={() => {
+                    void dispatch("library:openInLibrary", { captureId: lastSnap.id });
+                  }}
                 />
               )}
-              {/* Edit button — hands off to the Library window's inline
-                  editor (Focus mode + Stage), same verb the float-over
-                  toast uses for its Edit affordance. The tray popover
-                  auto-hides when the Library takes focus. */}
+              {/* Open full size — hands off to the Library window (Focus
+                  mode + Stage), the same verb as the toast's Open. Not
+                  "Edit": most people want to SEE the snap bigger. The
+                  tray popover auto-hides when the Library takes focus. */}
               <button
                 className="ps-tray__last-edit"
                 type="button"
-                title="Edit in Library"
+                data-tip="Open full size"
+                data-tip-detail="View, mark up, crop"
                 onClick={() => {
                   void dispatch("library:openInLibrary", { captureId: lastSnap.id });
                 }}
               >
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 20h9" />
-                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M15 3h6v6" />
+                  <path d="M9 21H3v-6" />
+                  <path d="M21 3l-7 7" />
+                  <path d="M3 21l7-7" />
                 </svg>
-                Edit
+                Open
               </button>
+              <TrashArmButton
+                key={lastSnap.id}
+                className="ps-tray__last-trash"
+                onConfirm={() => {
+                  setPicked(null);
+                  void dispatch("library:delete", { id: lastSnap.id });
+                }}
+                testId="tray-last-trash"
+              />
             </div>
+            {recentStrip.length > 1 ? (
+              <div className="ps-tray__strip" role="group" aria-label="Recent snaps">
+                {recentStrip.map((row) => {
+                  const current = row.id === lastSnap.id;
+                  const label = `${row.kind === "video" ? "Recording" : "Snap"} · ${relativeTime(row.captured_at)}`;
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      className={`ps-tray__strip-t${current ? " is-current" : ""}`}
+                      aria-pressed={current}
+                      aria-label={label}
+                      data-tip={label}
+                      onClick={() => {
+                        if (newest !== undefined) setPicked({ id: row.id, newestId: newest.id });
+                      }}
+                    >
+                      {row.kind === "video" ? (
+                        <span className="ps-tray__strip-v" aria-hidden="true">
+                          <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true">
+                            <path d="M7 4v16l13-8z" />
+                          </svg>
+                        </span>
+                      ) : (
+                        <img src={cacheUrl(row.id, 240, "webp", row.edits_version)} alt="" draggable={false} />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {lastSnapIsVideo && lastSnap.video !== null && lastSnap.video !== undefined ? (
               /* Video export grid — same 6-card chrome (GIF L/M/H +
                  MP4 L/M/H) the library DetailRail renders. Each card

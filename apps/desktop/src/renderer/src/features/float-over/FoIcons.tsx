@@ -15,7 +15,8 @@ type IconName =
   | "camera"
   | "tuck"
   | "more"
-  | "play";
+  | "play"
+  | "expand";
 
 const STROKE = {
   fill: "none",
@@ -115,6 +116,16 @@ const PATHS: Record<IconName, ReactElement> = {
     </>
   ),
   play: <path d="M7 4v16l13-8z" />,
+  // lucide maximize-2: "see it full size". The same glyph on the toast,
+  // the edge-tab peek and the tray, wherever a click opens the snap big.
+  expand: (
+    <>
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="M21 3l-7 7" />
+      <path d="M3 21l7-7" />
+    </>
+  ),
   camera: (
     <>
       <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />

@@ -257,6 +257,16 @@ export const EVENT_CHANNELS = {
    */
   floatOverPassThroughReset: "events:float-over:pass-through-reset",
   /**
+   * Main → float-over renderer: the room the work area leaves above and
+   * below the dock's stack of tabs, in DIP. Sent after a dock layout or
+   * a drag moves the stack. The renderer keeps the hover peek's card
+   * inside it, so the window can grow around the stack without moving
+   * the tabs.
+   *
+   * Payload: `{ above: number; below: number }`.
+   */
+  floatOverDockRoom: "events:float-over:dock-room",
+  /**
    * Main → float-over renderer: a native/global video export shortcut
    * fired while the toast was visible. The renderer owns the live trim
    * range, so it must dispatch the export instead of main falling back to

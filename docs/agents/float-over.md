@@ -82,7 +82,7 @@ and
   never be shown.
 - **The window is exactly the size of what it draws.** Transparent pixels
   still take clicks. The dock rests as an 18px sliver and widens only
-  while the pointer is over it. The one accepted exception is the rail
+  while the pointer is over it (or a peek is open, below). The one accepted exception is the rail
   beside a toast: it is only as tall as its thumbnails, capped at the
   toast's height (`--fo-rail-max`, a layout measure the host publishes
   before it measures), so with a short catalog the strip below it is
@@ -105,6 +105,27 @@ and
   14px past the right edge and 4px of tab showed. The spare strip is
   see-through, so it passes clicks like the rail's. The E2E specs
   assert where the tab lands (`dockGeometry`), not the window's width.
+- **The peek grows the window around the stack; the tabs never move.**
+  Resting on a tab for `PEEK_INTENT_MS` (350ms) flies a card out beside
+  the stack: the snap bigger, copy S / M / L, Open full size, Move to
+  Trash. Owners: the state machine and geometry in
+  [float-over-dock-peek.ts](../../apps/desktop/src/renderer/src/features/float-over/float-over-dock-peek.ts),
+  `FloatOverDock` / `FloatOverDockPeek`, and `floatOverDockWindowBounds` /
+  `floatOverDockRoom` in float-over.ts. The window then holds the stack
+  AND the card, and the dock post says where the stack sits inside it
+  (`stackTop`, `stackHeight`); main places the window so the stack lands
+  exactly where `floatOverDockBounds` puts a stack alone. The card stays
+  inside the room main reports on `floatOverDockRoom` (sent after every
+  dock layout and drag), so main never has to clamp the window, which
+  would move the tabs. A drag measures from the stack, not the window
+  top. Everything but the card and the tabs passes clicks through
+  (`.fod-peek` is in `FLOAT_OVER_SOLID`). Hover is the stack's and the
+  card's, never the window's: most of a peek-sized window is
+  see-through. Pinned by
+  [float-over-dock-peek.property.test.ts](../../apps/desktop/src/renderer/src/features/float-over/__tests__/float-over-dock-peek.property.test.ts)
+  (a pointer-and-clock model) and the peek cases in float-over-dock.test.ts
+  and FloatOverDock.test.tsx. Design: the "Snap Actions" page of the
+  PwrSnap design canvas.
 - **No native shadow on the dock.** macOS draws the shadow, with a light
   rim, around the window's whole shape, which outlined the gap between
   the tabs. `setWindowShape` turns it off for the dock and back on for
@@ -225,7 +246,7 @@ design canvas.
   snap stays on the edge tabs until explicitly dismissed.
 - **Every close onto visible tabs folds into the edge** (`is-tucking`, the
   `fo-tuck` keyframes in float-over-dock.css): the countdown, Tuck, and
-  a leave after taking the snap. A dismiss, Edit, Discard, a close with Recent captures
+  a leave after taking the snap. A dismiss, Open, Trash, Discard, a close with Recent captures
   off, tabs on the left, no dock (native Wayland) and reduced motion keep
   the plain fade. The fold is a transform on `.fo-shell`, never on
   `.fo-host__measure`: the host measures that wrapper's own box, so main

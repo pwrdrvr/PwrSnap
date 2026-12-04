@@ -193,7 +193,7 @@ type AiRunUpdatedPayload = {
 /** The parts of the float-over window that are drawn and take clicks.
  *  Everything else in it is see-through, and a click there goes to the
  *  app behind the window. */
-const FLOAT_OVER_SOLID = ".fo-shell__toast, .fo-rail, .fod-tab, .fod-more";
+const FLOAT_OVER_SOLID = ".fo-shell__toast, .fo-rail, .fod-tab, .fod-more, .fod-peek";
 
 /** What the window is showing: the toast (with the rail beside it when
  *  other snaps are waiting), or the tabs on the screen edge. */
@@ -292,6 +292,21 @@ export function FloatOverHost({
   // stale "waiting" ring) without a round trip first.
   const enrichmentsRef = useRef(new Map<string, CaptureEnrichment>());
   const [menuOpen, setMenuOpen] = useState(false);
+  // The room the work area leaves above and below the dock's stack, CSS
+  // px, from main (`floatOverDockRoom`, sent in DIP). The peek keeps its
+  // card inside it.
+  const [dockRoom, setDockRoom] = useState<{ above: number; below: number } | null>(null);
+  useEffect(
+    () =>
+      window.pwrsnapApi?.on(EVENT_CHANNELS.floatOverDockRoom, (payload) => {
+        const { above, below } = (payload ?? {}) as { above?: unknown; below?: unknown };
+        if (typeof above !== "number" || typeof below !== "number") return;
+        if (!Number.isFinite(above) || !Number.isFinite(below)) return;
+        const zoom = window.pwrsnapApi?.getZoomFactor?.() ?? 1;
+        setDockRoom({ above: Math.max(0, above / zoom), below: Math.max(0, below / zoom) });
+      }),
+    []
+  );
   // Bumped on every state event so the layout effect re-posts even when
   // the new shape measures the same as the old one. Main parks the window
   // when its shape changes and shows it again only on a post for the new
@@ -539,15 +554,35 @@ export function FloatOverHost({
       const toast = el.querySelector<HTMLElement>(".fo-shell__toast");
       if (toast !== null) el.style.setProperty("--fo-rail-max", `${toast.offsetHeight}px`);
       const rect = el.getBoundingClientRect();
+      // With the peek open the dock's box is the stack AND the card; it
+      // says where the stack is inside it, so main can place the window
+      // around the stack and the tabs stay put.
+      const dockEl = mode === "dock" ? el.querySelector<HTMLElement>(".fod") : null;
+      const stackTop = Number(dockEl?.dataset.stackTop ?? NaN);
+      const stackHeight = Number(dockEl?.dataset.stackHeight ?? NaN);
       window.pwrsnapApi?.requestFloatOverResize?.({
         width: Math.ceil(rect.width),
         height: Math.ceil(rect.height),
-        mode
+        mode,
+        ...(Number.isFinite(stackTop) && Number.isFinite(stackHeight)
+          ? { stackTop, stackHeight }
+          : {})
       });
     };
     post();
     const ro = new ResizeObserver(post);
     ro.observe(el);
+    // A peek that moves to another tab can keep the same size and move
+    // only the stack inside it; the ResizeObserver does not see that.
+    const mo =
+      typeof MutationObserver === "function"
+        ? new MutationObserver(post)
+        : null;
+    mo?.observe(el, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-stack-top", "data-stack-height"]
+    });
     // The toast on its own too: when it shrinks, a rail capped at its
     // old height holds the wrapper where it was, and only the toast's
     // own box reports the change.
@@ -579,6 +614,7 @@ export function FloatOverHost({
     armDprQuery();
     return () => {
       ro.disconnect();
+      mo?.disconnect();
       dprQuery?.removeEventListener("change", onDprChange);
     };
   }, [state.kind, mode, layoutEpoch, dockEmpty]);
@@ -1172,8 +1208,8 @@ export function FloatOverHost({
           onDragPreset: (preset: "low" | "med" | "high") => startCaptureDrag(record.id, preset)
         });
 
-    // Shared by Edit and by the preview hover row's folder button.
-    // Hand off to the Library window's inline editor (Focus mode +
+    // Shared by Open (footer), the preview's Open chip and a click on the
+    // picture. Hand off to the Library window's inline editor (Focus mode +
     // Stage), not the standalone Edit Window: `library:openInLibrary`
     // is the only "show me this capture in the Library" path there is —
     // it raises the window and tells its renderer to navigate to the
@@ -1291,7 +1327,12 @@ export function FloatOverHost({
         sidebarVisible={settings?.recording?.showRecentCaptureSidebar !== false}
         externalHover={(showRail && railHover) || menuOpen}
         onEdit={openInLibraryAndDismiss}
-        onReveal={openInLibraryAndDismiss}
+        onTrash={() => {
+          // To the Library's Trash (recoverable), not a purge. The toast
+          // closes now; the captures-changed echo finds it already gone.
+          closeToast(false);
+          void dispatch("library:delete", { id: record.id });
+        }}
       />
     );
   }
@@ -1316,8 +1357,19 @@ export function FloatOverHost({
         items={visible}
         overflowCount={overflow.length}
         side={dockSide}
+        room={dockRoom}
         onOpen={openSnap}
         onMore={() => popOverflow(overflow, null)}
+        onOpenFull={(captureId) => {
+          // A Library handoff takes the snap off the dock, as Open on the
+          // toast does. An emptied dock dismisses itself.
+          commitQueue(removeDockItem(queueRef.current, captureId));
+          void dispatch("library:openInLibrary", { captureId });
+        }}
+        onTrash={(captureId) => {
+          commitQueue(removeDockItem(queueRef.current, captureId));
+          void dispatch("library:delete", { id: captureId });
+        }}
       />
     );
   } else {

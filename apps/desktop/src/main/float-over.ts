@@ -182,6 +182,8 @@ function clearTopmostRetryTimer(): void {
 function resetFloatOverRuntimeState(): void {
   clearTopmostRetryTimer();
   singleton = null;
+  dockStack = null;
+  dockRoomSent = null;
   state = { kind: "hidden" };
   anchoredDisplayId = null;
   lastEvent = null;
@@ -361,6 +363,25 @@ function anchoredWorkAreaHeightDip(): number | null {
  * Mirrors `wireTrayResizeChannel` in tray.ts almost verbatim — same
  * pattern, just keyed on a different channel + window singleton.
  */
+/**
+ * The stack inside a dock post, converted to DIP. Absent (no peek open,
+ * or an older renderer), the whole window is the stack.
+ */
+function dockStackFromPayload(
+  payload: object,
+  zoom: number,
+  heightDip: number
+): FloatOverDockStack | null {
+  const { stackTop, stackHeight } = payload as { stackTop?: unknown; stackHeight?: unknown };
+  if (typeof stackTop !== "number" || !Number.isFinite(stackTop) || stackTop < 0) return null;
+  if (typeof stackHeight !== "number" || !Number.isFinite(stackHeight) || stackHeight <= 0) {
+    return null;
+  }
+  const top = Math.round(stackTop * zoom);
+  const height = Math.min(heightDip, Math.ceil(stackHeight * zoom));
+  return top === 0 && height === heightDip ? null : { top, height };
+}
+
 let resizeChannelWired = false;
 function wireFloatOverResizeChannel(): void {
   if (resizeChannelWired) return;
@@ -395,7 +416,7 @@ function wireFloatOverResizeChannel(): void {
     const widthDip = Math.max(1, Math.min(FLOAT_OVER_WIDTH_MAX_DIP, Math.ceil(widthCss * zoom)));
     const heightDip = Math.ceil(heightCss * zoom);
     if (mode === "dock") {
-      applyDockLayout(singleton, widthDip, heightDip);
+      applyDockLayout(singleton, widthDip, heightDip, dockStackFromPayload(payload, zoom, heightDip));
       return;
     }
     // Hard floor + ceiling, so a renderer bug can't shrink the toast to
@@ -509,7 +530,10 @@ function getOrCreate(): BrowserWindow {
   // until the new document asks, or an event sent between its subscribe
   // and its request would arrive twice.
   window.webContents.on("did-start-loading", () => {
-    if (singleton === window) rendererSubscribed = false;
+    if (singleton !== window) return;
+    rendererSubscribed = false;
+    // The new document has not heard the dock's room yet.
+    dockRoomSent = null;
   });
   // NOTE: deliberately no `zoom-changed` hook — that event is
   // mouse-wheel-only and never fires for programmatic zoom or
@@ -648,14 +672,83 @@ export function floatOverDockBounds(
   return { x: Math.round(x), y, width: w, height: h };
 }
 
+/** Where the tabs are inside the dock's window, DIP. The whole window
+ *  is the stack unless the peek beside it made the window taller. */
+export type FloatOverDockStack = { readonly top: number; readonly height: number };
+
+/**
+ * The dock's window bounds when the window holds more than the stack:
+ * the peek card beside it can reach above and below the tabs. The STACK
+ * is placed exactly where `floatOverDockBounds` puts a stack of its
+ * height, and the window is laid around it, so opening or closing the
+ * card never moves the tabs. The window is still kept inside the work
+ * area (the renderer sizes the card from the room `floatOverDockRoom`
+ * reported, so this clamp is a backstop).
+ *
+ * Pure and exported so the arithmetic is testable without a window.
+ */
+export function floatOverDockWindowBounds(
+  workArea: Electron.Rectangle,
+  placement: { side: FloatOverDockSide; topFraction: number },
+  width: number,
+  height: number,
+  stack: FloatOverDockStack | null
+): Electron.Rectangle {
+  if (stack === null) return floatOverDockBounds(workArea, placement, width, height);
+  const stackRect = floatOverDockBounds(workArea, placement, width, Math.max(1, stack.height));
+  const h = Math.min(height, workArea.height);
+  const y = Math.min(
+    Math.max(stackRect.y - Math.max(0, stack.top), workArea.y),
+    workArea.y + workArea.height - h
+  );
+  return { x: stackRect.x, y, width: stackRect.width, height: h };
+}
+
+/**
+ * The room the work area leaves above and below the dock's stack, DIP.
+ * The renderer reads it before it opens a peek, to keep the card on the
+ * screen without moving the tabs.
+ */
+export function floatOverDockRoom(
+  workArea: Electron.Rectangle,
+  placement: { side: FloatOverDockSide; topFraction: number },
+  stackHeight: number
+): { above: number; below: number } {
+  const stackRect = floatOverDockBounds(workArea, placement, 1, Math.max(1, stackHeight));
+  return {
+    above: Math.max(0, stackRect.y - workArea.y),
+    below: Math.max(0, workArea.y + workArea.height - (stackRect.y + stackRect.height))
+  };
+}
+
+/** The stack inside the window, as the last dock layout placed it. */
+let dockStack: FloatOverDockStack | null = null;
+/** The last room sent, so a layout that did not move the stack sends nothing. */
+let dockRoomSent: { above: number; below: number } | null = null;
+
+function publishDockRoom(window: BrowserWindow, workArea: Electron.Rectangle, stackHeight: number): void {
+  const room = floatOverDockRoom(workArea, dock, stackHeight);
+  if (dockRoomSent !== null && dockRoomSent.above === room.above && dockRoomSent.below === room.below) {
+    return;
+  }
+  dockRoomSent = room;
+  if (!window.isDestroyed()) window.webContents.send(EVENT_CHANNELS.floatOverDockRoom, room);
+}
+
 /**
  * Size and place the dock from the renderer's layout, and show it if a
  * tuck parked the window waiting for exactly this.
  */
-function applyDockLayout(window: BrowserWindow, widthDip: number, heightDip: number): void {
+function applyDockLayout(
+  window: BrowserWindow,
+  widthDip: number,
+  heightDip: number,
+  stack: FloatOverDockStack | null = null
+): void {
   if (!windowPlacementIsOurs()) return;
   const workArea = dockDisplay().workArea;
-  const bounds = floatOverDockBounds(workArea, dock, widthDip, Math.max(1, heightDip));
+  dockStack = stack;
+  const bounds = floatOverDockWindowBounds(workArea, dock, widthDip, Math.max(1, heightDip), stack);
   window.setBounds(bounds, false);
   // Under Electron 44, Windows will not make a window narrower than 32 DIP,
   // so the 18px sliver comes back wider than asked. The renderer pins the
@@ -664,8 +757,12 @@ function applyDockLayout(window: BrowserWindow, widthDip: number, heightDip: num
   // window hung 14px off the right of the work area with 4px of tab showing.
   const placed = window.getBounds();
   if (placed.width !== bounds.width || placed.height !== bounds.height) {
-    window.setBounds(floatOverDockBounds(workArea, dock, placed.width, placed.height), false);
+    window.setBounds(
+      floatOverDockWindowBounds(workArea, dock, placed.width, placed.height, stack),
+      false
+    );
   }
+  publishDockRoom(window, workArea, stack?.height ?? heightDip);
   setWindowShape(window, "dock");
   if (layoutPending === "dock" && !dockParked()) {
     layoutPending = null;
@@ -702,13 +799,18 @@ function wireFloatOverDockDragChannel(): void {
     const phase = (payload as { phase?: unknown } | null)?.phase;
     const cursor = screen.getCursorScreenPoint();
     const bounds = singleton.getBounds();
+    // The stack, not the window: a peek can make the window taller than
+    // the tabs (the renderer closes it at the press, but its layout post
+    // may still be on the way).
+    const stack = dockStack ?? { top: 0, height: bounds.height };
     if (phase === "start") {
-      dockDrag = { grabOffsetY: cursor.y - bounds.y };
+      dockDrag = { grabOffsetY: cursor.y - (bounds.y + stack.top) };
       return;
     }
     if (dockDrag === null) return;
     if (phase === "end") {
       dockDrag = null;
+      publishDockRoom(singleton, dockDisplay().workArea, stack.height);
       log.info("float-over dock moved", { side: dock.side, topFraction: dock.topFraction });
       return;
     }
@@ -719,14 +821,17 @@ function wireFloatOverDockDragChannel(): void {
     const side: FloatOverDockSide = cursor.x < wa.x + wa.width / 2 ? "left" : "right";
     const top = Math.min(
       Math.max(cursor.y - dockDrag.grabOffsetY, wa.y),
-      wa.y + wa.height - bounds.height
+      wa.y + wa.height - stack.height
     );
     dock.topFraction = wa.height > 0 ? (top - wa.y) / wa.height : DOCK_DEFAULT_TOP_FRACTION;
     if (side !== dock.side) {
       dock.side = side;
       broadcastState({ kind: "tucked", side });
     }
-    singleton.setBounds(floatOverDockBounds(wa, dock, bounds.width, bounds.height), false);
+    singleton.setBounds(
+      floatOverDockWindowBounds(wa, dock, bounds.width, bounds.height, dockStack),
+      false
+    );
   });
 }
 
@@ -1166,6 +1271,10 @@ function enterTucked(window: BrowserWindow): void {
   } else {
     state = { kind: "tucked" };
     if (!wasTucked) {
+      // A fresh dock: its first layout reports the room again, and no
+      // peek is open yet.
+      dockStack = null;
+      dockRoomSent = null;
       layoutPending = "dock";
       parkOffScreen(window);
     }

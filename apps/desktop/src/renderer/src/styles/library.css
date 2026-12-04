@@ -6382,3 +6382,269 @@
 .psl__video-frame-status[data-phase="failed"] {
   border-color: var(--danger-border);
 }
+
+/* =====================================================================
+   Library Groups / Sets (`set_id`) — stacked cards, inline stage strip,
+   and Group Inspector export scope toggle.
+   ===================================================================== */
+
+.psl__cell-stack {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+.psl__cell-stack-back {
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel-elevated);
+  overflow: hidden;
+  pointer-events: none;
+}
+.psl__cell-stack-back img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0.45;
+  filter: brightness(0.75);
+}
+.psl__cell-stack-back--2 {
+  inset: 2px 10px 10px 10px;
+  opacity: 0.65;
+  z-index: 1;
+}
+.psl__cell-stack-back--1 {
+  inset: 5px 6px 6px 6px;
+  opacity: 0.85;
+  z-index: 2;
+}
+.psl__cell-stack-front {
+  position: absolute;
+  inset: 9px 2px 0 2px;
+  z-index: 3;
+  border-radius: 5px 5px 0 0;
+  border: 1px solid var(--border-subtle);
+  border-bottom: none;
+  background: var(--bg-app);
+  overflow: hidden;
+  box-shadow: 0 -2px 8px color-mix(in srgb, var(--shadow-base) 45%, transparent);
+}
+.psl__cell-set-badge {
+  position: absolute;
+  top: 13px;
+  left: 7px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--psl-ov-bg);
+  border: 1px solid var(--psl-ov-border);
+  color: var(--psl-ov-fg);
+  font: 600 10px/1.1 var(--font-mono);
+  pointer-events: none;
+}
+/* When the cart checkbox is hovered/checked (top-left of cell), shift the
+   stack count badge cleanly below it so the two never collide. */
+.psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
+.psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
+  left: 34px;
+}
+
+/* Compact Reel filmstrip stacked card */
+.psl__frame--group .psl__cell-stack-back--2 {
+  inset: 1px 6px 6px 6px;
+}
+.psl__frame--group .psl__cell-stack-back--1 {
+  inset: 3px 4px 4px 4px;
+}
+.psl__frame--group .psl__cell-stack-front {
+  inset: 5px 1px 0 1px;
+}
+.psl__frame--group .psl__cell-set-badge {
+  top: 7px;
+  left: 4px;
+  padding: 1px 4px;
+  font-size: 9px;
+}
+
+/* Inline Group Filmstrip — docked below the Stage canvas in Focus & Reel,
+   and in compact mode inside DetailRail Info tab in Grid. */
+.psl__group-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  min-width: 0;
+}
+.psl__group-strip--compact {
+  padding: 0 0 10px;
+  margin-bottom: 10px;
+  border-top: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+}
+.psl__group-strip-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.psl__group-strip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 11px/1.2 var(--font-sans);
+  color: var(--text-secondary);
+}
+.psl__group-strip-pos {
+  font: 500 10px/1.2 var(--font-mono);
+  color: var(--text-muted);
+}
+.psl__group-strip-frames {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 4px;
+  min-width: 0;
+}
+.psl__group-member {
+  position: relative;
+  flex: 0 0 auto;
+  width: 84px;
+  height: 54px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+.psl__group-strip--compact .psl__group-member {
+  width: 70px;
+  height: 46px;
+}
+.psl__group-member.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.psl__group-member--alpha {
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--text-muted) 14%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--text-muted) 14%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--text-muted) 14%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--text-muted) 14%, transparent) 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+.psl__group-member-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.psl__group-member-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.psl__group-member-btn img,
+.psl__group-member-btn video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.psl__group-member-idx {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--psl-ov-bg);
+  color: var(--psl-ov-fg);
+  font: 600 9px/1.1 var(--font-mono);
+  pointer-events: none;
+}
+.psl__group-member-actions {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 100ms var(--ease-out);
+}
+.psl__group-member:hover .psl__group-member-actions,
+.psl__group-member:focus-within .psl__group-member-actions {
+  opacity: 1;
+}
+.psl__group-member-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--psl-ov-border);
+  background: var(--psl-ov-bg);
+  color: var(--psl-ov-fg);
+  cursor: pointer;
+}
+.psl__group-member-act:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.psl__group-member-act.is-danger:hover {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+.psl__group-member-act:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Group vs Single-snap export scope switcher in DetailRail footer */
+.psl__group-export-scope {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.psl__group-export-scope-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 600 11px/1 var(--font-sans);
+  cursor: pointer;
+}
+.psl__group-export-scope-btn:hover {
+  color: var(--text-primary);
+}
+.psl__group-export-scope-btn.is-on {
+  background: var(--bg-panel-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-base) 25%, transparent);
+}
+.psl__group-export-scope-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}

@@ -256,6 +256,124 @@ describe("keepBurstFrames", () => {
       })
     ).toThrow();
   });
+
+  test("grouped keep assigns one shared setId and sequential setIndex across partial-failure retries (even when 1 frame remains)", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({ min: 2, max: 6 }),
+        fc.uniqueArray(fc.nat(10), { maxLength: 5 }),
+        async (count, faults) => {
+          __resetBurstSessionsForTests();
+          const dir = makeBurstDir(count);
+          const id = openBurstSession({
+            ...dir,
+            frames: dir.reported,
+            evictedFrames: 0,
+            droppedFrames: 0,
+            sourceApp: null,
+            sourceWindowTitle: null,
+            devicePixelRatio: 1
+          });
+          const allIndexes = Array.from({ length: count }, (_, i) => i);
+          const failSet = new Set(faults);
+          let calls = 0;
+          const sets: Array<{ setId: string; setIndex: number } | undefined> = [];
+          const persist: PersistStill = async (tempPath, _app, options) => {
+            const call = calls++;
+            if (failSet.has(call)) {
+              return { ok: false, error: { kind: "persistence", code: "disk_full", message: "disk full" } };
+            }
+            unlinkSync(tempPath);
+            sets.push(options.set);
+            return { ok: true, value: { id: `cap-${sets.length}` } as CaptureRecord };
+          };
+
+          let finalSetId: string | undefined;
+          let closed = false;
+          for (let attempt = 0; attempt < 20 && !closed; attempt++) {
+            const view = getBurstSessionView(id)!;
+            const keptSet = new Set(view.keptIndexes);
+            // Mirror BurstReview retry: only unkept frames remain; if only 1
+            // remains, `group` is omitted (`undefined`) just like the UI does.
+            const remaining = allIndexes.filter((i) => !keptSet.has(i));
+            const res = await keepBurstFrames(
+              id,
+              remaining,
+              false,
+              persist,
+              false,
+              remaining.length >= 2 ? true : undefined
+            );
+            if (res.ok) {
+              closed = true;
+              finalSetId = res.value.setId;
+            }
+          }
+
+          expect(closed).toBe(true);
+          expect(typeof finalSetId).toBe("string");
+          expect(sets).toHaveLength(count);
+          expect(sets.every((s) => s !== undefined && s.setId === finalSetId)).toBe(true);
+          expect(sets.map((s) => s?.setIndex)).toEqual(allIndexes);
+        }
+      ),
+      { numRuns: 50 }
+    );
+  });
+
+  test("grouped keep with 1 still or group: false does not assign a setId", async () => {
+    const d1 = makeBurstDir(2);
+    const id1 = openBurstSession({
+      ...d1,
+      frames: d1.reported,
+      evictedFrames: 0,
+      droppedFrames: 0,
+      sourceApp: null,
+      sourceWindowTitle: null,
+      devicePixelRatio: 1
+    });
+    const seen1: Array<unknown> = [];
+    const res1 = await keepBurstFrames(
+      id1,
+      [0],
+      false,
+      async (p, _a, o) => {
+        unlinkSync(p);
+        seen1.push(o.set);
+        return { ok: true, value: { id: "c1" } as CaptureRecord };
+      },
+      false,
+      true
+    );
+    expect(res1).toEqual({ ok: true, value: { captureIds: ["c1"] } });
+    expect(seen1).toEqual([undefined]);
+
+    const d2 = makeBurstDir(2);
+    const id2 = openBurstSession({
+      ...d2,
+      frames: d2.reported,
+      evictedFrames: 0,
+      droppedFrames: 0,
+      sourceApp: null,
+      sourceWindowTitle: null,
+      devicePixelRatio: 1
+    });
+    const seen2: Array<unknown> = [];
+    const res2 = await keepBurstFrames(
+      id2,
+      [0, 1],
+      false,
+      async (p, _a, o) => {
+        unlinkSync(p);
+        seen2.push(o.set);
+        return { ok: true, value: { id: `c${seen2.length}` } as CaptureRecord };
+      },
+      false,
+      false
+    );
+    expect(res2).toEqual({ ok: true, value: { captureIds: ["c1", "c2"] } });
+    expect(seen2).toEqual([undefined, undefined]);
+  });
 });
 
 describe("frame URLs", () => {

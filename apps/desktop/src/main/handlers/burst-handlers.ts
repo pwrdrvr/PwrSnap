@@ -185,7 +185,8 @@ export function registerBurstHandlers(): void {
       !isBurstId(req.burstId) ||
       !isFrameIndexList(req.frameIndexes) ||
       typeof req.stampTime !== "boolean" ||
-      (req.pointer !== undefined && typeof req.pointer !== "boolean")
+      (req.pointer !== undefined && typeof req.pointer !== "boolean") ||
+      (req.group !== undefined && typeof req.group !== "boolean")
     ) {
       return err({ kind: "validation", code: "invalid_request", message: "burstId, frameIndexes and stampTime are required" });
     }
@@ -196,7 +197,8 @@ export function registerBurstHandlers(): void {
       req.frameIndexes,
       req.stampTime,
       (tempPath, sourceApp, options) => persistStillCapture(tempPath, sourceApp, options),
-      req.pointer ?? true
+      req.pointer ?? true,
+      req.group
     );
   });
 

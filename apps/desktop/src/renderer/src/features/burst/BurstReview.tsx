@@ -8,8 +8,9 @@
 //   - Export directly (Copy contact sheet, Copy all separate files, Zip,
 //     Save PNG, or native Drag) WITHOUT saving anything to the Library —
 //     then click Done to close cleanly;
-//   - Or Keep the chosen stills in the Library (as 1 contact sheet snap or
-//     as individual snaps) and discard everything else.
+//   - Or Keep the chosen stills in the Library (as a collapsed group by
+//     default when 2+ stills are chosen, as 1 contact sheet snap, or as
+//     individual snaps) and discard everything else.
 //
 // Keys (whole-window; popovers/menus get Escape/Tab from renderer focus hooks):
 //   ← / →          previous / next visible still (Shift extends the choice)
@@ -504,17 +505,24 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
     applyCullStep(cur, restoreAllCulled(cur.cullHistory), false);
   }, [busy, applyCullStep]);
 
-  const keep = useCallback(async (): Promise<void> => {
+  const keep = useCallback(async (asGroup?: boolean): Promise<void> => {
     if (burstId === null || busy !== null || selection.length === 0) return;
     setKeepMenuOpen(false);
     setExportOpen(false);
     setBusy("keep");
     setBanner(null);
+    const groupParam =
+      selection.length >= 2
+        ? { group: asGroup ?? true }
+        : asGroup === false
+          ? { group: false }
+          : {};
     const result = await dispatch("burst:keep", {
       burstId,
       frameIndexes: [...selection],
       stampTime: stamp,
-      pointer: withPointer
+      pointer: withPointer,
+      ...groupParam
     });
     setBusy(null);
     if (result.ok) return;
@@ -1299,15 +1307,21 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                 }
                 data-testid="burst-keep"
                 disabled={busy !== null || selection.length === 0}
-                data-tip="Keep the chosen stills as snaps in your Library and delete the rest"
+                data-tip={
+                  selection.length >= 2
+                    ? `Keep the ${selection.length} chosen stills as one stacked group in your Library and delete the rest`
+                    : "Keep the chosen still as a snap in your Library and delete the rest"
+                }
                 data-tip-keys={keepKeys}
-                onClick={() => void keep()}
+                onClick={() => void keep(selection.length >= 2 ? true : undefined)}
               >
                 {busy === "keep"
                   ? "Keeping…"
                   : busy === "keep-sheet"
                     ? "Saving sheet…"
-                    : `Keep ${selection.length} ${selection.length === 1 ? "snap" : "snaps"}`}
+                    : selection.length >= 2
+                      ? `Keep as group (${selection.length})`
+                      : `Keep ${selection.length} ${selection.length === 1 ? "snap" : "snaps"}`}
               </button>
               {selection.length >= 2 && (
                 <button
@@ -1319,7 +1333,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                   aria-haspopup="menu"
                   aria-expanded={keepMenuOpen}
                   disabled={busy !== null}
-                  data-tip="Keep as 1 contact sheet or separate snaps"
+                  data-tip="Keep as group, 1 contact sheet, or separate snaps"
                   onClick={() => {
                     setExportOpen(false);
                     setKeepMenuOpen((open) => !open);
@@ -1343,6 +1357,17 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                     role="menuitem"
                     tabIndex={-1}
                     className="ps-burst__menu-item"
+                    data-testid="burst-keep-as-group"
+                    onClick={() => void keep(true)}
+                  >
+                    <b>Keep as group</b>
+                    <span>One stacked card of {selection.length} snaps · deletes the rest</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="ps-burst__menu-item"
                     data-testid="burst-keep-as-sheet"
                     onClick={() => void keepAsSheet()}
                   >
@@ -1355,7 +1380,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
                     tabIndex={-1}
                     className="ps-burst__menu-item"
                     data-testid="burst-keep-as-snaps"
-                    onClick={() => void keep()}
+                    onClick={() => void keep(false)}
                   >
                     <b>Keep {selection.length} individual snaps</b>
                     <span>Separate snaps in your Library · deletes the rest</span>

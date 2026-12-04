@@ -20,6 +20,7 @@ export function localAgentCommandRequirement(
     case "library:listByIdsWithMetadata":
     case "library:families":
     case "library:family":
+    case "library:set":
     case "codex:enrichment":
       return { all: ["library.read"] };
 

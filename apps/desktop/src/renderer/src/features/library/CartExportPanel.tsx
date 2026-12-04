@@ -99,6 +99,8 @@ export interface CartExportPanelProps {
   readonly settling: boolean;
   /** Default file name seed (the first item's title). */
   readonly suggestedName: string | undefined;
+  /** Surface wording: "cart" (default) or "group" when mounted in the Group Inspector. */
+  readonly scopeLabel?: "cart" | "group" | undefined;
 }
 
 function plural(n: number, one: string, many: string = one + "s"): string {
@@ -213,7 +215,8 @@ export function CartExportPanel({
   captureIds,
   records,
   settling,
-  suggestedName
+  suggestedName,
+  scopeLabel = "cart"
 }: CartExportPanelProps): ReactElement {
   const [mode, setModeState] = useState<CartExportMode>(rememberedMode);
   const [layout, setLayoutState] = useState<ContactSheetLayout>(rememberedLayout);
@@ -509,7 +512,9 @@ export function CartExportPanel({
               />
               <div className="psl__sheet-pop-foot">
                 <span className="psl__sheet-pop-note">
-                  Cart order, left to right. Videos are left out.
+                  {scopeLabel === "group"
+                    ? "Group order, left to right. Videos are left out."
+                    : "Cart order, left to right. Videos are left out."}
                 </span>
                 <span className="psl__sheet-pop-save">
                   <span className="psl__sheet-field-label">Save PNG</span>
@@ -638,7 +643,11 @@ export function CartExportPanel({
 
   return (
     <div className="psl__cart-export">
-      <div className="psl__cart-export-modes" role="radiogroup" aria-label="Export the cart as">
+      <div
+        className="psl__cart-export-modes"
+        role="radiogroup"
+        aria-label={scopeLabel === "group" ? "Export the group as" : "Export the cart as"}
+      >
         {MODES.map((m) => (
           <button
             key={m.id}

@@ -103,6 +103,8 @@ type CaptureRow = {
   has_alpha: number;
   family_id: string | null;
   duplicated_from: string | null;
+  set_id: string | null;
+  set_index: number | null;
 };
 
 function rowToRecord(row: CaptureRow): CaptureRecord {
@@ -129,6 +131,8 @@ function rowToRecord(row: CaptureRow): CaptureRecord {
     has_alpha: row.has_alpha === 1,
     family_id: row.family_id,
     duplicated_from: row.duplicated_from,
+    set_id: row.set_id ?? null,
+    set_index: row.set_index ?? null,
     // video metadata is hydrated separately by the read APIs below —
     // rowToRecord is shared with insert paths where the metadata
     // doesn't exist yet, so we default to null here.
@@ -183,6 +187,9 @@ export type InsertCapture = {
   /** Duplicate lineage — see CaptureRecord.family_id. Omitted = NULL. */
   family_id?: string | null;
   duplicated_from?: string | null;
+  /** Capture set / Library group membership — see CaptureRecord.set_id. Omitted = NULL. */
+  set_id?: string | null;
+  set_index?: number | null;
 };
 
 /**
@@ -240,6 +247,8 @@ function insertCaptureInTx(
     has_alpha: input.has_alpha === true ? 1 : 0,
     family_id: input.family_id ?? null,
     duplicated_from: input.duplicated_from ?? null,
+    set_id: input.set_id ?? null,
+    set_index: input.set_index ?? null,
     legacy_composite_v2_migrated_at:
       input.bundle_path === null || input.bundle_path === undefined
         ? null
@@ -254,7 +263,7 @@ function insertCaptureInTx(
         bundle_format_version, bundle_edits_version,
         legacy_composite_v2_migrated_at,
         width_px, height_px, device_pixel_ratio,
-        byte_size, sha256, has_alpha, family_id, duplicated_from,
+        byte_size, sha256, has_alpha, family_id, duplicated_from, set_id, set_index,
         edits_version, deleted_at
       ) VALUES (
         @id, @kind, @captured_at,
@@ -263,7 +272,7 @@ function insertCaptureInTx(
         @bundle_format_version, @bundle_edits_version,
         @legacy_composite_v2_migrated_at,
         @width_px, @height_px, @device_pixel_ratio,
-        @byte_size, @sha256, @has_alpha, @family_id, @duplicated_from,
+        @byte_size, @sha256, @has_alpha, @family_id, @duplicated_from, @set_id, @set_index,
         0, NULL
       )
       RETURNING *`
@@ -494,6 +503,9 @@ export type ListCapturesArgs = {
    *  "no source app" bucket. An empty array is a no-op. */
   excludeAppBundleIds?: ReadonlyArray<string | null> | undefined;
   includeDeleted?: boolean | undefined;
+  /** Collapse live captures sharing a `set_id` into one representative row
+   *  with `set_count` and `set_preview` attached when 2+ live members exist. */
+  collapseSets?: boolean | undefined;
 };
 
 export type ListCapturesResult = {
@@ -522,8 +534,10 @@ const MAX_LIMIT = 200;
  */
 export function buildExcludeAppBundleClause(
   bundleIds: ReadonlyArray<string | null>,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  columnPrefix = ""
 ): string | null {
+  const col = `${columnPrefix}source_app_bundle_id`;
   const placeholders: string[] = [];
   let excludesNullBundle = false;
   for (const [index, bundleId] of bundleIds.entries()) {
@@ -536,12 +550,12 @@ export function buildExcludeAppBundleClause(
     params[key] = bundleId;
   }
   if (placeholders.length === 0) {
-    return excludesNullBundle ? "source_app_bundle_id IS NOT NULL" : null;
+    return excludesNullBundle ? `${col} IS NOT NULL` : null;
   }
-  const notIn = `source_app_bundle_id NOT IN (${placeholders.join(", ")})`;
+  const notIn = `${col} NOT IN (${placeholders.join(", ")})`;
   return excludesNullBundle
-    ? `(source_app_bundle_id IS NOT NULL AND ${notIn})`
-    : `(source_app_bundle_id IS NULL OR ${notIn})`;
+    ? `(${col} IS NOT NULL AND ${notIn})`
+    : `(${col} IS NULL OR ${notIn})`;
 }
 
 /**
@@ -560,8 +574,10 @@ function pushSourceAppFacetClauses(
     excludeAppBundleIds?: ReadonlyArray<string | null> | undefined;
   },
   where: string[],
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  columnPrefix = ""
 ): void {
+  const col = `${columnPrefix}source_app_bundle_id`;
   const appBundleIds =
     filter.appBundleIds !== undefined
       ? filter.appBundleIds
@@ -577,20 +593,24 @@ function pushSourceAppFacetClauses(
         continue;
       }
       const key = `appBundleId${index}`;
-      exactBundleClauses.push(`source_app_bundle_id = @${key}`);
+      exactBundleClauses.push(`${col} = @${key}`);
       params[key] = bundleId;
     }
     const bundleWhere = [
       ...exactBundleClauses,
-      ...(includesNullBundle ? ["source_app_bundle_id IS NULL"] : [])
+      ...(includesNullBundle ? [`${col} IS NULL`] : [])
     ];
     where.push(bundleWhere.length > 0 ? `(${bundleWhere.join(" OR ")})` : "0 = 1");
   } else if (filter.appBundleId !== undefined) {
-    where.push("source_app_bundle_id = @appBundleId");
+    where.push(`${col} = @appBundleId`);
     params.appBundleId = filter.appBundleId;
   }
   if (filter.excludeAppBundleIds !== undefined) {
-    const excludeClause = buildExcludeAppBundleClause(filter.excludeAppBundleIds, params);
+    const excludeClause = buildExcludeAppBundleClause(
+      filter.excludeAppBundleIds,
+      params,
+      columnPrefix
+    );
     if (excludeClause !== null) where.push(excludeClause);
   }
 }
@@ -600,19 +620,47 @@ export function listCaptures(filter: ListCapturesArgs): ListCapturesResult {
   const limit = Math.min(MAX_LIMIT, filter.limit ?? DEFAULT_LIMIT);
   const where: string[] = [];
   const params: Record<string, unknown> = { limit };
+  const collapseSets = filter.collapseSets === true;
+  const colPrefix = collapseSets ? "c." : "";
 
-  if (!filter.includeDeleted) where.push("deleted_at IS NULL");
+  if (!filter.includeDeleted) where.push(`${colPrefix}deleted_at IS NULL`);
   if (filter.cursor !== undefined) {
-    where.push("(captured_at, id) < (@cursor_at, @cursor_id)");
+    where.push(`(${colPrefix}captured_at, ${colPrefix}id) < (@cursor_at, @cursor_id)`);
     params.cursor_at = filter.cursor.capturedAt;
     params.cursor_id = filter.cursor.id;
   }
-  pushSourceAppFacetClauses(filter, where, params);
+  pushSourceAppFacetClauses(filter, where, params, colPrefix);
 
-  const sql = `SELECT * FROM captures
-    ${where.length > 0 ? "WHERE " + where.join(" AND ") : ""}
-    ORDER BY captured_at DESC, id DESC
-    LIMIT @limit`;
+  if (collapseSets) {
+    // Representative rule: among live rows matching the same filter and
+    // sharing `set_id`, only the newest by `(captured_at DESC, id DESC)`
+    // appears in the collapsed timeline. Every standalone row (`set_id IS NULL`)
+    // and every soft-deleted row (`deleted_at IS NOT NULL`) passes through
+    // untouched. Because `(captured_at, id)` is a strict total order, each
+    // live set has exactly one representative, preserving O(log N) keyset
+    // pagination against `idx_captures_recency` + `idx_captures_set_member`.
+    const subWhere: string[] = [
+      "s.set_id = c.set_id",
+      "s.deleted_at IS NULL",
+      "(s.captured_at, s.id) > (c.captured_at, c.id)"
+    ];
+    pushSourceAppFacetClauses(filter, subWhere, params, "s.");
+    where.push(
+      `(c.set_id IS NULL OR c.deleted_at IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM captures AS s WHERE ${subWhere.join(" AND ")}
+      ))`
+    );
+  }
+
+  const sql = collapseSets
+    ? `SELECT c.* FROM captures AS c
+        ${where.length > 0 ? "WHERE " + where.join(" AND ") : ""}
+        ORDER BY c.captured_at DESC, c.id DESC
+        LIMIT @limit`
+    : `SELECT * FROM captures
+        ${where.length > 0 ? "WHERE " + where.join(" AND ") : ""}
+        ORDER BY captured_at DESC, id DESC
+        LIMIT @limit`;
   const rawRows = db.prepare(sql).all(params) as CaptureRow[];
   const rows = rawRows.map(rowToRecord);
   // Hydrate video metadata in one bulk query rather than N round-
@@ -629,12 +677,94 @@ export function listCaptures(filter: ListCapturesArgs): ListCapturesResult {
       }
     }
   }
+  if (collapseSets) {
+    hydrateCollapsedSetSummaries(db, rows, filter);
+  }
   const last = rows[rows.length - 1];
   const nextCursor: LibraryCursor | null =
     rows.length === limit && last !== undefined
       ? { capturedAt: last.captured_at, id: last.id }
       : null;
   return { rows, nextCursor };
+}
+
+/**
+ * Hydrate `set_count` and up to 3 ordered `set_preview` descriptors for the
+ * collapsed live sets appearing on one page of `listCaptures` in a single
+ * batched query (using `idx_captures_set_member`). Single-member sets stay
+ * unwrapped (`set_count` and `set_preview` remain undefined).
+ */
+function hydrateCollapsedSetSummaries(
+  db: ReturnType<typeof getDb>,
+  rows: CaptureRecord[],
+  filter: ListCapturesArgs
+): void {
+  const setIds = [
+    ...new Set(
+      rows
+        .filter((row) => row.deleted_at === null && row.set_id != null)
+        .map((row) => row.set_id!)
+    )
+  ];
+  if (setIds.length === 0) return;
+
+  const params: Record<string, unknown> = {};
+  const placeholders = setIds.map((id, index) => {
+    const key = `setId${index}`;
+    params[key] = id;
+    return `@${key}`;
+  });
+  const where: string[] = [
+    "deleted_at IS NULL",
+    `set_id IN (${placeholders.join(", ")})`
+  ];
+  pushSourceAppFacetClauses(filter, where, params);
+
+  const memberRows = db
+    .prepare(
+      `SELECT id, set_id, edits_version, kind
+         FROM captures
+        WHERE ${where.join(" AND ")}
+        ORDER BY set_id ASC,
+                 COALESCE(set_index, 2147483647) ASC,
+                 captured_at ASC,
+                 id ASC`
+    )
+    .all(params) as Array<{
+      id: string;
+      set_id: string;
+      edits_version: number;
+      kind: "image" | "video";
+    }>;
+
+  const summaryBySetId = new Map<
+    string,
+    { count: number; preview: Array<{ id: string; edits_version: number; kind: "image" | "video" }> }
+  >();
+  for (const member of memberRows) {
+    let entry = summaryBySetId.get(member.set_id);
+    if (entry === undefined) {
+      entry = { count: 0, preview: [] };
+      summaryBySetId.set(member.set_id, entry);
+    }
+    entry.count += 1;
+    if (entry.preview.length < 3) {
+      entry.preview.push({
+        id: member.id,
+        edits_version: member.edits_version,
+        kind: member.kind
+      });
+    }
+  }
+
+  for (const row of rows) {
+    if (row.deleted_at !== null || row.set_id == null) continue;
+    const summary = summaryBySetId.get(row.set_id);
+    if (summary !== undefined && summary.count >= 2) {
+      row.set_count = summary.count;
+      row.set_preview = summary.preview;
+    }
+  }
 }
 
 /**

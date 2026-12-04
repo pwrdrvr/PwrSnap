@@ -48,11 +48,25 @@ picks), Box (the union box, opaque), and Separate, which saves one
 ordinary capture per pick. A set has no record kind and no bundle concept
 of its own: each item is a normal v2 bundle with its own source app, window
 title, pixel density and (for at most one item) cursor layer, cropped exactly
-as a lone pick of the same rect would be. That keeps the clipboard, editor,
-export and enrichment paths unaware that sets exist. The float-over opens on
-the first pick and the rest wait in its recent-snaps rail. Linking set
-members in the index and manifest (a `set_id` beside `family_id`) is a
-deliberate later step, not a precondition.
+as a lone pick of the same rect would be. When 2+ items are saved together
+(from Multi-pick Separate, Burst Review's default **Keep as group**, or
+Cart's **Save as group**), they share a nullable non-FK `set_id` and 0-based
+`set_index` in SQLite (migration `0040_capture_sets.sql`) and in
+`BundleManifestV2`, so `.pwrsnap` import and the boot filename maintenance
+pass recover groups if the SQLite index is rebuilt. The clipboard, editor,
+and enrichment paths stay unaware that sets exist; the float-over opens on
+the first pick and the rest wait in its recent-snaps rail. In the Library
+Grid and Reel, `library:list` (`collapseSets: true`) collapses live captures
+sharing a `set_id` into one stacked card (represented by its newest live
+member, preserving O(log N) keyset pagination via `idx_captures_recency` +
+covering `idx_captures_set_member`, with `set_count` and up to 3 ordered
+preview thumbnails). Selecting a group shows an inline member filmstrip on
+the stage to inspect, edit, detach (`library:removeFromSet`), or trash
+individual members without cluttering the main reel, and reuses
+`CartExportPanel` in `DetailRail` for Copy all, Zip, and Contact Sheet
+export. Trashing a group moves all members to Trash as one undoable batch;
+removing or trashing down to one remaining member unwraps it back into a
+plain snap (and 1-click Undo restores the group).
 
 Two things it is **not**:
 
@@ -295,10 +309,12 @@ export them directly (contact sheet copy/save/drag, multi-file clipboard
 copy/drag, or Zip) without saving anything to the Library. Exported clipboard
 files stage outside the burst temp directory (`pwrsnap-burst-clipboard`) so
 pasting survives closing the burst, and once exported, Done/closing discards
-the burst without a confirmation prompt. Keep turns the chosen stills into
-either individual ordinary snaps (each captured at its frame's own time,
-tagged `burst`, with optional removable time-label and Cursor layers) or a
-single contact sheet snap tagged `burst` and `contact-sheet`. Everything not
+the burst without a confirmation prompt. Keep defaults to **Keep as group**
+when 2+ stills are chosen (ordinary snaps tagged `burst`, linked by a shared
+`set_id` and capture-order `set_index` so they land as one stacked Library
+card), while also offering **Save as 1 contact sheet** (tagged `burst` and
+`contact-sheet`) and **Keep N individual snaps** (each captured at its
+frame's own time, with optional removable time-label and Cursor layers). Everything not
 kept is deleted, because a burst is a way to catch a moment, not a new kind
 of capture. Bursts are macOS-only (`outputs.burst` in the recording
 capabilities) until another backend can write stills.

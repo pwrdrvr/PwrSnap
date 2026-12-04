@@ -416,6 +416,11 @@ describe("capture:interactive — Separate (capture set)", () => {
       sourceApp: { bundleId: "com.example.chat", appName: "Example Chat" },
       sourceWindowTitle: null
     });
+    // Both picks share one non-empty set_id with 0-based pick order set_index.
+    expect(typeof calls[0]?.set?.setId).toBe("string");
+    expect(calls[0]?.set?.setId.length).toBeGreaterThanOrEqual(8);
+    expect(calls[0]?.set).toEqual({ setId: calls[0]!.set!.setId, setIndex: 0 });
+    expect(calls[1]?.set).toEqual({ setId: calls[0]!.set!.setId, setIndex: 1 });
 
     // The toast opens on pick #1 as soon as it is saved, before pick #2
     // is written; pick #2 is never pushed into the toast.
@@ -545,6 +550,7 @@ describe("capture:interactive — Separate (capture set)", () => {
     if (!result.ok || result.value.kind !== "snap") throw new Error("expected a snap");
     expect(result.value.set).toBeUndefined();
     expect(mocks.persistCaptureFromTempV2).toHaveBeenCalledTimes(1);
+    expect(mocks.persistCaptureFromTempV2.mock.calls[0]?.[0]?.set).toBeUndefined();
     // The 3260×1080 pt union box at the laptop's 2×: one canvas.
     expect(mocks.composites).toEqual([
       expect.objectContaining({ width: 6520, height: 2160 })

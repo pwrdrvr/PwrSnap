@@ -2,6 +2,12 @@
 // list / byId / delete; Phase 1.9 adds export.
 
 import { listCaptureFamilies, listFamilyMembers } from "../persistence/capture-families-repo";
+import {
+  createCaptureSet,
+  listSetMembers,
+  removeCaptureFromSet,
+  ungroupCaptureSet
+} from "../persistence/capture-sets-repo";
 import { BrowserWindow } from "electron";
 import {
   ok,
@@ -230,6 +236,95 @@ export function registerLibraryDataHandlers(): void {
       });
     }
     return ok({ members: listFamilyMembers(req.familyId) });
+  });
+
+  bus.register("library:set", async (req) => {
+    if (typeof req?.setId !== "string" || req.setId.length === 0 || req.setId.length > 64) {
+      return err({
+        kind: "validation",
+        code: "invalid_set_id",
+        message: "library:set requires a setId"
+      });
+    }
+    return ok({ members: listSetMembers(req.setId) });
+  });
+
+  bus.register("library:createSet", async (req) => {
+    const rawIds = req?.captureIds;
+    if (
+      !Array.isArray(rawIds) ||
+      rawIds.length < 2 ||
+      rawIds.length > 500 ||
+      !rawIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 64)
+    ) {
+      return err({
+        kind: "validation",
+        code: "invalid_capture_ids",
+        message: "library:createSet requires at least 2 capture IDs"
+      });
+    }
+    const created = createCaptureSet(rawIds);
+    if (created === null) {
+      return err({
+        kind: "validation",
+        code: "too_few_live_captures",
+        message: "At least 2 live captures are required to create a group"
+      });
+    }
+    for (const id of created.updatedIds) {
+      const record = getCaptureById(id);
+      if (record !== null && record.kind === "image" && record.bundle_path !== null) {
+        scheduleRepack(id);
+      }
+    }
+    broadcastCapturesChanged(created.updatedIds);
+    return ok({ setId: created.setId, captureIds: created.captureIds });
+  });
+
+  bus.register("library:removeFromSet", async (req) => {
+    if (typeof req?.captureId !== "string" || req.captureId.length === 0 || req.captureId.length > 64) {
+      return err({
+        kind: "validation",
+        code: "invalid_capture_id",
+        message: "library:removeFromSet requires a captureId"
+      });
+    }
+    const result = removeCaptureFromSet(req.captureId);
+    for (const id of result.updatedIds) {
+      const record = getCaptureById(id);
+      if (record !== null && record.kind === "image" && record.bundle_path !== null) {
+        scheduleRepack(id);
+      }
+    }
+    if (result.updatedIds.length > 0) {
+      broadcastCapturesChanged(result.updatedIds);
+    }
+    return ok({
+      setId: result.setId,
+      remainingCount: result.remainingCount,
+      ...(result.unwrappedCaptureId !== null ? { unwrappedCaptureId: result.unwrappedCaptureId } : {})
+    });
+  });
+
+  bus.register("library:ungroupSet", async (req) => {
+    if (typeof req?.setId !== "string" || req.setId.length === 0 || req.setId.length > 64) {
+      return err({
+        kind: "validation",
+        code: "invalid_set_id",
+        message: "library:ungroupSet requires a setId"
+      });
+    }
+    const result = ungroupCaptureSet(req.setId);
+    for (const id of result.captureIds) {
+      const record = getCaptureById(id);
+      if (record !== null && record.kind === "image" && record.bundle_path !== null) {
+        scheduleRepack(id);
+      }
+    }
+    if (result.captureIds.length > 0) {
+      broadcastCapturesChanged(result.captureIds);
+    }
+    return ok({ captureIds: result.captureIds });
   });
 
   bus.register("library:byId", async (req) => {

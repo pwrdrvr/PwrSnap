@@ -98,6 +98,11 @@ type BurstSession = {
   activeExports: Set<Promise<void>>;
   /** A keep is running: a second keep or a discard waits for it. */
   busy: Promise<unknown> | null;
+  /** Shared `set_id` minted when keeping 2+ frames as a Library group, so a
+   *  retry after a partial failure attaches remaining frames to the same set. */
+  keepSetId: string | null;
+  /** Next 0-based `set_index` to assign within `keepSetId`. */
+  keepSetNextIndex: number;
 };
 
 const sessions = new Map<string, BurstSession>();
@@ -279,7 +284,9 @@ export function openBurstSession(input: {
     exported: false,
     closing: false,
     activeExports: new Set(),
-    busy: null
+    busy: null,
+    keepSetId: null,
+    keepSetNextIndex: 0
   });
   log.info("burst session opened", { burstId: id, frames: sessions.get(id)!.frames.length });
   notify(id, "open");
@@ -551,6 +558,7 @@ export type PersistStill = (
     annotations?: Array<{ name: string; shape: Overlay }>;
     cursorLayer?: CursorLayerPlacement;
     tags: string[];
+    set?: { setId: string; setIndex: number };
   }
 ) => Promise<Result<CaptureRecord, PwrSnapError>>;
 
@@ -560,14 +568,19 @@ export type PersistStill = (
  * are skipped, so a retry after a partial failure never duplicates a snap.
  * With `withPointer`, a still whose pointer was tracked gets it as a
  * removable Cursor layer.
+ * With `group === true` (and 2+ chosen frames, or continuing an already-started
+ * grouped keep after a partial failure), all kept snaps share one `set_id`
+ * with sequential 0-based `set_index` values so they collapse into one group
+ * card in the Library.
  */
 export async function keepBurstFrames(
   burstId: string,
   frameIndexes: readonly number[],
   stampTime: boolean,
   persist: PersistStill,
-  withPointer = true
-): Promise<Result<{ captureIds: string[] }, PwrSnapError>> {
+  withPointer = true,
+  group?: boolean
+): Promise<Result<{ captureIds: string[]; setId?: string }, PwrSnapError>> {
   const s = sessions.get(burstId);
   if (s === undefined || s.closing) return { ok: false, error: { kind: "validation", code: "burst_not_found", message: "This burst has already been closed." } };
   while (s.busy !== null) await s.busy.catch(() => undefined);
@@ -579,8 +592,13 @@ export async function keepBurstFrames(
   if (chosen.length === 0) {
     return { ok: false, error: { kind: "validation", code: "nothing_selected", message: "Choose at least one frame to keep." } };
   }
-  const work = (async (): Promise<Result<{ captureIds: string[] }, PwrSnapError>> => {
+  const work = (async (): Promise<Result<{ captureIds: string[]; setId?: string }, PwrSnapError>> => {
     const firstKept = chosen[0]!.utcMs;
+    const shouldGroup =
+      group === false
+        ? false
+        : s.keepSetId !== null || (group === true && chosen.length >= 2);
+    const activeSetId = shouldGroup ? (s.keepSetId ??= nanoid(16)) : null;
     // One read per distinct sprite. The pointer is an optional layer: a
     // sprite that cannot be read costs that layer, never the still.
     const spriteBytes = new Map<number, Promise<Buffer | null>>();
@@ -626,7 +644,8 @@ export async function keepBurstFrames(
           capturedAt: new Date(Math.round(frame.utcMs)).toISOString(),
           ...(stampTime ? { annotations: [captureTimeLabel(frame, firstKept)] } : {}),
           ...(cursorLayer === undefined ? {} : { cursorLayer }),
-          tags: ["burst"]
+          tags: ["burst"],
+          ...(activeSetId === null ? {} : { set: { setId: activeSetId, setIndex: s.keepSetNextIndex } })
         });
       } catch (cause) {
         result = {
@@ -645,13 +664,20 @@ export async function keepBurstFrames(
         return result;
       }
       s.kept.add(frame.index);
+      if (activeSetId !== null) s.keepSetNextIndex += 1;
       captureIds.push(result.value.id);
     }
     s.closing = true;
     await drainActiveExports(s);
     await closeSession(s);
-    log.info("burst kept", { burstId, kept: captureIds.length, of: s.frames.length });
-    return { ok: true, value: { captureIds } };
+    log.info("burst kept", { burstId, kept: captureIds.length, of: s.frames.length, grouped: activeSetId !== null });
+    return {
+      ok: true,
+      value: {
+        captureIds,
+        ...(activeSetId === null ? {} : { setId: activeSetId })
+      }
+    };
   })();
   s.busy = work;
   try {

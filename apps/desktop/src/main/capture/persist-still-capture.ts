@@ -30,6 +30,8 @@ export type PersistStillOptions = {
   annotations?: ReadonlyArray<{ name: string; shape: Overlay }> | undefined;
   /** User tags applied right after the row exists. */
   tags?: readonly string[] | undefined;
+  /** Library group / capture set membership (`set_id` + 0-based `set_index`). */
+  set?: { setId: string; setIndex: number } | undefined;
 };
 
 export async function persistStillCapture(
@@ -57,7 +59,8 @@ export async function persistStillCapture(
         devicePixelRatio: options.devicePixelRatio,
         cursorLayer: options.cursorLayer,
         capturedAt: options.capturedAt,
-        annotations: options.annotations
+        annotations: options.annotations,
+        set: options.set
       },
       runWithCapturesDirFallback
     ));

@@ -16,6 +16,12 @@ CREATE INDEX IF NOT EXISTS idx_captures_set_member
   ON captures (set_id, deleted_at, captured_at DESC, id DESC)
   WHERE set_id IS NOT NULL;
 
+-- Display-order index for `listSetMembers` and `hydrateCollapsedSetSummaries`
+-- (`LIMIT 3` previews without temp-sorting or transferring full sets).
+CREATE INDEX IF NOT EXISTS idx_captures_set_preview
+  ON captures (set_id, deleted_at, COALESCE(set_index, 2147483647), captured_at, id)
+  WHERE set_id IS NOT NULL;
+
 -- Restore the recency-leading index (lost during 0021's table recreate) as a
 -- full-table `(captured_at DESC, id DESC)` index so both live-only and
 -- `includeDeleted: true` collapsed keyset queries seek in O(log N) without a

@@ -72,7 +72,7 @@ import { GroupFilmstrip } from "./GroupFilmstrip";
 import {
   createLibraryGroupActions,
   isCollapsedGroupRecord,
-  resolveCaptureTimelineTarget,
+  preserveRetainedSetSummary,
   useSelectedCaptureGroup
 } from "./useCaptureSet";
 import { ContextMenuChoiceRow, ContextSubmenuRow } from "./ContextSubmenu";
@@ -1928,8 +1928,9 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             changed = true;
             continue;
           }
-          next.push(replacement);
-          if (replacement !== record) changed = true;
+          const preserved = preserveRetainedSetSummary(record, replacement);
+          next.push(preserved);
+          if (preserved !== record) changed = true;
         }
         return changed ? next : prev;
       });
@@ -2614,9 +2615,11 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     activeGroupMembers,
     activeGroupMemberRecord,
     stageRecord,
-    handleCartSavedAsGroup
+    handleCartSavedAsGroup,
+    runLatestTimelineJump
   } = useSelectedCaptureGroup(
     selectedRecord,
+    recordsRef,
     viewRef,
     viewDispatch,
     showInfoTabs,
@@ -3610,12 +3613,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
       }
       setGridActiveTab("cart");
-      void resolveCaptureTimelineTarget(
-        captureId,
-        recordsRef,
-        retainOpenedRecord
-      ).then((target) => {
-        if (target === null) return;
+      void runLatestTimelineJump(captureId, (target) => {
         if (!dayIdGroupsRef.current.flat().includes(target.timelineId)) {
           activeFilterRef.current = initialLibraryFilter;
           setActiveFilter(initialLibraryFilter);
@@ -3635,7 +3633,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         cartJumpTargetRef.current = target.timelineId;
       });
     },
-    [retainOpenedRecord, setActiveSetMemberId, viewDispatch]
+    [runLatestTimelineJump, setActiveSetMemberId, viewDispatch]
   );
 
   // Family tab ▸ a member. Fetched by id because the member may be far
@@ -3644,12 +3642,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // so the universe holds it, then selected in place.
   const selectFamilyMember = useCallback(
     (captureId: string): void => {
-      void resolveCaptureTimelineTarget(
-        captureId,
-        recordsRef,
-        retainOpenedRecord
-      ).then((target) => {
-        if (target === null) return;
+      void runLatestTimelineJump(captureId, (target) => {
         if (
           !dayIdGroupsRef.current.flat().includes(target.timelineId) &&
           familyFilterIdRef.current === null
@@ -3673,7 +3666,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         }
       });
     },
-    [retainOpenedRecord, setActiveSetMemberId, viewDispatch]
+    [runLatestTimelineJump, setActiveSetMemberId, viewDispatch]
   );
 
   // Family tab ▸ a family: show it in the grid.

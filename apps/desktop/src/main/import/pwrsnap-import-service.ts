@@ -115,12 +115,17 @@ async function importPwrsnapBundleExclusive(
     if (identity.outcome !== null) return identity.outcome;
 
     const captureId = identity.captureId;
+    const captureIdChanged = captureId !== bundle.manifest.capture_id;
     // Lineage is resolved against the library now so the manifest written
     // below already says what the row will; persistImportedBundle resolves
     // it again inside its transaction and repacks if the answer moved.
     const lineageClaim = lineageClaimFromManifest(bundle.manifest, captureId);
     const lineage = resolveLineageClaim(captureId, lineageClaim);
-    const setClaim = setClaimFromManifest(bundle.manifest);
+    // A remapped duplicate copy (`captureIdChanged`) joins `family_id`, never
+    // the original capture's `set_id` (matching `capture-duplicate.ts`).
+    const setClaim = captureIdChanged
+      ? { setId: null, setIndex: null }
+      : setClaimFromManifest(bundle.manifest);
     const remapped = remapCollidingLayerIds(bundle.document, bundle.layerBytes, {
       captureId,
       contentDigest: bundle.contentDigest,
@@ -138,7 +143,6 @@ async function importPwrsnapBundleExclusive(
     const destinationStem = basename(destinationPath, ".pwrsnap");
     const pairedFilename = `${destinationStem}.png`;
     const now = new Date().toISOString();
-    const captureIdChanged = captureId !== bundle.manifest.capture_id;
     const lineageChanged =
       lineage.familyId !== (bundle.manifest.family_id ?? null) ||
       lineage.duplicatedFrom !== (bundle.manifest.duplicated_from ?? null);

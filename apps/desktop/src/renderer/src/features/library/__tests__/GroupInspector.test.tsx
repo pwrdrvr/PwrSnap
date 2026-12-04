@@ -376,8 +376,10 @@ describe("useSelectedCaptureGroup, resolveCaptureTimelineTarget, and createLibra
           ? { kind: "grid", selectedRecordId: null }
           : { kind: "focus", selectedRecordId: selected.id, returnAnchor: { scrollTop: 0, cellId: selected.id } }
       );
+      const recordsRef = useRef<CaptureRecord[]>([]);
       latestApi = useSelectedCaptureGroup(
         selected,
+        recordsRef,
         viewRef,
         vi.fn(),
         vi.fn(),
@@ -418,7 +420,18 @@ describe("useSelectedCaptureGroup, resolveCaptureTimelineTarget, and createLibra
     );
     const retainOpenedRecord = vi.fn((rec: CaptureRecord) => order.push(`retain:${rec.id}`));
     const viewDispatch = vi.fn((action: LibraryAction) => order.push(`dispatch:${action.type}`));
-    const dispatch = vi.fn(async () => ({ ok: true, value: {} }));
+    const dispatch = vi.fn(async (channel: string) => {
+      if (channel === "library:set") {
+        return { ok: true, value: { setId: "set_group_test1", members: [members[0]!, members[1]!] } };
+      }
+      if (channel === "library:removeFromSet") {
+        return { ok: true, value: { setId: "set_group_test1", remainingCount: 2 } };
+      }
+      if (channel === "library:ungroupSet") {
+        return { ok: true, value: { captureIds: ["cap_g1", "cap_g2", "cap_g3"] } };
+      }
+      return { ok: true, value: {} };
+    });
     (window as unknown as { pwrsnapApi: unknown }).pwrsnapApi = {
       dispatch,
       on: () => () => undefined
@@ -573,8 +586,10 @@ describe("useSelectedCaptureGroup, resolveCaptureTimelineTarget, and createLibra
     const viewRef = { current: { kind: "grid", selectedRecordId: "cap_start" } as LibraryView };
     let latestApi!: ReturnType<typeof useSelectedCaptureGroup>;
     function Harness() {
+      const recordsRef = useRef<CaptureRecord[]>([]);
       latestApi = useSelectedCaptureGroup(
         null,
+        recordsRef,
         viewRef,
         viewDispatch,
         vi.fn(),

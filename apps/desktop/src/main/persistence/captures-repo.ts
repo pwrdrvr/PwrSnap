@@ -701,9 +701,13 @@ export function listCaptures(filter: ListCapturesArgs): ListCapturesResult {
 
 /**
  * Hydrate `set_count` and up to 3 ordered `set_preview` descriptors for the
- * collapsed live sets appearing on one page of `listCaptures` in a single
- * batched query (using `idx_captures_set_member`). Single-member sets stay
- * unwrapped (`set_count` and `set_preview` remain undefined).
+ * collapsed live sets appearing on one page of `listCaptures`:
+ *   1. One batched `COUNT(*) GROUP BY set_id` (using `idx_captures_set_member`)
+ *      returns at most `pageSize` rows — never `pageSize × groupSize`.
+ *   2. For each multi-member set (`count >= 2`), a `LIMIT 3` seek against
+ *      `idx_captures_set_preview` fetches only the 3 cover/stack thumbnails in
+ *      display order with zero temp B-tree sort.
+ * Single-member sets stay unwrapped (`set_count` and `set_preview` undefined).
  */
 function hydrateCollapsedSetSummaries(
   db: ReturnType<typeof getDb>,
@@ -719,61 +723,76 @@ function hydrateCollapsedSetSummaries(
   ];
   if (setIds.length === 0) return;
 
-  const params: Record<string, unknown> = {};
+  const countParams: Record<string, unknown> = {};
   const placeholders = setIds.map((id, index) => {
     const key = `setId${index}`;
-    params[key] = id;
+    countParams[key] = id;
     return `@${key}`;
   });
-  const where: string[] = [
+  const countWhere: string[] = [
     "deleted_at IS NULL",
     `set_id IN (${placeholders.join(", ")})`
   ];
-  pushSourceAppFacetClauses(filter, where, params);
+  pushSourceAppFacetClauses(filter, countWhere, countParams);
 
-  const memberRows = db
+  const countRows = db
     .prepare(
-      `SELECT id, set_id, edits_version, kind
+      `SELECT set_id, COUNT(*) AS cnt
          FROM captures
-        WHERE ${where.join(" AND ")}
-        ORDER BY set_id ASC,
-                 COALESCE(set_index, 2147483647) ASC,
-                 captured_at ASC,
-                 id ASC`
+        WHERE ${countWhere.join(" AND ")}
+        GROUP BY set_id`
     )
-    .all(params) as Array<{
+    .all(countParams) as Array<{ set_id: string; cnt: number }>;
+
+  const countBySetId = new Map<string, number>();
+  for (const entry of countRows) {
+    if (entry.cnt >= 2) {
+      countBySetId.set(entry.set_id, entry.cnt);
+    }
+  }
+  if (countBySetId.size === 0) return;
+
+  const previewBaseParams: Record<string, unknown> = {};
+  const previewWhere: string[] = ["set_id = @setId", "deleted_at IS NULL"];
+  pushSourceAppFacetClauses(filter, previewWhere, previewBaseParams);
+  const previewStmt = db.prepare(
+    `SELECT id, edits_version, kind, has_alpha
+       FROM captures
+      WHERE ${previewWhere.join(" AND ")}
+      ORDER BY COALESCE(set_index, 2147483647) ASC,
+               captured_at ASC,
+               id ASC
+      LIMIT 3`
+  );
+
+  const previewBySetId = new Map<
+    string,
+    Array<{ id: string; edits_version: number; kind: "image" | "video"; has_alpha: boolean }>
+  >();
+  for (const setId of countBySetId.keys()) {
+    const previewRows = previewStmt.all({ ...previewBaseParams, setId }) as Array<{
       id: string;
-      set_id: string;
       edits_version: number;
       kind: "image" | "video";
+      has_alpha: number;
     }>;
-
-  const summaryBySetId = new Map<
-    string,
-    { count: number; preview: Array<{ id: string; edits_version: number; kind: "image" | "video" }> }
-  >();
-  for (const member of memberRows) {
-    let entry = summaryBySetId.get(member.set_id);
-    if (entry === undefined) {
-      entry = { count: 0, preview: [] };
-      summaryBySetId.set(member.set_id, entry);
-    }
-    entry.count += 1;
-    if (entry.preview.length < 3) {
-      entry.preview.push({
+    previewBySetId.set(
+      setId,
+      previewRows.map((member) => ({
         id: member.id,
         edits_version: member.edits_version,
-        kind: member.kind
-      });
-    }
+        kind: member.kind,
+        has_alpha: member.has_alpha === 1
+      }))
+    );
   }
 
   for (const row of rows) {
     if (row.deleted_at !== null || row.set_id == null) continue;
-    const summary = summaryBySetId.get(row.set_id);
-    if (summary !== undefined && summary.count >= 2) {
-      row.set_count = summary.count;
-      row.set_preview = summary.preview;
+    const count = countBySetId.get(row.set_id);
+    if (count !== undefined && count >= 2) {
+      row.set_count = count;
+      row.set_preview = previewBySetId.get(row.set_id) ?? [];
     }
   }
 }

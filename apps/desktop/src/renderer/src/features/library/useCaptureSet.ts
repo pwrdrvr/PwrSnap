@@ -79,18 +79,39 @@ export function useCaptureSet(setId: string | null): CaptureSetState {
       return;
     }
     let alive = true;
-    let seq = 0;
+    let inFlight = false;
+    let queued = false;
 
     const load = (): void => {
-      const token = ++seq;
-      void dispatch("library:set", { setId }).then((result) => {
-        if (!alive || token !== seq) return;
-        if (result.ok) {
-          setState({ setId, members: result.value.members, loading: false });
-        } else {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      void dispatch("library:set", { setId }).then(
+        (result) => {
+          inFlight = false;
+          if (!alive) return;
+          if (result.ok) {
+            setState({ setId, members: result.value.members, loading: false });
+          } else {
+            setState((prev) => ({ ...prev, setId, loading: false }));
+          }
+          if (queued) {
+            queued = false;
+            load();
+          }
+        },
+        () => {
+          inFlight = false;
+          if (!alive) return;
           setState((prev) => ({ ...prev, setId, loading: false }));
+          if (queued) {
+            queued = false;
+            load();
+          }
         }
-      });
+      );
     };
 
     setState((prev) => ({
@@ -210,6 +231,64 @@ export async function resolveCaptureTimelineTarget(
 }
 
 /**
+ * Latest-wins coordinator for asynchronous timeline jumps (Cart jump and
+ * Family member selection). When a newer jump starts while an earlier
+ * `library:byId` / `library:set` lookup is still in flight, the stale jump
+ * neither retains its off-page record nor invokes `onResolved`.
+ */
+export function createLatestTimelineJumpRunner(
+  recordsRef: RefObject<readonly CaptureRecord[]>,
+  retainOpenedRecord: (record: CaptureRecord) => void
+) {
+  let latestSeq = 0;
+  return {
+    run: (
+      captureId: string,
+      onResolved: (target: { timelineId: string; memberId: string | null }) => void
+    ): Promise<boolean> => {
+      const token = ++latestSeq;
+      return resolveCaptureTimelineTarget(captureId, recordsRef, (record) => {
+        if (token === latestSeq) {
+          retainOpenedRecord(record);
+        }
+      }).then((target) => {
+        if (token !== latestSeq || target === null) return false;
+        onResolved(target);
+        return true;
+      });
+    },
+    cancel: (): void => {
+      latestSeq += 1;
+    }
+  };
+}
+
+/**
+ * Preserve collapsed-group metadata (`set_count` / `set_preview`) when
+ * `revalidateOpenedRecords` refreshes an off-page representative via
+ * `library:byId` (which returns a raw row without collapsed-set aggregates).
+ */
+export function preserveRetainedSetSummary(
+  previous: CaptureRecord,
+  refreshed: CaptureRecord
+): CaptureRecord {
+  if (
+    refreshed.set_id !== null &&
+    refreshed.set_id === previous.set_id &&
+    previous.set_count !== undefined &&
+    previous.set_count >= 2 &&
+    refreshed.set_count === undefined
+  ) {
+    return {
+      ...refreshed,
+      set_count: previous.set_count,
+      ...(previous.set_preview !== undefined ? { set_preview: previous.set_preview } : {})
+    };
+  }
+  return refreshed;
+}
+
+/**
  * Tracks the active collapsed group (`set_id`) and active member for a
  * selected Library timeline record, plus selecting a newly saved Cart group.
  * Kept outside `useLibraryController` to keep Library's V8 bytecode compact
@@ -217,6 +296,7 @@ export async function resolveCaptureTimelineTarget(
  */
 export function useSelectedCaptureGroup(
   selectedRecord: CaptureRecord | null,
+  recordsRef: RefObject<readonly CaptureRecord[]>,
   viewRef: RefObject<LibraryView>,
   viewDispatch: (action: LibraryAction, options?: { history?: "push" | "replace" }) => void,
   onShowInfo: () => void,
@@ -265,6 +345,11 @@ export function useSelectedCaptureGroup(
     return activeGroupMembers[0] ?? null;
   }, [activeGroupMembers, activeSetMemberId]);
 
+  const timelineJumpRunner = useMemo(
+    () => createLatestTimelineJumpRunner(recordsRef, retainOpenedRecord),
+    [recordsRef, retainOpenedRecord]
+  );
+
   const handleCartSavedAsGroup = useCallback(
     (setId: string): void => {
       onShowInfo();
@@ -282,11 +367,12 @@ export function useSelectedCaptureGroup(
         if (rep === null) return;
         // Retain covers off-page Cart groups; on-page groups dedupe in
         // `mergeOpenedLiveRecords` against the refreshed head list.
+        timelineJumpRunner.cancel();
         retainOpenedRecord(rep);
         selectTimelineRecord(viewRef, viewDispatch, rep.id);
       })();
     },
-    [onShowInfo, refreshLibrary, retainOpenedRecord, viewRef, viewDispatch]
+    [onShowInfo, refreshLibrary, retainOpenedRecord, timelineJumpRunner, viewRef, viewDispatch]
   );
 
   return {
@@ -297,7 +383,8 @@ export function useSelectedCaptureGroup(
     activeGroupMembers,
     activeGroupMemberRecord,
     stageRecord: activeGroupMemberRecord ?? selectedRecord,
-    handleCartSavedAsGroup
+    handleCartSavedAsGroup,
+    runLatestTimelineJump: timelineJumpRunner.run
   };
 }
 
@@ -384,34 +471,64 @@ export function createLibraryGroupActions(deps: GroupActionDeps) {
     });
   }
 
-  function trashSetMemberById(memberId: string): void {
-    const membersAtStart = deps.captureSetMembersRef.current;
-    const nextMemberId = resolveGroupMemberAfterRemoval(
+  function pickSurvivingMemberId(
+    membersAtStart: readonly CaptureRecord[],
+    removedId: string,
+    surviving: readonly CaptureRecord[]
+  ): string | null {
+    if (surviving.length < 2) return null;
+    const preferred = resolveGroupMemberAfterRemoval(
       membersAtStart,
-      memberId,
+      removedId,
       deps.activeSetMemberIdRef.current
     );
-    const surviving = membersAtStart.filter((member) => member.id !== memberId);
-    const nextRepresentative = synthesizeCollapsedGroupRecord(surviving);
+    if (preferred !== null && surviving.some((member) => member.id === preferred)) {
+      return preferred;
+    }
+    return surviving[0]?.id ?? null;
+  }
 
+  function trashSetMemberById(memberId: string): void {
     deps.runExclusiveCaptureMutation(`delete-member:${memberId}`, async () => {
+      // Read live state and query authoritative surviving members INSIDE the
+      // serial queue so rapid back-to-back deletes never compute the next
+      // representative from a stale pre-queue snapshot.
+      const membersAtStart = deps.captureSetMembersRef.current;
+      const targetSetId =
+        membersAtStart.find((member) => member.id === memberId)?.set_id ?? null;
       const visibleIdsAtStart = deps.visibleRecordsRef.current.map((record) => record.id);
       deps.holdMutationRecords([memberId]);
       try {
         const outcome = await deps.mutateCaptures("library:delete", [memberId]);
         if (outcome.succeededIds.length > 0) {
-          if (
-            deps.viewRef.current.selectedRecordId === memberId &&
-            nextRepresentative !== null
+          let surviving: CaptureRecord[] = [];
+          if (targetSetId !== null) {
+            const setRes = await dispatch("library:set", { setId: targetSetId });
+            surviving = setRes.ok
+              ? setRes.value.members
+              : membersAtStart.filter((member) => member.id !== memberId);
+          }
+          const nextRepresentative = synthesizeCollapsedGroupRecord(surviving);
+          const nextMemberId = pickSurvivingMemberId(membersAtStart, memberId, surviving);
+
+          if (deps.viewRef.current.selectedRecordId === memberId) {
+            if (nextRepresentative !== null) {
+              // Retain + await refresh BEFORE switching `selectedRecordId` so
+              // `nextRepresentative.id` is already in `universeRecords` and
+              // Focus mode never bails back to Grid on a transient null lookup.
+              deps.retainOpenedRecord(nextRepresentative);
+              await deps.refreshLibrary();
+              selectTimelineRecord(deps.viewRef, deps.viewDispatch, nextRepresentative.id);
+            } else {
+              await deps.refreshLibrary();
+              deps.navigateAfterSuccessfulDeletes(outcome.succeededIds, visibleIdsAtStart);
+            }
+          } else if (
+            nextRepresentative !== null &&
+            deps.viewRef.current.selectedRecordId === nextRepresentative.id
           ) {
-            // Retain + await refresh BEFORE switching `selectedRecordId` so
-            // `nextRepresentative.id` is already in `universeRecords` and
-            // Focus mode never bails back to Grid on a transient null lookup.
+            // Keep any retained off-page group summary in sync after shrinking.
             deps.retainOpenedRecord(nextRepresentative);
-            await deps.refreshLibrary();
-            selectTimelineRecord(deps.viewRef, deps.viewDispatch, nextRepresentative.id);
-          } else {
-            deps.navigateAfterSuccessfulDeletes(outcome.succeededIds, visibleIdsAtStart);
           }
           deps.setActiveSetMemberId(nextMemberId);
           deps.recordSuccessfulDelete(outcome.succeededIds);
@@ -430,16 +547,8 @@ export function createLibraryGroupActions(deps: GroupActionDeps) {
   }
 
   function removeSetMemberById(memberId: string): void {
-    const membersAtStart = deps.captureSetMembersRef.current;
-    const nextMemberId = resolveGroupMemberAfterRemoval(
-      membersAtStart,
-      memberId,
-      deps.activeSetMemberIdRef.current
-    );
-    const surviving = membersAtStart.filter((member) => member.id !== memberId);
-    const nextRepresentative = synthesizeCollapsedGroupRecord(surviving);
-
-    void (async () => {
+    deps.runExclusiveCaptureMutation(`remove-member:${memberId}`, async () => {
+      const membersAtStart = deps.captureSetMembersRef.current;
       const result = await dispatch("library:removeFromSet", { captureId: memberId });
       if (!result.ok) {
         deps.setActionError({
@@ -447,30 +556,74 @@ export function createLibraryGroupActions(deps: GroupActionDeps) {
         });
         return;
       }
-      if (
-        deps.viewRef.current.selectedRecordId === memberId &&
-        nextRepresentative !== null
-      ) {
+      // Capture was already detached (e.g., by an earlier queued ungroup/remove).
+      if (result.value.setId === null) {
+        return;
+      }
+
+      let surviving: CaptureRecord[] = [];
+      if (result.value.unwrappedCaptureId !== undefined) {
+        const unwrappedId = result.value.unwrappedCaptureId;
+        const fromStart = membersAtStart.find((member) => member.id === unwrappedId);
+        if (fromStart !== undefined) {
+          surviving = [fromStart];
+        } else {
+          const byId = await dispatch("library:byId", { id: unwrappedId });
+          if (byId.ok && byId.value !== null && byId.value.deleted_at === null) {
+            surviving = [byId.value];
+          }
+        }
+      } else if (result.value.remainingCount > 0) {
+        const setRes = await dispatch("library:set", { setId: result.value.setId });
+        if (setRes.ok) {
+          surviving = setRes.value.members;
+        }
+      }
+
+      const nextRepresentative = synthesizeCollapsedGroupRecord(surviving);
+      const nextMemberId = pickSurvivingMemberId(membersAtStart, memberId, surviving);
+
+      if (deps.viewRef.current.selectedRecordId === memberId && nextRepresentative !== null) {
         deps.retainOpenedRecord(nextRepresentative);
         await deps.refreshLibrary();
         selectTimelineRecord(deps.viewRef, deps.viewDispatch, nextRepresentative.id);
+      } else if (deps.viewRef.current.selectedRecordId === memberId) {
+        await deps.refreshLibrary();
+      } else if (
+        nextRepresentative !== null &&
+        deps.viewRef.current.selectedRecordId === nextRepresentative.id
+      ) {
+        deps.retainOpenedRecord(nextRepresentative);
       }
       deps.setActiveSetMemberId(nextMemberId);
-    })();
+    });
   }
 
   function ungroupSetById(setId: string): void {
-    const keepId = deps.activeSetMemberIdRef.current;
-    const membersAtStart = deps.captureSetMembersRef.current;
-    const keepMember =
-      keepId === null ? null : (membersAtStart.find((m) => m.id === keepId) ?? null);
-    void (async () => {
+    deps.runExclusiveCaptureMutation(`ungroup-set:${setId}`, async () => {
+      const keepId = deps.activeSetMemberIdRef.current;
+      const membersAtStart = deps.captureSetMembersRef.current;
       const result = await dispatch("library:ungroupSet", { setId });
       if (!result.ok) {
         deps.setActionError({
           message: `Couldn’t ungroup captures — ${result.error.message}`
         });
         return;
+      }
+      if (result.value.captureIds.length === 0) {
+        return;
+      }
+      const targetKeepId =
+        keepId !== null && result.value.captureIds.includes(keepId)
+          ? keepId
+          : result.value.captureIds[0]!;
+      let keepMember: CaptureRecord | null =
+        membersAtStart.find((member) => member.id === targetKeepId) ?? null;
+      if (keepMember === null) {
+        const byId = await dispatch("library:byId", { id: targetKeepId });
+        if (byId.ok && byId.value !== null && byId.value.deleted_at === null) {
+          keepMember = byId.value;
+        }
       }
       if (keepMember !== null) {
         const standalone: CaptureRecord = { ...keepMember, set_id: null, set_index: null };
@@ -479,8 +632,11 @@ export function createLibraryGroupActions(deps: GroupActionDeps) {
         deps.retainOpenedRecord(standalone);
         await deps.refreshLibrary();
         selectTimelineRecord(deps.viewRef, deps.viewDispatch, standalone.id);
+      } else {
+        await deps.refreshLibrary();
       }
-    })();
+      deps.setActiveSetMemberId(null);
+    });
   }
 
   return {

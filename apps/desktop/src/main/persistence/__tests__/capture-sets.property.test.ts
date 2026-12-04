@@ -140,6 +140,7 @@ type SeedCapture = {
   id: string;
   capturedAt: string;
   sourceAppBundleId: string | null;
+  hasAlpha?: boolean;
   setId: string | null;
   setIndex: number | null;
   deletedAt: string | null;
@@ -162,7 +163,7 @@ function seedRow(row: SeedCapture): void {
     source_app_bundle_id: row.sourceAppBundleId,
     source_app_name: row.sourceAppBundleId,
     source_window_title: null,
-    has_alpha: false,
+    has_alpha: row.hasAlpha ?? false,
     set_id: row.setId,
     set_index: row.setIndex
   });
@@ -171,14 +172,23 @@ function seedRow(row: SeedCapture): void {
   }
 }
 
-/** Pure JS oracle for `listCaptures({ collapseSets: true, includeDeleted, sourceAppBundleId })`. */
+/** Pure JS oracle for `listCaptures({ collapseSets: true, includeDeleted, appBundleIds, excludeAppBundleIds })`. */
 function oracleCollapse(
   rows: readonly SeedCapture[],
-  opts: { includeDeleted: boolean; sourceAppBundleId: string | null }
+  opts: {
+    includeDeleted: boolean;
+    appBundleIds?: ReadonlyArray<string | null> | undefined;
+    excludeAppBundleIds?: ReadonlyArray<string | null> | undefined;
+  }
 ): Array<{ id: string; setCount?: number; previewIds?: string[] }> {
   const matching = rows.filter((r) => {
     if (!opts.includeDeleted && r.deletedAt !== null) return false;
-    if (opts.sourceAppBundleId !== null && r.sourceAppBundleId !== opts.sourceAppBundleId) return false;
+    if (opts.appBundleIds !== undefined) {
+      if (!opts.appBundleIds.includes(r.sourceAppBundleId)) return false;
+    }
+    if (opts.excludeAppBundleIds !== undefined && opts.excludeAppBundleIds.length > 0) {
+      if (opts.excludeAppBundleIds.includes(r.sourceAppBundleId)) return false;
+    }
     return true;
   });
 
@@ -237,7 +247,8 @@ function oracleCollapse(
 
 function paginateCollapsed(opts: {
   includeDeleted: boolean;
-  appBundleId?: string;
+  appBundleIds?: Array<string | null> | undefined;
+  excludeAppBundleIds?: ReadonlyArray<string | null> | undefined;
   limit: number;
 }): CaptureRecord[] {
   const out: CaptureRecord[] = [];
@@ -250,7 +261,10 @@ function paginateCollapsed(opts: {
       limit: opts.limit,
       includeDeleted: opts.includeDeleted,
       collapseSets: true,
-      ...(opts.appBundleId === undefined ? {} : { appBundleId: opts.appBundleId }),
+      ...(opts.appBundleIds === undefined ? {} : { appBundleIds: opts.appBundleIds }),
+      ...(opts.excludeAppBundleIds === undefined
+        ? {}
+        : { excludeAppBundleIds: opts.excludeAppBundleIds }),
       ...(cursor === undefined ? {} : { cursor })
     });
     out.push(...page.rows);
@@ -264,6 +278,10 @@ describe("Library Groups / Sets — collapse & keyset pagination property", () =
   test("collapsed keyset pagination matches the pure oracle at every page size and filter", () => {
     const appArb = fc.constantFrom<string | null>(null, "com.example.alpha", "com.example.beta");
     const setArb = fc.constantFrom<string | null>(null, "set_aaaaaaaa", "set_bbbbbbbb", "set_cccccccc");
+    const appSubsetArb = fc.option(
+      fc.uniqueArray(appArb, { minLength: 0, maxLength: 3 }),
+      { nil: undefined }
+    );
     const itemArb = fc.record({
       // Deliberately small timestamp pool to exercise tie-breaking on `id`!
       tsOffset: fc.integer({ min: 0, max: 6 }),
@@ -277,9 +295,10 @@ describe("Library Groups / Sets — collapse & keyset pagination property", () =
       fc.property(
         fc.array(itemArb, { minLength: 1, maxLength: 24 }),
         fc.boolean(),
-        fc.constantFrom<string | null>(null, "com.example.alpha"),
+        appSubsetArb,
+        appSubsetArb,
         fc.integer({ min: 1, max: 7 }),
-        (specs, includeDeleted, filterApp, pageSize) => {
+        (specs, includeDeleted, appBundleIds, excludeAppBundleIds, pageSize) => {
           resetDb();
           const rows: SeedCapture[] = specs.map((spec, idx) => ({
             id: `cap_${String(idx).padStart(3, "0")}`,
@@ -293,12 +312,14 @@ describe("Library Groups / Sets — collapse & keyset pagination property", () =
 
           const actual = paginateCollapsed({
             includeDeleted,
-            ...(filterApp === null ? {} : { appBundleId: filterApp }),
+            ...(appBundleIds === undefined ? {} : { appBundleIds }),
+            ...(excludeAppBundleIds === undefined ? {} : { excludeAppBundleIds }),
             limit: pageSize
           });
           const expected = oracleCollapse(rows, {
             includeDeleted,
-            sourceAppBundleId: filterApp
+            appBundleIds,
+            excludeAppBundleIds
           });
 
           const projected = actual.map((r) => ({
@@ -315,6 +336,46 @@ describe("Library Groups / Sets — collapse & keyset pagination property", () =
       ),
       { numRuns: 120 }
     );
+  });
+
+  test("set_preview preserves has_alpha for each preview item and listSetMembers uses index without temp B-tree sort", () => {
+    seedRow({
+      id: "cap_alpha_0",
+      capturedAt: "2026-11-20T12:00:00.000Z",
+      sourceAppBundleId: null,
+      hasAlpha: true,
+      setId: "set_alpha_test",
+      setIndex: 0,
+      deletedAt: null
+    });
+    seedRow({
+      id: "cap_alpha_1",
+      capturedAt: "2026-11-20T12:00:01.000Z",
+      sourceAppBundleId: null,
+      hasAlpha: false,
+      setId: "set_alpha_test",
+      setIndex: 1,
+      deletedAt: null
+    });
+
+    const page = listCaptures({ collapseSets: true, limit: 10 });
+    expect(page.rows).toHaveLength(1);
+    expect(page.rows[0]!.set_preview).toEqual([
+      { id: "cap_alpha_0", edits_version: 0, kind: "image", has_alpha: true },
+      { id: "cap_alpha_1", edits_version: 0, kind: "image", has_alpha: false }
+    ]);
+
+    const memberPlan = mocks.db!
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT id FROM captures
+          WHERE set_id = ? AND deleted_at IS NULL
+          ORDER BY COALESCE(set_index, 2147483647) ASC, captured_at ASC, id ASC`
+      )
+      .all("set_alpha_test") as Array<{ detail: string }>;
+    const memberDetails = memberPlan.map((r) => r.detail).join("\n");
+    expect(memberDetails).toContain("idx_captures_set_preview");
+    expect(memberDetails).not.toContain("USE TEMP B-TREE FOR ORDER BY");
   });
 
   test("EXPLAIN QUERY PLAN of real listCaptures() SQL uses idx_captures_recency and covering idx_captures_set_member with no temp B-tree sort", () => {
@@ -349,7 +410,7 @@ describe("Library Groups / Sets — member lifecycle model test", () => {
 
   function checkMatchesModel(m: ModelState): void {
     const allRows = [...m.rows.values()];
-    const expected = oracleCollapse(allRows, { includeDeleted: false, sourceAppBundleId: null });
+    const expected = oracleCollapse(allRows, { includeDeleted: false });
     const actual = listCaptures({ limit: 100, includeDeleted: false, collapseSets: true }).rows;
     expect(
       actual.map((r) => ({
@@ -739,5 +800,26 @@ describe("Library Groups / Sets — manifest mirroring, import & boot maintenanc
     expect(getCaptureById("cap_imp_1")?.set_id).toBeNull();
     expect(getCaptureById("cap_imp_2")?.set_id).toBeNull();
     expect(new Set(mocks.scheduledRepacks)).toEqual(new Set(["cap_imp_1", "cap_imp_2"]));
+
+    // Colliding capture_id with DIFFERENT bytes (remapped duplicate import) must
+    // drop the foreign set_id/set_index so it joins family_id as a standalone copy
+    // instead of injecting a duplicate set_index into the existing set.
+    const collidingPath = await writeTestBundle({
+      id: "cap_imp_1",
+      capturedAt: "2026-11-20T10:00:00.000Z",
+      rgb: { r: 99, g: 222, b: 111 },
+      setId,
+      setIndex: 0
+    });
+    const collided = await importPwrsnapBundle(collidingPath);
+    expect(collided.status).toBe("imported");
+    if (collided.status !== "imported") return;
+    expect(collided.captureIdChanged).toBe(true);
+    expect(collided.record.set_id).toBeNull();
+    expect(collided.record.set_index).toBeNull();
+    const collidedBytes = await fs.readFile(collided.record.bundle_path!);
+    const collidedValidated = await validatePwrsnapBundleBytes(collidedBytes);
+    expect(collidedValidated.manifest.set_id).toBeUndefined();
+    expect(collidedValidated.manifest.set_index).toBeUndefined();
   });
 });

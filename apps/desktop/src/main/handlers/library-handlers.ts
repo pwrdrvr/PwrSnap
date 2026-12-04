@@ -271,10 +271,10 @@ export function registerLibraryDataHandlers(): void {
         message: "At least 2 live captures are required to create a group"
       });
     }
-    for (const id of created.updatedIds) {
-      const record = getCaptureById(id);
-      if (record !== null && record.kind === "image" && record.bundle_path !== null) {
-        scheduleRepack(id);
+    const updatedRecords = getCapturesByIds(created.updatedIds);
+    for (const record of updatedRecords) {
+      if (record.kind === "image" && record.bundle_path !== null) {
+        scheduleRepack(record.id);
       }
     }
     broadcastCapturesChanged(created.updatedIds);
@@ -290,13 +290,12 @@ export function registerLibraryDataHandlers(): void {
       });
     }
     const result = removeCaptureFromSet(req.captureId);
-    for (const id of result.updatedIds) {
-      const record = getCaptureById(id);
-      if (record !== null && record.kind === "image" && record.bundle_path !== null) {
-        scheduleRepack(id);
-      }
-    }
     if (result.updatedIds.length > 0) {
+      for (const record of getCapturesByIds(result.updatedIds)) {
+        if (record.kind === "image" && record.bundle_path !== null) {
+          scheduleRepack(record.id);
+        }
+      }
       broadcastCapturesChanged(result.updatedIds);
     }
     return ok({
@@ -315,13 +314,12 @@ export function registerLibraryDataHandlers(): void {
       });
     }
     const result = ungroupCaptureSet(req.setId);
-    for (const id of result.captureIds) {
-      const record = getCaptureById(id);
-      if (record !== null && record.kind === "image" && record.bundle_path !== null) {
-        scheduleRepack(id);
-      }
-    }
     if (result.captureIds.length > 0) {
+      for (const record of getCapturesByIds(result.captureIds)) {
+        if (record.kind === "image" && record.bundle_path !== null) {
+          scheduleRepack(record.id);
+        }
+      }
       broadcastCapturesChanged(result.captureIds);
     }
     return ok({ captureIds: result.captureIds });

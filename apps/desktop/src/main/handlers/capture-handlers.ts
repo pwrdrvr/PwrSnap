@@ -944,7 +944,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
   // panel — so there's nothing to recover. If a future change makes
   // this path activate PwrSnap (e.g. a confirmation HUD), re-introduce
   // both calls here in lockstep with capture-handlers.ts:254-262.
-  bus.register("capture:fullScreen", releasingFloatOverDock<"capture:fullScreen">(async (req) => {
+  bus.register("capture:fullScreen", oneScreenGrabAtATime(releasingFloatOverDock<"capture:fullScreen">(async (req) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -996,9 +996,9 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       });
     }
     return persisted;
-  }));
+  })));
 
-  bus.register("capture:allScreens", releasingFloatOverDock<"capture:allScreens">(async (req) => {
+  bus.register("capture:allScreens", oneScreenGrabAtATime(releasingFloatOverDock<"capture:allScreens">(async (req) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -1157,7 +1157,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       record: persisted.value
     });
     return ok({ records: [persisted.value] });
-  }));
+  })));
 
   bus.register("capture:window", async () => {
     return err({
@@ -2259,6 +2259,29 @@ async function unlinkTempPaths(paths: readonly string[]): Promise<void> {
  * the WindowServer to finish the hide, short enough that the user
  * doesn't perceive lag between click and shutter.
  */
+type ScreenGrabCommand = "capture:fullScreen" | "capture:allScreens";
+
+/**
+ * One no-selector screen grab (Full Screen, All Screens) at a time, in
+ * the order they were asked for. Each grab hides PwrSnap's chrome, shoots,
+ * saves, then opens its toast. Two overlapping grabs (a hotkey pressed
+ * twice, or a hotkey and a tray click) interleaved those steps: the first
+ * run's toast opened while the second was still shooting, so the toast
+ * landed in the second run's capture. Queued, the second grab starts after
+ * the first has finished and hides that toast before it shoots. A failed
+ * or throwing grab never blocks the queue.
+ */
+let screenGrabQueue: Promise<unknown> = Promise.resolve();
+function oneScreenGrabAtATime<C extends ScreenGrabCommand>(
+  handler: CommandHandler<C>
+): CommandHandler<C> {
+  return (req, ctx) => {
+    const run = screenGrabQueue.then(() => handler(req, ctx));
+    screenGrabQueue = run.catch(() => undefined);
+    return run;
+  };
+}
+
 /**
  * `capture:fullScreen` / `capture:allScreens` hide PwrSnap's chrome — the
  * float-over's screen-edge dock included — with no selector session
@@ -2267,7 +2290,7 @@ async function unlinkTempPaths(paths: readonly string[]): Promise<void> {
  * or it stays down until the next capture. A no-op whenever anything
  * else owns the float-over by then.
  */
-function releasingFloatOverDock<C extends "capture:fullScreen" | "capture:allScreens">(
+function releasingFloatOverDock<C extends ScreenGrabCommand>(
   handler: CommandHandler<C>
 ): CommandHandler<C> {
   return async (req, ctx) => {

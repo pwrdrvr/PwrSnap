@@ -113,7 +113,7 @@ function tool(label: string): HTMLButtonElement {
 }
 
 const FULL = "Capture full screen";
-const SPLIT = "Capture all screens, one image per display";
+const SPLIT = "Capture all screens as a group, one image per display";
 const STITCHED = "Capture all screens as one stitched image";
 const TIMED = "Timed capture";
 

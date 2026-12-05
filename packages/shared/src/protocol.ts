@@ -4677,7 +4677,8 @@ export type Commands = {
   "capture:fullScreen": { req: { displayId?: number | undefined }; res: CaptureRecord };
   /**
    * Capture every connected display. `mode: "split"` produces one
-   * capture record per display (N rows in the library). `mode:
+   * capture record per display, ordered left to right; with two or more
+   * displays they share one `set_id` (one Library group). `mode:
    * "stitched"` composites every display's PNG onto the virtual-desktop
    * union rect and persists as a single capture. PwrSnap chrome is
    * hidden for one compositor frame, same as `capture:fullScreen`.

@@ -87,8 +87,8 @@ const RECENT_STRIP_COUNT = 5;
 function TrayToolIcon({ kind }: { kind: TrayTool }) {
   const common = {
     viewBox: "0 0 24 24",
-    width: 17,
-    height: 17,
+    width: 18,
+    height: 18,
     fill: "none",
     stroke: "currentColor",
     strokeWidth: 1.6,
@@ -105,21 +105,25 @@ function TrayToolIcon({ kind }: { kind: TrayTool }) {
         </svg>
       );
     case "allSplit":
-      // Two separate screens: one image per display.
+      // A stack of pictures: several images, saved as one Library group.
+      // Echoes the Library's group badge (a card with one behind it), so
+      // the button and the tile it makes read alike.
       return (
         <svg {...common}>
-          <rect x="2" y="6" width="9" height="9" rx="1.2" />
-          <rect x="13" y="6" width="9" height="9" rx="1.2" />
-          <path d="M5 19h3M16 19h3" />
+          <path d="M7 5.5V4.8A1.3 1.3 0 0 1 8.3 3.5h11.4A1.3 1.3 0 0 1 21 4.8v8.4a1.3 1.3 0 0 1-1.3 1.3H19" />
+          <rect x="3" y="7.5" width="16" height="12" rx="1.3" />
+          <path d="M3.6 18l4.4-4.4 3.2 3 2.4-2.2 4.8 4" />
+          <circle cx="14.8" cy="11" r="1.1" />
         </svg>
       );
     case "allStitched":
-      // Both screens inside one frame: a single stitched image.
+      // One wide picture across a dashed seam: a single stitched image.
       return (
         <svg {...common}>
-          <rect x="2" y="6" width="20" height="10" rx="1.5" />
-          <path d="M12 6v10" strokeDasharray="1.6 1.8" />
-          <path d="M9 20h6" />
+          <rect x="2" y="5" width="20" height="14" rx="1.5" />
+          <path d="M12 5v14" strokeDasharray="1.4 1.8" />
+          <path d="M2.8 17.5l6-5.5 4.5 3.6 3-2.6 4.8 4" />
+          <circle cx="17.5" cy="9" r="1.1" />
         </svg>
       );
     case "timed":
@@ -466,11 +470,11 @@ export function TrayMenu() {
     },
     {
       kind: "allSplit",
-      label: "Capture all screens, one image per display",
-      tip: "All screens, one image each",
+      label: "Capture all screens as a group, one image per display",
+      tip: "All screens, as a group",
       detail: multiDisplay
-        ? `${displayCount} displays, ${displayCount} images`
-        : "One image per display",
+        ? `One image per display: ${displayCount} images in one Library group`
+        : "One image per display, as a Library group",
       // The All Screens hotkey captures stitched, so its chord belongs
       // on the stitched button, never this one.
       keys: undefined,
@@ -481,7 +485,7 @@ export function TrayMenu() {
       kind: "allStitched",
       label: "Capture all screens as one stitched image",
       tip: "All screens, one image",
-      detail: "Every display stitched side by side",
+      detail: "Every display stitched side by side into a single image",
       keys: tipKeys(activeHk(TRAY_MODE_HOTKEY.allStitched)),
       ...(multiDisplay ? { badge: "×1" } : {}),
       onClick: () => onCaptureAllScreens("stitched")

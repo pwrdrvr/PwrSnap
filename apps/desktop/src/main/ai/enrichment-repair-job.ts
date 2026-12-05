@@ -215,7 +215,10 @@ export class EnrichmentRepairRunner {
           };
         }
         const outcome = await this.runOne(active, captureId);
-        if (signal.aborted) return null;
+        // Null: the job ended before this capture's turn. It was not
+        // started, so it counts toward nothing (the recap shows it as "not
+        // started"); `skipped` is only for snaps repaired or gone first.
+        if (outcome === null || signal.aborted) return null;
         // Set here, not when the result is read: the mapper may pull the
         // next capture before the loop below sees this one.
         if (outcome.kind === "stop") active.stopReason ??= outcome.reason;
@@ -238,15 +241,17 @@ export class EnrichmentRepairRunner {
     }
   }
 
-  private async runOne(active: ActiveJob, captureId: string): Promise<Outcome> {
+  /** Null when the job was cancelled or stopped before this capture
+   *  started. */
+  private async runOne(active: ActiveJob, captureId: string): Promise<Outcome | null> {
     const { signal } = active.abort;
     const dispatched = await this.dispatchPaced(active, captureId);
-    if (dispatched === null) return { kind: "skipped" };
+    if (dispatched === null) return null;
     if (signal.aborted) {
       // Cancelled while the enqueue was answering: `cancel()` could not see
       // this run, so stop it here rather than leave it running.
       if (dispatched.ok) await this.deps.cancelRun(dispatched.value.runId);
-      return { kind: "skipped" };
+      return null;
     }
     if (!dispatched.ok) {
       const code = dispatched.error.code;

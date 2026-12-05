@@ -402,6 +402,20 @@ describe("EnrichmentRepairRunner", () => {
     expect(h.last()).toMatchObject({ state: "stopped", stopReason: "Settings could not be read." });
   });
 
+  test("captures the job never started after a stop are not counted as skipped", async () => {
+    // Model counterexample: c1 ends the job while c2 already waits its turn.
+    const h = harness({
+      ids: ["a", "b", "c", "d"],
+      enrich: (id) => (id === "a" ? fail("ai_disabled") : { ok: true, value: { runId: `run-${id}` } })
+    });
+    new EnrichmentRepairRunner(h.deps).start(CRITERIA, 4);
+    await h.settle();
+    await h.settle();
+    expect(h.dispatched).toEqual(["a"]);
+    // b, c and d were never started: "not started", not "skipped".
+    expect(h.last()).toMatchObject({ state: "stopped", processed: 0, skipped: 0 });
+  });
+
   test("cancel cancels every run in flight", async () => {
     const h = harness({ ids: ["a", "b", "c"] });
     const runner = new EnrichmentRepairRunner(h.deps);

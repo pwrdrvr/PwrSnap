@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import type { EnrichmentRepairJob } from "@pwrsnap/shared";
 
@@ -230,5 +231,74 @@ describe("job copy", () => {
     expect(formatElapsed(65 * 60_000)).toBe("1 h 5 min");
     expect(repairStopReasonText("AI enrichment was turned off.")).toBe("AI enrichment was turned off");
     expect(repairStopReasonText(null)).toBe("it could not go on");
+  });
+});
+
+describe("repair job readouts (property)", () => {
+  // Any job the runner can publish: the counts add up to `processed`,
+  // which is at most `total`, and at most `concurrency` runs are in flight.
+  const jobArb = fc
+    .record({
+      state: fc.constantFrom<EnrichmentRepairJob["state"]>("running", "completed", "cancelled", "stopped"),
+      succeeded: fc.nat(40),
+      failed: fc.nat(40),
+      unreadable: fc.nat(40),
+      skipped: fc.nat(40),
+      notStarted: fc.nat(40),
+      inFlight: fc.nat(8),
+      listed: fc.nat(300),
+      waiting: fc.boolean()
+    })
+    .map((g): EnrichmentRepairJob => {
+      const processed = g.succeeded + g.failed + g.unreadable + g.skipped;
+      const failure = { captureId: "x", reason: "failed" as const, message: "m", snap: null };
+      return {
+        jobId: "job",
+        state: g.state,
+        criteria: { statuses: ["failed"], since: null, until: null, apps: { mode: "include", appIds: [] } },
+        total: processed + g.notStarted,
+        processed,
+        succeeded: g.succeeded,
+        failed: g.failed,
+        unreadable: g.unreadable,
+        skipped: g.skipped,
+        failures: Array.from({ length: Math.min(g.listed, g.failed + g.unreadable, 200) }, () => failure),
+        concurrency: 8,
+        inFlight: Array.from({ length: g.inFlight }, (_, i) => ({
+          captureId: `f${i}`,
+          startedAt: "2026-10-07T12:00:00.000Z"
+        })),
+        waitingUntil: g.waiting ? "2026-10-07T12:01:00.000Z" : null,
+        stopReason: null,
+        startedAt: "2026-10-07T12:00:00.000Z",
+        finishedAt: null
+      };
+    });
+
+  test("the bar never overflows, counts are never negative, and a failure is never called clean", () => {
+    fc.assert(
+      fc.property(jobArb, (job) => {
+        const seg = repairBarSegments(job);
+        for (const part of Object.values(seg)) expect(part).toBeGreaterThanOrEqual(0);
+        const done = seg.ok + seg.bad + seg.unreadable + seg.skip;
+        expect(done + seg.live + seg.held).toBeLessThanOrEqual(1 + 1e-9);
+        if (job.total > 0) expect(done).toBeCloseTo(job.processed / job.total);
+
+        expect(repairFailuresUnlisted(job)).toBe(job.failed + job.unreadable - job.failures.length);
+        expect(repairFailuresUnlisted(job)).toBeGreaterThanOrEqual(0);
+
+        const anyBad = job.failed > 0 || job.unreadable > 0;
+        if (anyBad) {
+          expect(repairOutcome(job)).not.toBe("clean");
+          expect(repairJobHeadline(job)).not.toMatch(/fixed$/);
+        }
+        if (job.state === "completed" && job.total > 0 && job.processed === job.total && !anyBad && job.skipped === 0) {
+          expect(repairJobHeadline(job)).toMatch(/fixed$/);
+        }
+        if (job.failed > 0) expect(repairJobTally(job)).toContain("failed again");
+        if (job.unreadable > 0) expect(repairJobTally(job)).toContain("can't read file");
+      }),
+      { numRuns: 500 }
+    );
   });
 });

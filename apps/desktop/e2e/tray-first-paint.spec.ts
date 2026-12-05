@@ -236,12 +236,15 @@ test.describe("tray popover first-paint baseline", () => {
   //
   // 2026-12: the capture section went from Quick Capture + Record Video +
   // a three-row mode grid to one headline row (Quick Capture | Record)
-  // and one toolbar row. Measured in Chrome with the shipped CSS at 440
-  // wide: empty 302 → 166, one seeded capture 688 → 548. Both bands
-  // still exclude the 440 constructor frame, and the seeded band
-  // excludes the old layout.
-  const seededMin = 470;
-  const seededMax = 630;
+  // and one toolbar row. Measured in Chrome with the shipped CSS:
+  // empty 302 → ~170 at either density; one seeded capture 688 → ~556
+  // regular (440 wide) and 599–611 → ~458–465 compact (360 wide). CI's
+  // runners land on compact (work area ≤ 800 DIP) and measured 458, so
+  // the seeded band covers both densities. Both bands still exclude the
+  // 440 constructor frame, and the seeded band's 580 ceiling excludes
+  // the old layout at either density (≥ 599).
+  const seededMin = 420;
+  const seededMax = 580;
   const emptyMin = 130;
   const emptyMax = 230;
   for (const scenario of [

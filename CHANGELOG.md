@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.4.10 - 2026-12-05
+
+- Tray - Added a Recent strip and grouped capture controls around Quick
+  Capture and Record. All Screens has separate buttons for a stitched image
+  and a Library group with one snap per display.
+- Snap Previews - Added full-size Open and Move to Trash actions to snap
+  previews. Hover over an edge tab to peek at the snap and copy it at your
+  chosen size.
+- Multi-Display Capture - Fixed the tray opening on the wrong display and
+  overlapping screen grabs sometimes including the previous grab's preview.
+
 ## v1.4.9 - 2026-12-04
 
 - Library Groups - Added stacked cards for related snaps in Grid and Reel.

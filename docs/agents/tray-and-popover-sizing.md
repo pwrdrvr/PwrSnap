@@ -230,7 +230,7 @@ Implementations:
 - Tray: [TrayMenu.tsx](../../apps/desktop/src/renderer/src/features/tray/TrayMenu.tsx)
   → calls the preload's `requestTrayResize` (`tray:resize`). Main listens in
   [tray.ts](../../apps/desktop/src/main/tray.ts) (`wireTrayResizeChannel`),
-  clamped to `[TRAY_HEIGHT_MIN=200, TRAY_HEIGHT_MAX=1040]`.
+  clamped to `[TRAY_HEIGHT_MIN=120, TRAY_HEIGHT_MAX=1040]`.
 
 - Float-over: [FloatOverHost.tsx](../../apps/desktop/src/renderer/src/features/float-over/FloatOverHost.tsx)
   → dispatches `float-over:resize`. Main listens in

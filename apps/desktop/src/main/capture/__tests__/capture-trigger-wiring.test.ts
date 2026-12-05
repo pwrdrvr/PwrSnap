@@ -100,7 +100,7 @@ describe("interactive capture trigger production wiring", () => {
     }
   });
 
-  test("Library, tray tiles/buttons, and native tray menu carry distinct origins", () => {
+  test("Library, tray buttons, and native tray menu carry distinct origins", () => {
     const library = source(
       "apps/desktop/src/renderer/src/features/library/Library.tsx"
     );
@@ -112,13 +112,14 @@ describe("interactive capture trigger production wiring", () => {
     expect(library).toContain(
       'dispatchInteractiveCapture("library.quick_capture", "auto")'
     );
-    for (const origin of [
-      "tray.quick_capture",
-      "tray.region",
-      "tray.window",
-      "tray.timed"
-    ]) {
+    for (const origin of ["tray.quick_capture", "tray.timed"]) {
       expect(trayRenderer).toContain(`"${origin}"`);
+    }
+    // Quick Capture is both window and region, so the tray has no Region
+    // or Window button. The origins stay in the protocol for recorded
+    // invocations; the tray must not start emitting them again.
+    for (const origin of ["tray.region", "tray.window"]) {
+      expect(trayRenderer).not.toContain(`"${origin}"`);
     }
     expect(trayRenderer).toContain("dispatchInteractiveCapture(origin, mode)");
     expect(nativeTray).toContain(

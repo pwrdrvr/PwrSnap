@@ -193,9 +193,10 @@ test.describe("tray popover sizing", () => {
       expect(info.zoomFactor).not.toBeNull();
       expect(info.wrapperCssHeight).not.toBeNull();
 
-      // Sanity: contentSize lands inside main's clamp (200..880).
-      expect(info.contentSize!.height).toBeGreaterThanOrEqual(200);
-      expect(info.contentSize!.height).toBeLessThanOrEqual(880);
+      // Sanity: contentSize lands inside main's clamp (120..1040). The
+      // fresh profile has an empty Library, which measures ~166.
+      expect(info.contentSize!.height).toBeGreaterThanOrEqual(120);
+      expect(info.contentSize!.height).toBeLessThanOrEqual(1040);
       const workArea = await app.electronApp.evaluate(({ screen }) =>
         screen.getPrimaryDisplay().workArea
       );

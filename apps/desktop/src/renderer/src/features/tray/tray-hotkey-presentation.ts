@@ -6,13 +6,15 @@ import {
   type ShortcutPlatform
 } from "@pwrsnap/shared";
 
+/** The hotkey each capture-toolbar button advertises in its tooltip.
+ *  Region and Window have no tray button (Quick Capture covers both),
+ *  and the All Screens hotkey captures stitched, so its chord belongs to
+ *  the stitched button; the split button has none. */
 export const TRAY_MODE_HOTKEY: Readonly<
-  Record<"region" | "window" | "full" | "all" | "timed", HotkeySettingKey>
+  Record<"full" | "allStitched" | "timed", HotkeySettingKey>
 > = {
-  region: "region",
-  window: "window",
   full: "fullScreen",
-  all: "allScreens",
+  allStitched: "allScreens",
   timed: "timed"
 };
 

@@ -20,14 +20,20 @@ describe("compact popover styling", () => {
     expect(trayCss).toMatch(/\.ps-tray__last-preview img\s*\{[^}]*object-fit\s*:\s*contain/s);
   });
 
-  it("drops the mode-row chords but keeps the headline chords in the compact tray", () => {
-    expect(trayCss).toMatch(
-      /\[data-popover-density="compact"\]\s+\.ps-mode__hk\s*\{[^}]*display\s*:\s*none/s
+  it("keeps the capture toolbar on one row and the headline chords in the compact tray", () => {
+    // The toolbar replaced a three-row grid; wrapping would give the height
+    // back. Columns flow, never wrap, at either density.
+    expect(trayCss).toMatch(/\.ps-tray__tools\s*\{[^}]*grid-auto-flow\s*:\s*column/s);
+    expect(trayCss).not.toMatch(
+      /\[data-popover-density="compact"\][^{}]*\.ps-tray__tools\s*\{[^}]*(grid-template-columns|grid-auto-flow\s*:\s*row|flex-wrap)/s
     );
-    // Quick Capture and Record Video carry the chords a new user has, so the
-    // chip must never be hidden there.
+    // Quick Capture and Record carry the chords a new user has, so the chip
+    // must never be hidden there.
     expect(trayCss).not.toMatch(
       /\[data-popover-density="compact"\][^{}]*\.ps-tray__quick-hk[^{}]*\{[^}]*display\s*:\s*none/s
+    );
+    expect(trayCss).not.toMatch(
+      /\[data-popover-density="compact"\][^{}]*\.ps-tray__record-hk[^{}]*\{[^}]*display\s*:\s*none/s
     );
     // The chip rides the eyebrow row: a grid area, with the label column
     // flattened so eyebrow and sub-line are items of the button.

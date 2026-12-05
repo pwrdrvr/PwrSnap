@@ -233,12 +233,21 @@ test.describe("tray popover first-paint baseline", () => {
   //   cd apps/desktop && pnpm build && \
   //     pnpm exec playwright test -c playwright.config.ts --grep "seeded capture"
   // (TODO: RDP-verify the seeded Windows popover visually.)
-  const seededMin = 560;
-  const seededMax = 720;
+  //
+  // 2026-12: the capture section went from Quick Capture + Record Video +
+  // a three-row mode grid to one headline row (Quick Capture | Record)
+  // and one toolbar row. Measured in Chrome with the shipped CSS at 440
+  // wide: empty 302 → 166, one seeded capture 688 → 548. Both bands
+  // still exclude the 440 constructor frame, and the seeded band
+  // excludes the old layout.
+  const seededMin = 470;
+  const seededMax = 630;
+  const emptyMin = 130;
+  const emptyMax = 230;
   for (const scenario of [
-    { label: "cold | empty library", seed: false, prewarm: false, minHeight: 200, maxHeight: 320 },
+    { label: "cold | empty library", seed: false, prewarm: false, minHeight: emptyMin, maxHeight: emptyMax },
     { label: "cold | 1 seeded capture", seed: true, prewarm: false, minHeight: seededMin, maxHeight: seededMax },
-    { label: "prewarmed | empty library", seed: false, prewarm: true, minHeight: 200, maxHeight: 320 },
+    { label: "prewarmed | empty library", seed: false, prewarm: true, minHeight: emptyMin, maxHeight: emptyMax },
     { label: "prewarmed | 1 seeded capture", seed: true, prewarm: true, minHeight: seededMin, maxHeight: seededMax }
   ] as const) {
     test(`${scenario.label}: first click → painted (×${ITERATIONS} cold launches)`, async () => {

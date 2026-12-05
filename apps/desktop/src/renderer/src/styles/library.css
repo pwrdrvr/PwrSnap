@@ -290,163 +290,115 @@
   border-bottom-width: 2px;
 }
 
-/* Record Video — the second headline action, stacked directly under
-   Quick Capture. Co-equal real estate, but an accent OUTLINE rather
-   than the orange fill so the snap path stays the visual default and
-   the two read as distinct verbs (snap vs record). Pure-black +
-   tangerine only, per brand — no off-brand "record red". */
-.ps-tray__quick--video {
-  margin-top: 0;
-  justify-content: flex-start;
-  background: var(--bg-panel-elevated);
-  border-color: var(--accent-border);
-  color: var(--text-primary);
-  outline: none;
-  box-shadow: none;
+/* The headline row: Quick Capture takes the slack, Record sits beside it.
+   Both keep their chords; the row's 14px gutters match the toolbar below. */
+.ps-tray__headline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 10px 14px 8px;
 }
-.ps-tray__quick--video:hover {
+.ps-tray__headline > .ps-tray__quick { width: auto; margin: 0; }
+
+/* Record — the second verb. An accent OUTLINE rather than the orange fill
+   so the snap path stays the visual default and the two read as distinct
+   verbs (snap vs record). Pure-black + tangerine only, per brand — no
+   off-brand "record red". */
+.ps-tray__record {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 5px;
+  min-width: 96px;
+  padding: 7px 11px;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  /* --accent, not --accent-bright: the bright step is 3.4:1 on the light
+     theme's white button, under AA for 12px text (see update-row.css). */
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.ps-tray__record:hover {
   background: var(--bg-panel-hover);
   border-color: var(--accent);
 }
-.ps-tray__quick--video:active { transform: translateY(1px); }
-.ps-tray__quick--video:disabled,
-.ps-tray__quick--video:disabled:hover,
-.ps-tray__quick--video:disabled:active {
+.ps-tray__record:active { transform: translateY(1px); }
+.ps-tray__record:disabled,
+.ps-tray__record:disabled:hover,
+.ps-tray__record:disabled:active {
   background: var(--bg-panel-elevated);
   border-color: var(--accent-border);
   cursor: default;
   opacity: 0.45;
   transform: none;
 }
-/* The video variant drops the orange button's resting ring (outline:
-   none above), so its focus ring is the house ring at the usual 1px.
+/* No resting ring here, so focus is the house ring at the usual 1px.
    Mouse focus stays clean — :focus-visible only. */
-.ps-tray__quick--video:focus-visible {
+.ps-tray__record:focus { outline: none; }
+.ps-tray__record:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-.ps-tray__quick--video .ps-tray__quick-l { flex: 1; min-width: 0; }
-.ps-tray__quick--video .ps-tray__quick-eyebrow { color: var(--accent-bright); }
-.ps-tray__quick-icon {
-  display: inline-flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-  color: var(--accent-bright);
+.ps-tray__record-l {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 700 12px/1 var(--font-display);
+  letter-spacing: -0.005em;
 }
-/* Reset the orange reverse-video kbd treatment back to the default
-   light-on-dark chip — the video button is dark, not orange. */
-.ps-tray__quick--video .ps-tray__quick-hk .ps-kbd {
+.ps-tray__record-hk { display: flex; gap: 3px; }
+/* The default light-on-dark chip, on the black page colour so it reads
+   against the elevated button. */
+.ps-tray__record-hk .ps-kbd {
   background: var(--bg-app);
   border-color: var(--border-default);
   color: var(--text-secondary);
 }
 
-/* 5-mode grid — region / window / full / all / timed. Single-row tiles
-   (icon + name + kbd) so the popover stays compact; the prior two-row
-   "card" treatment was overflowing the design's target height.
-   minmax(0, 1fr) keeps the grid from blowing out horizontally when a
-   tile's intrinsic content (e.g. "All Screens" + ⌘⇧A) would be wider
-   than its 1fr column share. */
-.ps-tray__modes {
-  padding: 4px 6px 6px;
+/* The capture toolbar: one row of equal icon buttons (Full screen, All
+   screens ×N, All screens ×1, Timed). Icon-only, so each button names
+   itself with aria-label and describes itself with the fast tooltip. One
+   row at both densities — this row is what replaced the old three-row
+   mode grid, and wrapping would give that height back. */
+.ps-tray__tools {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 4px;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 0 14px 10px;
 }
-/* The lone trailing tile (Timed) spans both columns so the odd-count
-   grid closes cleanly instead of leaving a gap in the bottom-right. */
-.ps-mode--wide { grid-column: 1 / -1; }
-.ps-mode {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
+.ps-tool {
+  position: relative;
+  height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  color: var(--accent);
   cursor: pointer;
-  text-align: left;
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out);
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
 }
-.ps-mode:hover { background: var(--bg-panel-hover); border-color: var(--border-subtle); }
-/* Suppress Chromium's default blue focus outline (off-brand) — but
-   only for mouse-driven focus. Keyboard-driven focus gets a soft
-   accent ring so a11y tab navigation still has a visible target. */
-.ps-mode:focus { outline: none; }
-.ps-mode:focus-visible {
+.ps-tool:hover {
+  background: var(--bg-panel-hover);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+.ps-tool:active { transform: translateY(1px); }
+/* Suppress Chromium's default blue focus outline (off-brand) for mouse
+   focus; keyboard focus gets the house ring. */
+.ps-tool:focus { outline: none; }
+.ps-tool:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-.ps-mode__icon {
-  width: 22px; height: 22px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 5px;
-  background: var(--bg-panel-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--accent);
-  flex-shrink: 0;
-}
-.ps-mode__name {
-  font: 600 11px/1 var(--font-sans);
-  letter-spacing: 0.005em;
-  flex: 1;
-  /* Allow the name to shrink below its intrinsic min-content so the
-     hotkey kbds always fit at the right edge of the tile. */
-  min-width: 0;
-  /* Single-line names — load-bearing for tile height. The longer
-     mode names ("Full Screen", "All Screens", "Timed (5s)") would
-     otherwise wrap to two lines when the column is just barely too
-     narrow, doubling each tile's height (line-height 1 × 2 lines +
-     padding) and pushing the popover content past TRAY_HEIGHT_MAX.
-     Ellipsis on overflow so we never silently clip a name. */
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ps-mode__hk { display: flex; gap: 2px; }
-.ps-mode__hk .ps-kbd { min-width: 14px; height: 14px; font-size: 9px; padding: 0 3px; border-bottom-width: 1px; }
-/* Segmented toggle on the All Screens tile. Sits where the hotkey
-   chips would on every other tile — same row position, similar
-   density. Active segment uses the accent ring; inactive ones read
-   as muted-but-clickable. */
-.ps-mode__seg {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 0;
-  background: var(--bg-panel-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  padding: 1px;
-  overflow: hidden;
-}
-.ps-mode__seg-opt {
-  font: 600 9px/1 var(--font-sans);
-  letter-spacing: 0.01em;
+/* The one fact a glyph cannot carry: ×N images, ×1 image, 5 s. */
+.ps-tool__badge {
+  position: absolute; right: 5px; bottom: 4px;
+  font: 700 8.5px/1 var(--font-mono);
+  letter-spacing: -0.02em;
+  /* --text-secondary: --text-muted is ~4.2:1 on the light theme's white. */
   color: var(--text-secondary);
-  padding: 2px 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 14px;
-  border-radius: 3px;
-  cursor: pointer;
-  user-select: none;
-  transition: background 100ms var(--ease-out), color 100ms var(--ease-out);
-}
-.ps-mode__seg-opt:hover { color: var(--text-primary); }
-.ps-mode__seg-opt.is-on {
-  background: var(--accent);
-  color: var(--bg-base);
-}
-.ps-mode.is-disabled,
-.ps-mode[disabled] {
-  cursor: not-allowed;
-  opacity: 0.42;
-}
-.ps-mode.is-disabled:hover,
-.ps-mode[disabled]:hover {
-  background: transparent;
-  border-color: transparent;
+  pointer-events: none;
 }
 
 .ps-tray__divider { height: 1px; background: var(--border-subtle); margin: 4px 14px; }
@@ -494,10 +446,7 @@
   aspect-ratio: 16 / 10;
 }
 [data-popover-density="compact"] .ps-tray__last-preview { aspect-ratio: 2 / 1; }
-/* The mode rows have no room for their chord next to an icon and a label,
-   and none of those chords is bound by default. */
-[data-popover-density="compact"] .ps-mode__hk { display: none; }
-/* Quick Capture and Record Video carry the chords a new user actually has, so
+/* Quick Capture and Record carry the chords a new user actually has, so
    they keep them: the chip moves onto the eyebrow row and the sub-line takes
    the full width beneath it. `display: contents` on the label column lets the
    eyebrow and sub-line be grid items of the button itself. */
@@ -512,10 +461,8 @@
 [data-popover-density="compact"] .ps-tray__quick-eyebrow { grid-area: e; }
 [data-popover-density="compact"] .ps-tray__quick-hk { grid-area: k; }
 [data-popover-density="compact"] .ps-tray__quick-sub { grid-area: s; }
-[data-popover-density="compact"] .ps-tray__quick--video {
-  grid-template: "i e k" auto "i s s" auto / auto 1fr auto;
-}
-[data-popover-density="compact"] .ps-tray__quick--video .ps-tray__quick-icon { grid-area: i; }
+/* Record narrows with the popover; its chord stays. */
+[data-popover-density="compact"] .ps-tray__record { min-width: 84px; padding: 7px 9px; }
 /* `contain` to match the library + float-over thumbnail policy —
    preserve the capture's true aspect ratio. */
 .ps-tray__last-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }

@@ -45,8 +45,6 @@ function fmtTrayDuration(seconds: number): string {
   return `${mins}m ${secs}s`;
 }
 
-type ModeKind = "auto" | "region" | "window" | "full" | "all" | "timed";
-
 function trayPopoverLayout(workArea?: { widthDip: number; heightDip: number }): {
   density: "regular" | "compact";
   widthCss: number;
@@ -68,33 +66,17 @@ function trayPopoverLayout(workArea?: { widthDip: number; heightDip: number }): 
   };
 }
 
-/** The explicit-mode grid. `auto` (Quick Capture) and video both live
- *  above the grid as prominent headline buttons; the grid holds the
- *  explicit snap modes. Every tile here is live — the old `scroll`
- *  placeholder (a disabled "Scrolling" tile we never shipped) was
- *  replaced by promoting Video to a headline action.
+/** The capture toolbar under the headline row: one row of icon buttons
+ *  for the capture modes Quick Capture does not already cover. Region and
+ *  Window have no button here because Quick Capture is both (click a
+ *  window, drag an area); their global hotkeys still work. All Screens is
+ *  two buttons, one per output, rather than one tile with a remembered
+ *  `N×` / `1×` toggle: there is no hidden state to read before a click.
  *
- *  Chord glyphs come from the live settings and registration-status
- *  snapshots. Unbound, suspended, and boot-conflicted chords are omitted. */
-const MODES: Array<{
-  id: Exclude<ModeKind, "auto">;
-  name: string;
-  available: boolean;
-  /** Span both grid columns — used for the lone trailing tile so the
-   *  odd-count grid reads as intentional rather than a clipped gap. */
-  span2?: boolean;
-}> = [
-  // Two-column grid order — keeps the most-used in the top row, less-
-  // common modes below. Region top-left because once Quick Capture
-  // moves to the prominent button, Region is the highest-frequency
-  // explicit-mode choice.
-  { id: "region", name: "Region", available: true },
-  { id: "window", name: "Window", available: true },
-  { id: "full", name: "Full Screen", available: true },
-  { id: "all", name: "All Screens", available: true },
-  // The odd fifth tile spans the full width to close the bottom row cleanly.
-  { id: "timed", name: "Timed (5s)", available: true, span2: true }
-];
+ *  Each button names itself with `aria-label`; the fast tooltip
+ *  (`data-tip` / `data-tip-detail` / `data-tip-keys`) describes it. A
+ *  chord shows only while it is bound and registered. */
+type TrayTool = "full" | "allSplit" | "allStitched" | "timed";
 
 /** Snaps in the Recent strip, newest first. */
 const RECENT_STRIP_COUNT = 5;
@@ -102,85 +84,47 @@ const RECENT_STRIP_COUNT = 5;
 // presetMetrics moved to features/shared/CopyButton.tsx in Phase C.5
 // of the library three-state plan so DetailRail can use it too.
 
-function ModeIcon({ kind }: { kind: ModeKind }) {
+function TrayToolIcon({ kind }: { kind: TrayTool }) {
+  const common = {
+    viewBox: "0 0 24 24",
+    width: 17,
+    height: 17,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.6,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true
+  };
   switch (kind) {
-    case "auto":
-      // Sparkle/wand glyph — "let the tool figure out window vs region".
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.5 5.5l2 2M16.5 16.5l2 2M5.5 18.5l2-2M16.5 7.5l2-2" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-      );
-    case "region":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M5 4H4v3M4 17v3h3M17 20h3v-3M20 7V4h-3" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-      );
-    case "window":
-      return (
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <rect x="3" y="5" width="18" height="14" rx="1.5" />
-          <path d="M3 9h18" />
-          <circle cx="6" cy="7" r=".7" fill="currentColor" />
-          <circle cx="8.5" cy="7" r=".7" fill="currentColor" />
-        </svg>
-      );
     case "full":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
+        <svg {...common}>
           <rect x="3" y="4" width="18" height="14" rx="1.5" />
           <path d="M9 21h6" />
         </svg>
       );
-    case "all":
+    case "allSplit":
+      // Two separate screens: one image per display.
       return (
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5">
-          <rect x="2" y="5" width="11" height="9" rx="1" />
-          <rect x="11" y="9" width="11" height="9" rx="1" />
+        <svg {...common}>
+          <rect x="2" y="6" width="9" height="9" rx="1.2" />
+          <rect x="13" y="6" width="9" height="9" rx="1.2" />
+          <path d="M5 19h3M16 19h3" />
+        </svg>
+      );
+    case "allStitched":
+      // Both screens inside one frame: a single stitched image.
+      return (
+        <svg {...common}>
+          <rect x="2" y="6" width="20" height="10" rx="1.5" />
+          <path d="M12 6v10" strokeDasharray="1.6 1.8" />
+          <path d="M9 20h6" />
         </svg>
       );
     case "timed":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
+        <svg {...common}>
           <circle cx="12" cy="13" r="7" />
           <path d="M12 13V9M9 3h6M19 6l-1.5 1.5" />
         </svg>
@@ -259,14 +203,8 @@ export function TrayMenu() {
     lastSnap !== undefined && !lastSnapIsVideo ? lastSnap.id : null,
     lastSnap !== undefined && !lastSnapIsVideo ? lastSnap.edits_version : null
   );
-  // All-Screens mode: "split" (one capture per display) is the default
-  // since most multi-monitor screenshots want separate files. The
-  // toggle sits inline on the All Screens tile (replaces the hotkey
-  // chips) and persists across tray opens because the tray
-  // BrowserWindow is hidden/shown rather than torn down.
-  const [allScreensMode, setAllScreensMode] = useState<"split" | "stitched">("split");
-
-  // Live display count drives the `N×` / `1×` label on the toggle.
+  // Live display count drives the `×N` / `×1` badges on the two All
+  // Screens buttons and the split button's tooltip.
   // One-shot fetch on mount — the tray window persists for the app's
   // lifetime, but if the user hotplugs a monitor we'd rather show a
   // stale label than ping main on every render. Hotplug accuracy can
@@ -334,13 +272,11 @@ export function TrayMenu() {
 
   const activeHk = (key: HotkeySettingKey): string[] =>
     activeTrayHotkeyKeys(hotkeys, registrationStatus, key, shortcutPlatform);
-  const liveHkFor: Record<Exclude<ModeKind, "auto">, string[]> = {
-    region: activeHk(TRAY_MODE_HOTKEY.region),
-    window: activeHk(TRAY_MODE_HOTKEY.window),
-    full: activeHk(TRAY_MODE_HOTKEY.full),
-    all: activeHk(TRAY_MODE_HOTKEY.all),
-    timed: activeHk(TRAY_MODE_HOTKEY.timed)
-  };
+  // `data-tip-keys` takes the chord as one string, written the way the
+  // platform writes it (`⌘⇧L` on macOS, `Ctrl+Shift+L` elsewhere).
+  // Undefined (no chip) when the chord is unbound or not registered.
+  const tipKeys = (keys: string[]): string | undefined =>
+    keys.length > 0 ? keys.join(shortcutPlatform === "darwin" ? "" : "+") : undefined;
   const quickHk = activeHk("quickCapture");
   const videoHk = activeHk("videoCapture");
   // Open Library is UNBOUND by default, so the header button's tooltip
@@ -349,8 +285,7 @@ export function TrayMenu() {
   // the button worked, the chord did nothing.) `activeHk` returns [] both
   // when it's unbound and when registration failed, so the tooltip only
   // ever promises a chord the OS actually handed us.
-  const openLibraryHk = activeHk("openLibrary");
-  const openLibraryKeys = openLibraryHk.length > 0 ? openLibraryHk.join("") : undefined;
+  const openLibraryKeys = tipKeys(activeHk("openLibrary"));
 
   // Measure the popover's natural content height and tell main to
   // setContentSize the BrowserWindow to match. Mirrors the float-
@@ -389,8 +324,8 @@ export function TrayMenu() {
   // takes the footer's Discard / Dismiss / Edit with it. The measurer
   // itself is unchanged and still identical on both surfaces — the cap
   // is published by the host, not computed here. The tray has no such
-  // cap because its content is structurally bounded (a fixed mode
-  // grid, one preview, one hotkey list) while the toast's grows with
+  // cap because its content is structurally bounded (a fixed capture
+  // row, one preview, one hotkey list) while the toast's grows with
   // whatever the model wrote and however many tags came back. If a
   // tray section ever becomes genuinely unbounded, copy the float-over
   // pattern rather than raising the ceiling again — and do NOT derive
@@ -490,7 +425,7 @@ export function TrayMenu() {
 
   const onCapture = (
     origin: CaptureInvocationOrigin,
-    mode: "auto" | "region" | "window" | "timed"
+    mode: "auto" | "timed"
   ): void => {
     void dispatchInteractiveCapture(origin, mode);
   };
@@ -500,8 +435,8 @@ export function TrayMenu() {
     // round-trip to enumerate before clicking.
     void dispatch("capture:fullScreen", {});
   };
-  const onCaptureAllScreens = (): void => {
-    void dispatch("capture:allScreens", { mode: allScreensMode });
+  const onCaptureAllScreens = (mode: "split" | "stitched"): void => {
+    void dispatch("capture:allScreens", { mode });
   };
   const onCaptureVideo = (): void => {
     // Mirrors the videoCapture global hotkey: opens the auto-mode
@@ -509,6 +444,58 @@ export function TrayMenu() {
     // recording lifecycle surfaces via the events:recording:* broadcasts.
     if (canRecordVideo) void dispatch("capture:videoInteractive", {});
   };
+  // Badges only say something when there is more than one display: with
+  // one, both All Screens buttons make the same single image.
+  const multiDisplay = displayCount > 1;
+  const trayTools: ReadonlyArray<{
+    kind: TrayTool;
+    label: string;
+    tip: string;
+    detail: string;
+    keys: string | undefined;
+    badge?: string;
+    onClick: () => void;
+  }> = [
+    {
+      kind: "full",
+      label: "Capture full screen",
+      tip: "Full screen",
+      detail: "The display under the pointer",
+      keys: tipKeys(activeHk(TRAY_MODE_HOTKEY.full)),
+      onClick: onCaptureFullScreen
+    },
+    {
+      kind: "allSplit",
+      label: "Capture all screens, one image per display",
+      tip: "All screens, one image each",
+      detail: multiDisplay
+        ? `${displayCount} displays, ${displayCount} images`
+        : "One image per display",
+      // The All Screens hotkey captures stitched, so its chord belongs
+      // on the stitched button, never this one.
+      keys: undefined,
+      ...(multiDisplay ? { badge: `×${displayCount}` } : {}),
+      onClick: () => onCaptureAllScreens("split")
+    },
+    {
+      kind: "allStitched",
+      label: "Capture all screens as one stitched image",
+      tip: "All screens, one image",
+      detail: "Every display stitched side by side",
+      keys: tipKeys(activeHk(TRAY_MODE_HOTKEY.allStitched)),
+      ...(multiDisplay ? { badge: "×1" } : {}),
+      onClick: () => onCaptureAllScreens("stitched")
+    },
+    {
+      kind: "timed",
+      label: "Timed capture",
+      tip: "Timed capture",
+      detail: "Counts down 5 seconds, then opens Quick Capture",
+      keys: tipKeys(activeHk(TRAY_MODE_HOTKEY.timed)),
+      badge: "5s",
+      onClick: () => onCapture("tray.timed", "timed")
+    }
+  ];
   const onCopyLastSnap = (
     preset: "low" | "med" | "high"
   ): ReturnType<typeof copyImagePreset> | undefined => {
@@ -614,148 +601,72 @@ export function TrayMenu() {
           resizes, so the extra strip costs nothing when absent. */}
       <AppUpdateRow variant="tray" />
 
-      {/* Quick Capture + Record Video — the two headline actions, the
-          app's primary verbs. Both are promoted out of the grid because
-          they're the highest-frequency paths and together advertise
-          what PwrSnap does: snap a still or record a clip. Quick Capture
-          (orange fill) is the default snap — smart auto-mode that picks
-          region / window / full screen from where the cursor points;
-          Record Video (accent outline) opens the same selector and
-          records what you pick. The explicit snap modes sit in the grid
-          below as opt-in specializations. */}
-      <button
-        className="ps-tray__quick"
-        type="button"
-        onClick={() => onCapture("tray.quick_capture", "auto")}
-      >
-        <span className="ps-tray__quick-l">
-          <span className="ps-tray__quick-eyebrow">Quick Capture</span>
-          <span className="ps-tray__quick-sub">
-            Click a window, or drag to snap an area
+      {/* The headline row: the app's two verbs, side by side. Quick
+          Capture (orange fill) is the default snap — smart auto-mode that
+          picks a window on click and an area on drag, so Region and Window
+          need no button of their own. Record (accent outline) opens the
+          same selector and records what you pick. They share one row so
+          the popover spends its height on the Recent section below. */}
+      <div className="ps-tray__headline">
+        <button
+          className="ps-tray__quick"
+          type="button"
+          onClick={() => onCapture("tray.quick_capture", "auto")}
+        >
+          <span className="ps-tray__quick-l">
+            <span className="ps-tray__quick-eyebrow">Quick Capture</span>
+            <span className="ps-tray__quick-sub">
+              Click a window, or drag to snap an area
+            </span>
           </span>
-        </span>
-        <span className="ps-tray__quick-hk">
-          {quickHk.length > 0
-            ? quickHk.map((k, i) => <Kbd key={`${k}-${i}`}>{k}</Kbd>)
-            : null}
-        </span>
-      </button>
-
-      <button
-        className="ps-tray__quick ps-tray__quick--video"
-        type="button"
-        disabled={!canRecordVideo}
-        onClick={onCaptureVideo}
-      >
-        <span className="ps-tray__quick-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="6" width="13" height="12" rx="2" />
-            <path d="m16 10 5-3v10l-5-3z" />
-          </svg>
-        </span>
-        <span className="ps-tray__quick-l">
-          <span className="ps-tray__quick-eyebrow">Record Video</span>
-          <span className="ps-tray__quick-sub">
-            Click a window, or drag an area to record
+          <span className="ps-tray__quick-hk">
+            {quickHk.length > 0
+              ? quickHk.map((k, i) => <Kbd key={`${k}-${i}`}>{k}</Kbd>)
+              : null}
           </span>
-        </span>
-        <span className="ps-tray__quick-hk">
-          {videoHk.length > 0
-            ? videoHk.map((k, i) => <Kbd key={`${k}-${i}`}>{k}</Kbd>)
-            : null}
-        </span>
-      </button>
+        </button>
 
-      <div className="ps-tray__modes">
-        {MODES.map((m) => {
-          const hk = liveHkFor[m.id];
-          const tileClick = (() => {
-            if (m.id === "region") return () => onCapture("tray.region", "region");
-            if (m.id === "window") return () => onCapture("tray.window", "window");
-            if (m.id === "full") return onCaptureFullScreen;
-            if (m.id === "all") return onCaptureAllScreens;
-            if (m.id === "timed") return () => onCapture("tray.timed", "timed");
-            return undefined;
-          })();
-          return (
-            <button
-              key={m.id}
-              className={
-                "ps-mode" +
-                (m.available ? "" : " is-disabled") +
-                (m.span2 === true ? " ps-mode--wide" : "")
-              }
-              type="button"
-              disabled={!m.available}
-              data-tip={m.available ? undefined : "Coming in a later phase"}
-              onClick={tileClick}
-            >
-              <span className="ps-mode__icon">
-                <ModeIcon kind={m.id} />
-              </span>
-              <span className="ps-mode__name">{m.name}</span>
-              {m.id === "all" ? (
-                // Segmented toggle: `N×` (one capture per display) /
-                // `1×` (single stitched composite). Span-based (not
-                // nested <button>) because we sit inside the tile's
-                // outer <button> — clicking either segment changes
-                // mode but does NOT fire the capture; the user still
-                // clicks the tile body for that. stopPropagation
-                // keeps the toggle "sticky".
-                <span
-                  className="ps-mode__seg"
-                  role="group"
-                  aria-label="All Screens output mode"
-                >
-                  <span
-                    role="radio"
-                    aria-checked={allScreensMode === "split"}
-                    tabIndex={-1}
-                    className={
-                      "ps-mode__seg-opt" +
-                      (allScreensMode === "split" ? " is-on" : "")
-                    }
-                    data-tip={
-                      displayCount > 1
-                        ? `One capture per display (${displayCount} images)`
-                        : "One capture per display"
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setAllScreensMode("split");
-                    }}
-                  >
-                    {displayCount}×
-                  </span>
-                  <span
-                    role="radio"
-                    aria-checked={allScreensMode === "stitched"}
-                    tabIndex={-1}
-                    className={
-                      "ps-mode__seg-opt" +
-                      (allScreensMode === "stitched" ? " is-on" : "")
-                    }
-                    data-tip="Single stitched image spanning all displays"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setAllScreensMode("stitched");
-                    }}
-                  >
-                    1×
-                  </span>
-                </span>
-              ) : (
-                <span className="ps-mode__hk">
-                  {hk.map((k, i) => (
-                    <span key={i} className="ps-kbd">
-                      {k}
-                    </span>
-                  ))}
-                </span>
-              )}
-            </button>
-          );
-        })}
+        <button
+          className="ps-tray__record"
+          type="button"
+          disabled={!canRecordVideo}
+          data-tip="Record video"
+          data-tip-detail="Click a window, or drag an area to record"
+          onClick={onCaptureVideo}
+        >
+          <span className="ps-tray__record-l">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="6" width="13" height="12" rx="2" />
+              <path d="m16 10 5-3v10l-5-3z" />
+            </svg>
+            Record
+          </span>
+          {videoHk.length > 0 ? (
+            <span className="ps-tray__record-hk">
+              {videoHk.map((k, i) => <Kbd key={`${k}-${i}`}>{k}</Kbd>)}
+            </span>
+          ) : null}
+        </button>
+      </div>
+
+      <div className="ps-tray__tools" role="group" aria-label="More ways to capture">
+        {trayTools.map((tool) => (
+          <button
+            key={tool.kind}
+            className="ps-tool"
+            type="button"
+            aria-label={tool.label}
+            data-tip={tool.tip}
+            data-tip-detail={tool.detail}
+            data-tip-keys={tool.keys}
+            onClick={tool.onClick}
+          >
+            <TrayToolIcon kind={tool.kind} />
+            {tool.badge !== undefined ? (
+              <span className="ps-tool__badge" aria-hidden="true">{tool.badge}</span>
+            ) : null}
+          </button>
+        ))}
       </div>
 
       {lastSnap !== undefined && (

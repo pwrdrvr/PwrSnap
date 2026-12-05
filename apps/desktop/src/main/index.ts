@@ -874,7 +874,7 @@ function handlerFor(kind: HotkeyKind): () => void {
       };
     case "fullScreen":
       // Capture the display under the cursor end-to-end (no selector).
-      // Same `capture:fullScreen` verb the tray's Full Screen tile uses.
+      // Same `capture:fullScreen` verb the tray's Full screen button uses.
       return () => {
         log.info("global hotkey fired", { kind });
         void runFullScreenCapture();
@@ -889,7 +889,7 @@ function handlerFor(kind: HotkeyKind): () => void {
       };
     case "timed":
       // 5-second countdown, then the auto-mode selector. Routed through
-      // `capture:interactive` (mode `"timed"`), same as the tray tile.
+      // `capture:interactive` (mode `"timed"`), same as the tray's Timed button.
       return () => {
         triggerInteractiveCaptureFromHotkey("timed", kind);
       };
@@ -1076,7 +1076,7 @@ async function runInteractiveCapture(
 }
 
 /** Full Screen hotkey — capture the display under the cursor with no
- *  selector. Mirrors the tray's Full Screen tile (`capture:fullScreen`). */
+ *  selector. Mirrors the tray's Full screen button (`capture:fullScreen`). */
 async function runFullScreenCapture(): Promise<void> {
   const log = getMainLogger("pwrsnap:shortcut");
   const result = await bus.dispatch("capture:fullScreen", {}, { principal: "ipc" });
@@ -1089,7 +1089,7 @@ async function runFullScreenCapture(): Promise<void> {
 }
 
 /** All Screens hotkey — stitch every connected display into a single
- *  image. Mirrors the tray's All Screens tile (`capture:allScreens`,
+ *  image. Mirrors the tray's stitched All screens button (`capture:allScreens`,
  *  stitched mode). */
 async function runAllScreensCapture(): Promise<void> {
   const log = getMainLogger("pwrsnap:shortcut");

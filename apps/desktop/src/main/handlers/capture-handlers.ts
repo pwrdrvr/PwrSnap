@@ -944,7 +944,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
   // panel — so there's nothing to recover. If a future change makes
   // this path activate PwrSnap (e.g. a confirmation HUD), re-introduce
   // both calls here in lockstep with capture-handlers.ts:254-262.
-  bus.register("capture:fullScreen", releasingFloatOverDock<"capture:fullScreen">(async (req) => {
+  bus.register("capture:fullScreen", oneScreenGrabAtATime(releasingFloatOverDock<"capture:fullScreen">(async (req) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -996,9 +996,9 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       });
     }
     return persisted;
-  }));
+  })));
 
-  bus.register("capture:allScreens", releasingFloatOverDock<"capture:allScreens">(async (req) => {
+  bus.register("capture:allScreens", oneScreenGrabAtATime(releasingFloatOverDock<"capture:allScreens">(async (req) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -1029,7 +1029,15 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     const cursorSamplePromise = startCursorSampleIfEnabled();
 
     if (req.mode === "split") {
-      // One capture record per display. We serialize the screencapture
+      // One capture record per display, saved as a capture SET (a Library
+      // group) when there is more than one display — the same shape the
+      // selector's "Separate" output and Burst Review save, so the N
+      // images read as one shot of the desk, not N unrelated snaps.
+      // Members are ordered left to right (then top to bottom) by display
+      // position, so `set_index` follows the physical layout rather than
+      // the OS's display enumeration order.
+      //
+      // We serialize the screencapture
       // invocations — `/usr/sbin/screencapture` doesn't like concurrent
       // calls (they race on the cursor-hide global), and 3 displays at
       // ~70ms each is still under 250ms total.
@@ -1051,7 +1059,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
           await bus.dispatch("library:delete", { id: r.id }, { principal: "ipc" });
         }
       };
-      for (const d of displays) {
+      const ordered = [...displays].sort(
+        (a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y || a.id - b.id
+      );
+      const setId = ordered.length >= 2 ? nanoid(16) : null;
+      for (const [setIndex, d] of ordered.entries()) {
         const captureResult = await captureScreen(d.id);
         if (!captureResult.ok) {
           await rollback(captureResult.reason);
@@ -1067,7 +1079,8 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
             cursorSamplePromise,
             { x: d.bounds.x, y: d.bounds.y, w: d.bounds.width, h: d.bounds.height },
             d.scaleFactor
-          )
+          ),
+          ...(setId === null ? {} : { set: { setId, setIndex } })
         });
         if (!persisted.ok) {
           await rollback(persisted.error.code);
@@ -1075,16 +1088,16 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         }
         records.push(persisted.value);
       }
-      // Only the last capture drives the float-over toast — N toasts
-      // for N displays would flash through too fast for the user to
-      // see any of them, and the library refresh already reflects all
-      // N rows.
-      const last = records[records.length - 1];
-      if (last !== undefined) {
+      // One toast, on the set's first member (the leftmost display), as
+      // the selector's Separate opens on pick #1 — N toasts for N
+      // displays would flash through too fast to see, and the rest are a
+      // click away in the toast's recent rail and the Library group.
+      const first = records[0];
+      if (first !== undefined) {
         setFloatOverState({
           kind: "show-loaded",
-          captureId: last.id,
-          record: last
+          captureId: first.id,
+          record: first
         });
       }
       return ok({ records });
@@ -1144,7 +1157,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       record: persisted.value
     });
     return ok({ records: [persisted.value] });
-  }));
+  })));
 
   bus.register("capture:window", async () => {
     return err({
@@ -2246,6 +2259,29 @@ async function unlinkTempPaths(paths: readonly string[]): Promise<void> {
  * the WindowServer to finish the hide, short enough that the user
  * doesn't perceive lag between click and shutter.
  */
+type ScreenGrabCommand = "capture:fullScreen" | "capture:allScreens";
+
+/**
+ * One no-selector screen grab (Full Screen, All Screens) at a time, in
+ * the order they were asked for. Each grab hides PwrSnap's chrome, shoots,
+ * saves, then opens its toast. Two overlapping grabs (a hotkey pressed
+ * twice, or a hotkey and a tray click) interleaved those steps: the first
+ * run's toast opened while the second was still shooting, so the toast
+ * landed in the second run's capture. Queued, the second grab starts after
+ * the first has finished and hides that toast before it shoots. A failed
+ * or throwing grab never blocks the queue.
+ */
+let screenGrabQueue: Promise<unknown> = Promise.resolve();
+function oneScreenGrabAtATime<C extends ScreenGrabCommand>(
+  handler: CommandHandler<C>
+): CommandHandler<C> {
+  return (req, ctx) => {
+    const run = screenGrabQueue.then(() => handler(req, ctx));
+    screenGrabQueue = run.catch(() => undefined);
+    return run;
+  };
+}
+
 /**
  * `capture:fullScreen` / `capture:allScreens` hide PwrSnap's chrome — the
  * float-over's screen-edge dock included — with no selector session
@@ -2254,7 +2290,7 @@ async function unlinkTempPaths(paths: readonly string[]): Promise<void> {
  * or it stays down until the next capture. A no-op whenever anything
  * else owns the float-over by then.
  */
-function releasingFloatOverDock<C extends "capture:fullScreen" | "capture:allScreens">(
+function releasingFloatOverDock<C extends ScreenGrabCommand>(
   handler: CommandHandler<C>
 ): CommandHandler<C> {
   return async (req, ctx) => {

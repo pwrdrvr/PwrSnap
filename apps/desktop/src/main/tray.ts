@@ -151,7 +151,12 @@ const TRAY_RESIZE_CHANNEL = "tray:resize";
  *  ceiling; the bump is purely for video. The popover is anchored
  *  top-down from the menubar tray icon, so growing taller doesn't
  *  push off-screen — Electron clamps to workArea automatically. */
-const TRAY_HEIGHT_MIN = 200;
+/*  Floor lowered 200 → 120 when the capture section went from Quick
+ *  Capture + Record Video + a three-row mode grid to one headline row and
+ *  one toolbar row: the empty-Library popover measures ~166 CSS px, and a
+ *  floor above the content pads the window below the popover's rounded
+ *  bottom edge. 120 still rejects a measurement collapsed to nothing. */
+const TRAY_HEIGHT_MIN = 120;
 const TRAY_HEIGHT_MAX = 1040;
 /** Largest tray width. The renderer may request the shared compact width
     on a low-resolution work area, but no renderer message may expand the

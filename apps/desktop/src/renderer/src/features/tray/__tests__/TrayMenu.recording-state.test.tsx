@@ -69,13 +69,13 @@ function installFakeApi(initialState: RecordingState): {
 }
 
 function recordVideoButton(): HTMLButtonElement {
-  const button = container?.querySelector<HTMLButtonElement>(".ps-tray__quick--video");
-  if (button === null || button === undefined) throw new Error("missing Record Video button");
+  const button = container?.querySelector<HTMLButtonElement>(".ps-tray__record");
+  if (button === null || button === undefined) throw new Error("missing Record button");
   return button;
 }
 
 describe("TrayMenu recording-attempt admission", () => {
-  test("disables Record Video through permission/failure and enables it at ready", async () => {
+  test("disables Record through permission/failure and enables it at ready", async () => {
     const api = installFakeApi({
       phase: "failed",
       sessionId: "failed-1",

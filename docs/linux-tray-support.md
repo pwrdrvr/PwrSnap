@@ -21,7 +21,7 @@ menu"; the implementation is
 On Linux the tray offers Quick Capture, Record Video, **Show Last Capture**,
 Open Library, Settings and Quit. The first two and the last three are the same
 verbs as the popover's primary actions; "Show Last Capture…" opens the popover
-itself — the last-snap preview, the mode grid and the export preset row that a
+itself — the last-snap preview, the capture toolbar and the export preset row that a
 native menu cannot draw. See §"The popover on Linux" below for what that costs
 on Wayland.
 

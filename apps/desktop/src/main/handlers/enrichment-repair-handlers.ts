@@ -32,6 +32,7 @@ import {
 } from "../ai/enrichment-repair-job";
 import { bus } from "../command-bus";
 import type { EnrichmentRepairDispatcher } from "./codex-handlers";
+import { coalesceJobPublishes } from "../ai/coalesce-job-publish";
 import { broadcastRendererEventToLocalWindows } from "../events";
 import { getMainLogger } from "../log";
 import { getAiRun } from "../persistence/ai-runs-repo";
@@ -110,9 +111,15 @@ function publishJob(job: EnrichmentRepairJob | null): void {
       skipped: job.skipped
     });
   }
+  broadcastJob(job);
+}
+
+/** Latest snapshot wins; a burst of updates is one send per interval, and a
+ *  finished job or dismissal is sent at once. See coalesce-job-publish.ts. */
+const broadcastJob = coalesceJobPublishes((job) => {
   broadcastRendererEventToLocalWindows(EVENT_CHANNELS.enrichmentRepairJob, { job });
   relayRendererEventToPeer(EVENT_CHANNELS.enrichmentRepairJob, { job });
-}
+});
 
 type RunOutcome = { status: AiRunStatus; error: string | null };
 

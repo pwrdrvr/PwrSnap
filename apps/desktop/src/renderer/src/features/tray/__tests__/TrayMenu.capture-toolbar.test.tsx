@@ -169,6 +169,11 @@ describe("TrayMenu capture toolbar", () => {
     expect(badge(tool(SPLIT))).toBe(c.split);
     expect(badge(tool(STITCHED))).toBe(c.stitched);
     expect(badge(tool(TIMED))).toBe("5s");
+    // Main saves a group only with 2+ displays; one display is an
+    // ordinary snap, so the tooltip must not promise a group.
+    expect(/group/iu.test(tool(SPLIT).getAttribute("data-tip-detail") ?? "")).toBe(
+      c.displays > 1
+    );
   });
 
   // Oracle: a button's tooltip chord is the platform's display text for

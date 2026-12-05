@@ -35,14 +35,13 @@ describe("compact popover styling", () => {
     expect(trayCss).not.toMatch(
       /\[data-popover-density="compact"\][^{}]*\.ps-tray__record-hk[^{}]*\{[^}]*display\s*:\s*none/s
     );
-    // The chip rides the eyebrow row: a grid area, with the label column
-    // flattened so eyebrow and sub-line are items of the button.
-    expect(trayCss).toMatch(
-      /\[data-popover-density="compact"\]\s+\.ps-tray__quick-l\s*\{[^}]*display\s*:\s*contents/s
-    );
-    expect(trayCss).toMatch(
-      /\[data-popover-density="compact"\]\s+\.ps-tray__quick-hk\s*\{[^}]*grid-area\s*:\s*k/s
-    );
+    // The chip rides the eyebrow row at every density: a grid area, with the
+    // label column flattened so eyebrow and sub-line are items of the
+    // button. Unscoped, because Quick Capture shares its row with Record
+    // and a chord beside the sub-line wraps it even at the regular width.
+    expect(trayCss).toMatch(/(^|\})\s*\.ps-tray__quick-l\s*\{[^}]*display\s*:\s*contents/s);
+    expect(trayCss).toMatch(/(^|\})\s*\.ps-tray__quick-hk\s*\{[^}]*grid-area\s*:\s*k/s);
+    expect(trayCss).toMatch(/(^|\})\s*\.ps-tray__quick-sub\s*\{[^}]*grid-area\s*:\s*s/s);
   });
 
   it("keeps the video toast's receipt to one line, and its Codex row reachable", () => {

@@ -462,7 +462,7 @@ Four things that bite:
   `scrollbar-contract.test.ts` fails on one.
 
 The tray has no cap, deliberately: its content is structurally bounded
-(fixed mode grid, one preview, one hotkey list) while the toast's grows
+(one headline row, one capture toolbar row, one preview, the Recent strip) while the toast's grows
 with whatever the model wrote. The MEASURER stays identical on both —
 the cap is published by the host onto the wrapper, not computed inside
 the shared code — so fixes still flow between them.

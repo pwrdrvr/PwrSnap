@@ -241,9 +241,19 @@
 /* Quick Capture button — promoted to the prominent default action.
    Orange fill + outlined ring + reverse-video text so it reads as
    "press this to capture" without ambiguity; the explicit modes
-   below are opt-in specializations. */
+   below are opt-in specializations.
+
+   The chord rides the eyebrow row and the sub-line takes the full width
+   beneath it, at every density. Quick Capture shares its row with Record,
+   so beside the sub-line a three-chip chord (Windows draws `Ctrl` `Shift`
+   `C`) squeezed it onto two lines at the regular width. The chord is never
+   hidden: it is the one a new user actually has. */
 .ps-tray__quick {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  display: grid;
+  grid-template: "e k" auto "s s" auto / 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 3px;
   width: calc(100% - 28px);
   margin: 10px 14px 8px;
   padding: 9px 12px;
@@ -270,16 +280,20 @@
   outline-color: var(--focus-ring);
   outline-offset: 3px;
 }
-.ps-tray__quick-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* `display: contents` lets the eyebrow and sub-line be grid items of the
+   button itself. */
+.ps-tray__quick-l { display: contents; }
 .ps-tray__quick-eyebrow {
+  grid-area: e;
   font: 700 12px/1 var(--font-display);
   letter-spacing: -0.005em;
 }
 .ps-tray__quick-sub {
+  grid-area: s;
   font: 500 10px/1.2 var(--font-sans);
   opacity: 0.78;
 }
-.ps-tray__quick-hk { display: flex; gap: 3px; align-items: center; flex-shrink: 0; }
+.ps-tray__quick-hk { grid-area: k; display: flex; gap: 3px; align-items: center; flex-shrink: 0; }
 /* Reverse-video kbd chips on the orange button: dark transparent
    pill instead of the light-on-dark default, so they don't fight
    the button fill for attention. */
@@ -446,21 +460,6 @@
   aspect-ratio: 16 / 10;
 }
 [data-popover-density="compact"] .ps-tray__last-preview { aspect-ratio: 2 / 1; }
-/* Quick Capture and Record carry the chords a new user actually has, so
-   they keep them: the chip moves onto the eyebrow row and the sub-line takes
-   the full width beneath it. `display: contents` on the label column lets the
-   eyebrow and sub-line be grid items of the button itself. */
-[data-popover-density="compact"] .ps-tray__quick {
-  display: grid;
-  grid-template: "e k" auto "s s" auto / 1fr auto;
-  align-items: center;
-  column-gap: 10px;
-  row-gap: 3px;
-}
-[data-popover-density="compact"] .ps-tray__quick-l { display: contents; }
-[data-popover-density="compact"] .ps-tray__quick-eyebrow { grid-area: e; }
-[data-popover-density="compact"] .ps-tray__quick-hk { grid-area: k; }
-[data-popover-density="compact"] .ps-tray__quick-sub { grid-area: s; }
 /* Record narrows with the popover; its chord stays. */
 [data-popover-density="compact"] .ps-tray__record { min-width: 84px; padding: 7px 9px; }
 /* `contain` to match the library + float-over thumbnail policy —

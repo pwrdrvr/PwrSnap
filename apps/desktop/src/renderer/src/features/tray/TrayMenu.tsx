@@ -474,7 +474,8 @@ export function TrayMenu() {
       tip: "All screens, as a group",
       detail: multiDisplay
         ? `One image per display: ${displayCount} images in one Library group`
-        : "One image per display, as a Library group",
+        : // One display saves an ordinary snap (main makes no group of one).
+          "One image per display",
       // The All Screens hotkey captures stitched, so its chord belongs
       // on the stitched button, never this one.
       keys: undefined,

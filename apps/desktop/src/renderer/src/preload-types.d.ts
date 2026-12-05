@@ -197,6 +197,10 @@ declare global {
         width: number;
         height: number;
         mode?: "toast" | "dock";
+        /** Dock only, while the hover peek makes the window taller than
+         *  the tabs: where the stack sits inside it, CSS px. */
+        stackTop?: number;
+        stackHeight?: number;
       }): void;
       /** Drive a drag of the float-over's screen-edge dock. */
       requestFloatOverDockDrag(phase: "start" | "move" | "end"): void;
@@ -206,6 +210,9 @@ declare global {
         through: boolean,
         solid?: ReadonlyArray<{ x: number; y: number; width: number; height: number }>
       ): void;
+      /** Acknowledge a `floatOverDockResizeSync` frame barrier once the
+       *  requested animation frames have fired. */
+      ackFloatOverDockResize(token: number): void;
       /** Ask main to send the current float-over state on
        *  `floatOverState`. Call only after subscribing to that channel. */
       requestFloatOverState(): void;

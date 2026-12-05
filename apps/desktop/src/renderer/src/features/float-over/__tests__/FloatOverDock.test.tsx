@@ -15,8 +15,10 @@ import {
   type VideoRange
 } from "@pwrsnap/shared";
 import { FloatOver } from "../FloatOver";
+import { FloatOverDockPeek } from "../FloatOverDockPeek";
 import { FloatOverHost } from "../FloatOverHost";
 import { DOCK_TUCK_COUNTDOWN_MS, FIRST_RUN_GRACE_MS } from "../float-over-dock-model";
+import { PEEK_INTENT_MS } from "../float-over-dock-peek";
 
 beforeAll(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -117,6 +119,7 @@ type HostApi = {
   dispatch: ReturnType<typeof vi.fn>;
   resize: ReturnType<typeof vi.fn>;
   passThrough: ReturnType<typeof vi.fn>;
+  ackDockResize: ReturnType<typeof vi.fn>;
   /** What `library:list` serves, newest first. `showSnap` adds to it. */
   library: CaptureRecord[];
   /** Runs of a verb, as `[request]` tuples. */
@@ -188,6 +191,7 @@ function installHostApi(options: {
   });
   const resize = vi.fn();
   const passThrough = vi.fn();
+  const ackDockResize = vi.fn();
   window.pwrsnapApi = {
     dispatch,
     on: (channel: string, handler: EventHandler) => {
@@ -201,6 +205,7 @@ function installHostApi(options: {
     requestFloatOverResize: resize,
     requestFloatOverDockDrag: vi.fn(),
     requestFloatOverState: vi.fn(),
+    ackFloatOverDockResize: ackDockResize,
     setFloatOverPassThrough: passThrough,
     startCaptureDrag: vi.fn()
   } as unknown as NonNullable<Window["pwrsnapApi"]>;
@@ -211,6 +216,7 @@ function installHostApi(options: {
     dispatch,
     resize,
     passThrough,
+    ackDockResize,
     library,
     calls: (verb) =>
       dispatch.mock.calls.filter(([name]) => name === verb).map(([, req]) => req)
@@ -1180,5 +1186,254 @@ describe("FloatOverHost rail: the recent-snaps catalog", () => {
     api.library.splice(api.library.findIndex((row) => row.id === "toast_old"), 1);
     await push(api, EVENT_CHANNELS.capturesChanged, { changedIds: ["toast_old"] });
     expect(el.querySelectorAll(".fo-rail__item")).toHaveLength(2);
+  });
+});
+
+// The peek: rest on a tab and a bigger look at that snap flies out beside
+// the stack, with copy S / M / L, Open full size and Move to Trash.
+describe("FloatOverHost dock peek", () => {
+  async function dockWithTwoSnaps(): Promise<{ api: HostApi; el: HTMLDivElement }> {
+    const api = installHostApi();
+    const el = await mountHost();
+    await showSnap(api, "cap_1", "completed");
+    await showSnap(api, "cap_2", "completed");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+    await push(api, EVENT_CHANNELS.floatOverDockRoom, { above: 400, below: 400 });
+    return { api, el };
+  }
+  async function hover(target: Element): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+    });
+  }
+  const tab = (el: HTMLElement, i: number): Element => el.querySelectorAll(".fod-tab")[i]!;
+  const peek = (el: HTMLElement): HTMLElement | null =>
+    el.querySelector<HTMLElement>('[data-testid="float-over-dock-peek"]');
+
+  test("opens after the pointer rests on a tab, and the window grows beside and below the stack", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS - 50);
+    expect(peek(el)).toBeNull();
+    await advance(60);
+    expect(peek(el)?.dataset.captureId).toBe("cap_2");
+    // The post tells main where the stack is inside the taller window.
+    const last = api.resize.mock.calls.at(-1)?.[0] as { mode: string; stackTop?: number; stackHeight?: number };
+    expect(last.mode).toBe("dock");
+    expect(last.stackHeight).toBe(2 * 54 + 6);
+    // Room below the stack's top: the window does not grow above it, so
+    // the tabs cannot jump while main catches up.
+    expect(last.stackTop).toBe(0);
+  });
+
+  test("copy M from the card copies the Med preset of that snap", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 1));
+    await advance(PEEK_INTENT_MS + 10);
+    const sizes = peek(el)!.querySelectorAll<HTMLButtonElement>(".fod-peek__size");
+    expect(Array.from(sizes, (b) => b.querySelector("b")?.textContent)).toEqual(["S", "M", "L"]);
+    await act(async () => {
+      sizes[1]!.click();
+    });
+    await flush();
+    expect(api.calls("clipboard:copy")).toEqual([{ captureId: "cap_1", preset: "med" }]);
+    expect(sizes[1]!.textContent).toBe("Copied");
+  });
+
+  test("Open full size hands the snap to the Library and takes it off the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    await act(async () => {
+      peek(el)!.querySelector<HTMLButtonElement>(".fod-peek__open")!.click();
+    });
+    await flush();
+    expect(api.calls("library:openInLibrary")).toEqual([{ captureId: "cap_2" }]);
+    expect(peek(el)).toBeNull();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+  });
+
+  test("Trash takes two clicks, then moves the snap to Trash and off the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    const trash = peek(el)!.querySelector<HTMLButtonElement>('[data-testid="float-over-dock-peek-trash"]')!;
+    await act(async () => {
+      trash.click();
+    });
+    expect(api.calls("library:delete")).toEqual([]);
+    await act(async () => {
+      trash.click();
+    });
+    await flush();
+    expect(api.calls("library:delete")).toEqual([{ id: "cap_2" }]);
+    expect(api.calls("library:purge")).toEqual([]);
+    expect(peek(el)).toBeNull();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+  });
+
+  test("a press on a tab closes the card and still opens the toast", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    expect(peek(el)).not.toBeNull();
+    await press(tab(el, 0));
+    expect(peek(el)).toBeNull();
+    expect(api.calls("float-over:open")).toEqual([{ captureId: "cap_2" }]);
+  });
+
+  test("acknowledges floatOverDockResizeSync after the requested animation frames", async () => {
+    const rafQueue: Array<FrameRequestCallback> = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    try {
+      const api = installHostApi();
+      await mountHost();
+
+      await push(api, EVENT_CHANNELS.floatOverDockResizeSync, { token: 7, frames: 2 });
+      expect(api.ackDockResize).not.toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!(16);
+      expect(api.ackDockResize).not.toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!(32);
+      expect(api.ackDockResize).toHaveBeenCalledTimes(1);
+      expect(api.ackDockResize).toHaveBeenCalledWith(7);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  test("unloaded snap (record: null) shows neutral copy note, not video GIF/MP4 instructions", async () => {
+    installHostApi();
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const peekRoot = createRoot(el);
+    try {
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_loading",
+              addedAt: 1,
+              record: null,
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      const note = el.querySelector(".fod-peek__note")?.textContent;
+      expect(note).toBe("Click the tab to copy.");
+      expect(note).not.toMatch(/GIF|MP4/i);
+
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_vid",
+              addedAt: 2,
+              record: { ...record("cap_vid"), kind: "video" } as CaptureRecord,
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      expect(el.querySelector(".fod-peek__note")?.textContent).toBe(
+        "Click the tab to copy as GIF or MP4."
+      );
+    } finally {
+      await act(async () => peekRoot.unmount());
+      el.remove();
+    }
+  });
+
+  test("PeekCopyRow ignores async copy completion after unmount without leaking timers", async () => {
+    let resolveCopy!: (value: { ok: boolean; value: undefined }) => void;
+    const copyPending = new Promise<{ ok: boolean; value: undefined }>((resolve) => {
+      resolveCopy = resolve;
+    });
+    const api = installHostApi();
+    const baseDispatch = api.dispatch.getMockImplementation() as (
+      name: string,
+      req: Record<string, unknown>
+    ) => Promise<unknown>;
+    api.dispatch.mockImplementation((name: string, req: Record<string, unknown>) =>
+      name === "clipboard:copy" ? copyPending : baseDispatch(name, req)
+    );
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const peekRoot = createRoot(el);
+    try {
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_copy",
+              addedAt: 1,
+              record: record("cap_copy"),
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      await flush();
+
+      const medSize = el.querySelectorAll<HTMLButtonElement>(".fod-peek__size")[1]!;
+      await act(async () => {
+        medSize.click();
+      });
+      expect(api.calls("clipboard:copy")).toEqual([{ captureId: "cap_copy", preset: "med" }]);
+
+      // Unmount before clipboard:copy settles (user closed peek or switched tabs).
+      await act(async () => peekRoot.unmount());
+      const timersBeforeResolve = vi.getTimerCount();
+
+      await act(async () => {
+        resolveCopy({ ok: true, value: undefined });
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(timersBeforeResolve);
+    } finally {
+      el.remove();
+    }
   });
 });

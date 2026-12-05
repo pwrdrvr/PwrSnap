@@ -82,7 +82,7 @@ and
   never be shown.
 - **The window is exactly the size of what it draws.** Transparent pixels
   still take clicks. The dock rests as an 18px sliver and widens only
-  while the pointer is over it. The one accepted exception is the rail
+  while the pointer is over it (or a peek is open, below). The one accepted exception is the rail
   beside a toast: it is only as tall as its thumbnails, capped at the
   toast's height (`--fo-rail-max`, a layout measure the host publishes
   before it measures), so with a short catalog the strip below it is
@@ -105,10 +105,72 @@ and
   14px past the right edge and 4px of tab showed. The spare strip is
   see-through, so it passes clicks like the rail's. The E2E specs
   assert where the tab lands (`dockGeometry`), not the window's width.
+- **The peek grows the window around the stack; the tabs never move.**
+  Resting on a tab for `PEEK_INTENT_MS` (350ms) flies a card out beside
+  the stack: the snap bigger, copy S / M / L, Open full size, Move to
+  Trash. Owners: the state machine and geometry in
+  [float-over-dock-peek.ts](../../apps/desktop/src/renderer/src/features/float-over/float-over-dock-peek.ts),
+  `FloatOverDock` / `FloatOverDockPeek`, and `floatOverDockWindowBounds` /
+  `floatOverDockRoom` in float-over.ts. The window then holds the stack
+  AND the card, and the dock post says where the stack sits inside it
+  (`stackTop`, `stackHeight`); main places the window so the stack lands
+  exactly where `floatOverDockBounds` puts a stack alone. The card stays
+  inside the room main reports on `floatOverDockRoom` (sent after every
+  dock layout and drag), so main never has to clamp the window, which
+  would move the tabs. **The stack's offset in the window must not depend
+  on which tab the card is for.** Main applies a layout a few frames after
+  the renderer draws it, so every change to that offset draws the tabs off
+  their spot until the window catches up (seen as the tabs popping on a
+  peek's open, close or tab switch). The window grows above the stack only
+  when the card cannot fit below the stack's top, and then by the
+  shortfall alone; a dock near the bottom of the screen still moves once
+  on open and once on close. Pinned by
+  [FloatOverDock-window.model.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverDock-window.model.test.tsx),
+  which also caps the work a sweep across the tabs does (one settings
+  read per dock, one metrics read per snap shown).
+- **A pointer that leaves across a see-through spot must be reported as
+  having left.** There the window is click-through, so the page never sees
+  the exit and Chromium keeps the last point it saw as the mouse position.
+  When the window then shrinks, its content (pinned to the screen edge)
+  slides under that stale point, Chromium re-hits it after the layout
+  change, and a tab is hovered by nobody: the tabs rolled out and the
+  peek reopened after they had fully closed. Main's pass-through watch is
+  the only thing that sees the cursor leave, so it sends the page a
+  `mouseLeave` input event (`checkPassThroughCursor`). The peek card is
+  flush with the window's far edge and bottom (no shadow margin), so
+  leaving the card is a real window exit. Pinned by the "tells the page
+  the mouse left" case in float-over-dock.test.ts. A drag measures from the stack, not the window
+  top. Everything but the card and the tabs passes clicks through
+  (`.fod-peek` is in `FLOAT_OVER_SOLID`). Hover is the stack's and the
+  card's, never the window's: most of a peek-sized window is
+  see-through. Pinned by
+  [float-over-dock-peek.property.test.ts](../../apps/desktop/src/renderer/src/features/float-over/__tests__/float-over-dock-peek.property.test.ts)
+  (a pointer-and-clock model) and the peek cases in float-over-dock.test.ts
+  and FloatOverDock.test.tsx. Design: the "Snap Actions" page of the
+  PwrSnap design canvas.
 - **No native shadow on the dock.** macOS draws the shadow, with a light
   rim, around the window's whole shape, which outlined the gap between
   the tabs. `setWindowShape` turns it off for the dock and back on for
   the toast.
+- **macOS origin-moving dock shrinks are shielded behind `setOpacity(0)`
+  across a frame barrier.** When a right-edge dock shrinks (`84 → 18`
+  after the tabs slide in, or `408 → 84` when a peek closes), or a peek
+  near the bottom shrinks upward, `BrowserWindow.setBounds` updates the
+  `NSWindow` origin in the browser process's `CATransaction` while
+  Chromium's GPU process commits the resized web surface through its own
+  `CAContext`. Calling `setBounds` while WindowServer still has
+  `alphaValue = 1` — even right after `setOpacity(0)` in the same turn —
+  lets the GPU process commit the smaller surface (whose right-pinned
+  sliver now sits at local `x = 0`) at the old window origin, flashing
+  the sliver at `workArea.right - 84` (or `-342`) before jumping to the
+  edge. On `darwin` only (`dockResizeNeedsOpacityShield`), `applyDockLayout`
+  sets `setOpacity(0)`, waits one renderer `requestAnimationFrame`
+  (`floatOverDockResizeSync` / `ackFloatOverDockResize`, with a bounded
+  fallback timeout) so WindowServer latches `alphaValue = 0`, calls
+  `setBounds`, waits two frames for Blink/GPU to paint the resized
+  viewport, and restores `setOpacity(1)`. Never run this on Windows
+  (`setOpacity` breaks transparent windows there). Pinned by
+  [float-over-dock-shrink.model.test.ts](../../apps/desktop/src/main/__tests__/float-over-dock-shrink.model.test.ts).
 - **No rounded window corners, ever** (`roundedCorners: false` in
   `createFloatOverWindow`). macOS and Windows 11 round a frameless
   window's corners unless told not to. The toast's own 14px radius hid
@@ -225,7 +287,7 @@ design canvas.
   snap stays on the edge tabs until explicitly dismissed.
 - **Every close onto visible tabs folds into the edge** (`is-tucking`, the
   `fo-tuck` keyframes in float-over-dock.css): the countdown, Tuck, and
-  a leave after taking the snap. A dismiss, Edit, Discard, a close with Recent captures
+  a leave after taking the snap. A dismiss, Open, Trash, Discard, a close with Recent captures
   off, tabs on the left, no dock (native Wayland) and reduced motion keep
   the plain fade. The fold is a transform on `.fo-shell`, never on
   `.fo-host__measure`: the host measures that wrapper's own box, so main

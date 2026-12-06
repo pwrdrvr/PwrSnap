@@ -288,7 +288,9 @@ design canvas.
   so no new mouseenter arrives: never reset the rail's hover on
   `show-loaded`. The rail clears it when it unmounts, which every path
   that hides the window does first, so a new capture inherits no hold.
-  Pinned by
+  Every mousemove re-derives the rail's hover from the point, as the
+  toast does its own, so a hold dropped by a blur comes back on the next
+  move. Pinned by
   [FloatOverHost-rail-hover.model.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverHost-rail-hover.model.test.tsx).
 - **It is a timeout, not a dismiss.** It goes through `onTimeout`, so the
   snap stays on the edge tabs until explicitly dismissed.

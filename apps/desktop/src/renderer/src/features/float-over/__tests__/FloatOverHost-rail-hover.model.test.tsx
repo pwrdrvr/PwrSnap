@@ -40,6 +40,12 @@ type Step =
   | { readonly kind: "mainOpen"; readonly pick: number }
   /** A new capture: chrome hide, selector, then the new toast. */
   | { readonly kind: "newCapture" }
+  /**
+   * The window loses focus (main re-showing it, another app activating),
+   * which drops every hover hold, and then the pointer moves — perhaps
+   * only within the node it is on. The move must restore the hold.
+   */
+  | { readonly kind: "blurThenMove"; readonly to: Where }
   | { readonly kind: "wait"; readonly ms: number };
 
 const stepArb: fc.Arbitrary<Step> = fc.oneof(
@@ -47,6 +53,7 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   fc.record({ kind: fc.constant("railClick" as const), pick: fc.nat(8) }),
   fc.record({ kind: fc.constant("mainOpen" as const), pick: fc.nat(8) }),
   fc.constant<Step>({ kind: "newCapture" }),
+  fc.record({ kind: fc.constant("blurThenMove" as const), to: fc.constantFrom<Where>("outside", "rail", "toast") }),
   fc.record({
     kind: fc.constant("wait" as const),
     ms: fc.oneof(fc.integer({ min: 1, max: 1500 }), fc.integer({ min: 1, max: DOCK_TUCK_COUNTDOWN_MS + 1000 }))
@@ -266,7 +273,15 @@ async function replay(steps: readonly Step[]): Promise<void> {
   /** What Chromium delivers when the pointer crosses from one node to another. */
   const cross = async (to: HTMLElement | null): Promise<void> => {
     const from = pointerEl;
-    if (from === to) return;
+    if (from === to) {
+      // A move within the node: no boundary events, only the move.
+      if (to !== null) {
+        await act(async () => {
+          to.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+        });
+      }
+      return;
+    }
     await act(async () => {
       // Hit testing already answers with the new node when these fire.
       pointerEl = to;
@@ -333,6 +348,14 @@ async function replay(steps: readonly Step[]): Promise<void> {
         if (step.to === "rail") railThumb = 0;
         await cross(elementAt(step.to));
         pointTo(m, step.to);
+      } else if (step.kind === "blurThenMove") {
+        await act(async () => {
+          window.dispatchEvent(new Event("blur"));
+        });
+        if (step.to === "rail" && m.where !== "rail") railThumb = 0;
+        await cross(elementAt(step.to));
+        // No time passes between the two, so the model only sees the move.
+        pointTo(m, step.to);
       } else if (step.kind === "railClick") {
         const index = nonCurrent(step.pick);
         if (index === null) continue;
@@ -356,7 +379,7 @@ async function replay(steps: readonly Step[]): Promise<void> {
         // The chrome hide parks the window: no pointer events reach it,
         // and the selection ends somewhere else.
         await act(async () => {
-          api.push(EVENT_CHANNELS.floatOverState, { kind: "cancel" });
+          api.push(EVENT_CHANNELS.floatOverState, { kind: "cancel", chromeHide: true });
         });
         await flush();
         await act(async () => {
@@ -414,6 +437,14 @@ test("a snap main opens under a pointer resting on the rail is held too", async 
   await replay([
     { kind: "move", to: "rail" },
     { kind: "mainOpen", pick: 0 },
+    { kind: "wait", ms: DOCK_TUCK_COUNTDOWN_MS + 1000 }
+  ]);
+});
+
+test("a blur after a rail click lets the next move on the rail hold the toast again", async () => {
+  await replay([
+    { kind: "railClick", pick: 0 },
+    { kind: "blurThenMove", to: "rail" },
     { kind: "wait", ms: DOCK_TUCK_COUNTDOWN_MS + 1000 }
   ]);
 });

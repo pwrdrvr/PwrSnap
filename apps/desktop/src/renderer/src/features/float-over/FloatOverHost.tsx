@@ -281,10 +281,20 @@ export function FloatOverHost({
       if (event.relatedTarget === null) setRailHover(false);
     };
     const clearRailHover = (): void => setRailHover(false);
+    // Enter/leave alone cannot recover a hold cleared while the pointer
+    // stayed on the rail (a blur when main re-shows the window for a
+    // thumb's snap). Every move re-derives it, as the toast does its own.
+    const syncRailHoverFromPoint = (event: MouseEvent): void => {
+      if (typeof document.elementFromPoint !== "function") return;
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      setRailHover(target?.closest(".fo-rail") != null);
+    };
     window.addEventListener("mouseout", clearRailHoverOnWindowExit);
+    window.addEventListener("mousemove", syncRailHoverFromPoint);
     window.addEventListener("blur", clearRailHover);
     return () => {
       window.removeEventListener("mouseout", clearRailHoverOnWindowExit);
+      window.removeEventListener("mousemove", syncRailHoverFromPoint);
       window.removeEventListener("blur", clearRailHover);
     };
   }, []);

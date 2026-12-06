@@ -47,6 +47,12 @@
   add a repair pass — NOT to tell the user `rm pwrsnap.db*`. Same rule for
   any other persisted state: captures dir, cache dir, settings.json, secrets.
   Suggesting "blow it away" is a non-starter.
+- **Reserve local CPU for substantial workloads.** When PwrAgent CPU
+  Reservations are available, obtain a grant before starting a full test
+  suite, heavy build, or similar local workload. Match the reserved units to
+  the job's worker limit and release the grant when the job exits. See
+  [CPU reservations for local workloads](docs/agents/toolchain.md#cpu-reservations-for-local-workloads)
+  for the checkout steps and fallback.
 - **CI and E2E environments.** Reproduce the Linux GHA Desktop E2E job with
   `pnpm test:desktop-e2e:docker`; the macOS GHA job runs with
   `PWRSNAP_E2E_DISABLE_GPU=1`, which a plain local run does not set; macOS

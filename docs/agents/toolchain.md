@@ -1,12 +1,29 @@
-# Agent rules: Node, pnpm and Linux sandbox setup
+# Agent rules for local workloads and toolchain setup
 
-This file holds rules that used to live in the root
-[AGENTS.md](../../AGENTS.md), moved here verbatim so the root file stays
-under Codex's 32 KiB project-doc cap. The root keeps a one-line summary of
-each section below and says when to read this file. The rules here bind
-exactly as they did there. A reference to a section that is not in this file
-("see Workflow above", a heading quoted in a code comment) means the root
-AGENTS.md or one of the other files in `docs/agents/`.
+The root [AGENTS.md](../../AGENTS.md) summarizes these rules and says when to
+read this guide.
+
+## CPU reservations for local workloads
+
+Use PwrAgent CPU Reservations for substantial local workloads such as full
+test suites and heavy builds, or when the operator explicitly requests a
+reservation. Routine work such as Git inspection, small checks, and normal
+dev launches can start directly.
+
+1. Discover this machine's CPU pool with `resource_checkout_discover`. Cap the
+   job's parallel worker count at the pool's `sharing.capacity`. Request that
+   worker count as explicit `units` and give a realistic `expectedDurationMs`.
+2. In Code Mode, use `resource_checkout_acquire` and start the job once it
+   returns a grant. Keep the grant until the process exits, including when
+   the command launcher returns a running session. Pass the returned
+   `releaseAction` to `resource_checkout_action` in a `finally` block.
+3. Outside Code Mode, call `resource_checkout_action` with `kind: request`
+   and an `idempotencyKey`. If queued, call `resource_checkout_wait` with the
+   same resource ID and key plus a continuation, then end the turn. Start
+   the job once granted and release the grant when it exits.
+
+If the checkout tools or local CPU pool are unavailable, use conservative
+worker limits and run expensive commands sequentially.
 
 ## Dependencies and tooling
 

@@ -414,6 +414,14 @@ export function FloatOverRail({
   // next one straight away.
   useEffect(checkNearEnd, [items.length, hasMore]);
 
+  // A rail that goes away under the pointer gets no mouseleave (the
+  // window hides for a capture, or the toast closes). Its hover goes
+  // with it, so a later toast does not inherit a hold nobody is making.
+  // Through a ref: a new callback must not read as the rail leaving.
+  const onHoverChangeRef = useRef(onHoverChange);
+  onHoverChangeRef.current = onHoverChange;
+  useEffect(() => () => onHoverChangeRef.current(false), []);
+
   return (
     <div
       className="fo-rail"

@@ -283,6 +283,13 @@ design canvas.
 - **"Outside" is the window, not the toast.** Moving onto the rail is
   still inside (`externalHover`). The see-through strip under a short
   rail counts as outside.
+- **A snap opened under a pointer resting on the rail stays held.** A
+  thumb click comes back as `show-loaded` while the rail stays mounted,
+  so no new mouseenter arrives: never reset the rail's hover on
+  `show-loaded`. The rail clears it when it unmounts, which every path
+  that hides the window does first, so a new capture inherits no hold.
+  Pinned by
+  [FloatOverHost-rail-hover.model.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverHost-rail-hover.model.test.tsx).
 - **It is a timeout, not a dismiss.** It goes through `onTimeout`, so the
   snap stays on the edge tabs until explicitly dismissed.
 - **Every close onto visible tabs folds into the edge** (`is-tucking`, the

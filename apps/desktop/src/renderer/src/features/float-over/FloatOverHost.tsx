@@ -727,7 +727,13 @@ export function FloatOverHost({
           if (currentRef.current?.captureId !== event.captureId) dock.leaveCurrent();
           settledRef.current = null;
           setMode("toast");
-          setRailHover(false);
+          // The rail's hover is NOT reset here. A thumb clicked in the
+          // rail opens its snap through this event with the pointer still
+          // resting on that thumb: the rail stays mounted, so no new
+          // mouseenter comes, and a reset would run the new toast's
+          // countdown under the pointer. A hover from an earlier session
+          // cannot leak in: every path that hides the window unmounts the
+          // rail first, and the rail clears its hover when it unmounts.
           const waiting = queueRef.current.find((item) => item.captureId === event.captureId);
           // Opened from the rail: the catalog has the record already.
           const listed = catalogRef.current.rows.find((row) => row.id === event.captureId);

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +36,9 @@ describe("CI dependency cache contract", () => {
       for (const file of ["pnpm-workspace.yaml", ".pnpmfile.cjs", ".pnpmfile-global.cjs"]) {
         copyFileSync(resolve(root, file), join(directory, file));
       }
+      if (existsSync(resolve(root, "patches"))) {
+        cpSync(resolve(root, "patches"), join(directory, "patches"), { recursive: true });
+      }
       // Seed only the package-manager document so pnpm can resolve an empty
       // project with a cold cache and generate the project metadata itself.
       const { packageManager } = JSON.parse(read("package.json"));
@@ -51,6 +54,9 @@ describe("CI dependency cache contract", () => {
         shell: process.platform === "win32",
         env: {
           ...process.env,
+          // This synthetic empty project installs no packages, so real
+          // workspace patches are unused here; keep strict checking on real installs.
+          PNPM_CONFIG_ALLOW_UNUSED_PATCHES: "true",
           PNPM_CONFIG_CACHE_DIR: join(directory, "cache"),
           PNPM_CONFIG_STORE_DIR: join(directory, "store")
         }
@@ -125,6 +131,11 @@ describe("CI dependency cache contract", () => {
       ".nvmrc", ".pnpmfile-global.cjs", "scripts/check-node-version.mjs",
       "scripts/lib/cli-entrypoint.mjs", "scripts/linux-sandbox.mjs"
     ]) expect(inputs).toContain(file);
+    if (existsSync(resolve(root, "patches"))) {
+      for (const patchFile of readdirSync(resolve(root, "patches")).sort()) {
+        expect(inputs).toContain(`patches/${patchFile}`);
+      }
+    }
     expect(inputs.filter((file) => file.startsWith("apps/desktop/native/") ||
       file === "apps/desktop/scripts/build-native.mjs")).toEqual([]);
     for (const file of inputs) expect(existsSync(resolve(root, file))).toBe(true);

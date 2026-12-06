@@ -51,10 +51,11 @@ describe("glob 14, minimatch 11, and cross-spawn 7 compatibility", () => {
   });
 
   it("packs identical entries in patched @electron/asar@3 and @electron/asar@4 across generated trees", async () => {
-    const dirArb = fc.option(fc.stringMatching(/^dir-[a-z0-9._-]{1,6}$/), { nil: null });
+    // Forbid trailing dots: Win32 strips them from NTFS path components.
+    const dirArb = fc.option(fc.stringMatching(/^dir-[a-z0-9._-]{0,5}[a-z0-9_-]$/), { nil: null });
     const fileNameArb = fc.oneof(
-      fc.stringMatching(/^file-[a-z0-9._-]{1,6}$/),
-      fc.stringMatching(/^\.dot-[a-z0-9._-]{1,6}$/),
+      fc.stringMatching(/^file-[a-z0-9._-]{0,5}[a-z0-9_-]$/),
+      fc.stringMatching(/^\.dot-[a-z0-9._-]{0,5}[a-z0-9_-]$/),
     );
     const fileEntryArb = fc.record({
       dir: dirArb,

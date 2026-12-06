@@ -281,10 +281,20 @@ export function FloatOverHost({
       if (event.relatedTarget === null) setRailHover(false);
     };
     const clearRailHover = (): void => setRailHover(false);
+    // Enter/leave alone cannot recover a hold cleared while the pointer
+    // stayed on the rail (a blur when main re-shows the window for a
+    // thumb's snap). Every move re-derives it, as the toast does its own.
+    const syncRailHoverFromPoint = (event: MouseEvent): void => {
+      if (typeof document.elementFromPoint !== "function") return;
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      setRailHover(target?.closest(".fo-rail") != null);
+    };
     window.addEventListener("mouseout", clearRailHoverOnWindowExit);
+    window.addEventListener("mousemove", syncRailHoverFromPoint);
     window.addEventListener("blur", clearRailHover);
     return () => {
       window.removeEventListener("mouseout", clearRailHoverOnWindowExit);
+      window.removeEventListener("mousemove", syncRailHoverFromPoint);
       window.removeEventListener("blur", clearRailHover);
     };
   }, []);
@@ -727,7 +737,13 @@ export function FloatOverHost({
           if (currentRef.current?.captureId !== event.captureId) dock.leaveCurrent();
           settledRef.current = null;
           setMode("toast");
-          setRailHover(false);
+          // The rail's hover is NOT reset here. A thumb clicked in the
+          // rail opens its snap through this event with the pointer still
+          // resting on that thumb: the rail stays mounted, so no new
+          // mouseenter comes, and a reset would run the new toast's
+          // countdown under the pointer. A hover from an earlier session
+          // cannot leak in: every path that hides the window unmounts the
+          // rail first, and the rail clears its hover when it unmounts.
           const waiting = queueRef.current.find((item) => item.captureId === event.captureId);
           // Opened from the rail: the catalog has the record already.
           const listed = catalogRef.current.rows.find((row) => row.id === event.captureId);

@@ -28,6 +28,17 @@ test.each(["release.mjs", "package-win.mjs"])("%s carries and selects the staged
   expect(script).toContain("env: stagedPnpmConfigEnv(stageDir)");
 });
 
+test("only the production-only deploy tolerates patches for omitted build tools", () => {
+  const release = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
+  const windows = readFileSync(new URL("./package-win.mjs", import.meta.url), "utf8");
+  const workspace = readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8");
+  const option = "--config.allow-unused-patches=true";
+
+  expect(release).toMatch(/"deploy",\s*"--filter",\s*"@pwrsnap\/desktop",\s*"--prod",\s*"--legacy",\s*"--config\.allow-unused-patches=true"/);
+  expect(windows).not.toContain(option);
+  expect(workspace).not.toMatch(/^allowUnusedPatches:\s*true\b/m);
+});
+
 // XDG_CONFIG_HOME isolates the native pnpm config on macOS and Linux. The
 // Windows lane still exercises the shared helper and both production callers.
 test.skipIf(process.platform === "win32")("pnpm list in a relocated standalone stage suppresses the user's global hook", () => {

@@ -457,9 +457,19 @@ if (!signStageOnly) {
     rmSync(stageDir, { recursive: true, force: true });
   }
   mkdirSync(stageDir, { recursive: true });
+  // Legacy production deploy omits patched build tools already used above.
+  // Keep unused-patch checks strict for the workspace and Windows deploy.
   runChecked(
     "pnpm",
-    ["deploy", "--filter", "@pwrsnap/desktop", "--prod", "--legacy", stageDir],
+    [
+      "deploy",
+      "--filter",
+      "@pwrsnap/desktop",
+      "--prod",
+      "--legacy",
+      "--config.allow-unused-patches=true",
+      stageDir,
+    ],
     { cwd: repoRoot }
   );
 

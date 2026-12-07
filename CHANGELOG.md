@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4.11 - 2026-12-07
+
+- Capture Repair - Fixed older snaps whose saved source no longer matched
+  the image used by the editor. The repair dialog now lists snaps that
+  failed during a re-run and lets you reveal them in the Library.
+- Float-Over - Fixed the preview closing while the pointer is still over
+  the recent snaps rail after opening another snap from it.
+- Security - Updated dependencies to address reported vulnerabilities.
+
 ## v1.4.10 - 2026-12-05
 
 - Tray - Added a Recent strip and grouped capture controls around Quick

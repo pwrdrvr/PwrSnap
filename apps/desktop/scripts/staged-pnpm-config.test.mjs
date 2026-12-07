@@ -28,8 +28,6 @@ test.each(["release.mjs", "package-win.mjs"])("%s carries and selects the staged
   expect(script).toContain("env: stagedPnpmConfigEnv(stageDir)");
 });
 
-// The fixture tarball is local, so both deploys exercise the pinned pnpm
-// without resolving anything from a registry.
 test.skipIf(process.platform === "win32")("macOS production deploy stages a workspace with a patched dev-only tool", () => {
   const root = fixtureRoot();
   const workspace = join(root, "workspace");
@@ -37,8 +35,7 @@ test.skipIf(process.platform === "win32")("macOS production deploy stages a work
   const tool = join(root, "package");
   mkdirSync(desktop, { recursive: true });
   mkdirSync(tool);
-  const { packageManager } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
-  writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "deploy-probe", private: true, packageManager }));
+  writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "deploy-probe", private: true }));
   writeFileSync(join(tool, "package.json"), JSON.stringify({ name: "probe-build-tool", version: "1.0.0" }));
   writeFileSync(join(tool, "marker.txt"), "original\n");
   const archive = spawnSync("tar", ["-czf", join(workspace, "build-tool.tgz"), "-C", root, "package"], { encoding: "utf8" });
@@ -67,15 +64,25 @@ test.skipIf(process.platform === "win32")("macOS production deploy stages a work
   cpSync(join(repoRoot, ".pnpmfile-global.cjs"), join(workspace, ".pnpmfile-global.cjs"));
 
   function pnpm(args) {
-    return spawnSync("pnpm", args, {
-      cwd: workspace,
-      env: { ...process.env, ...stagedPnpmConfigEnv(workspace) },
+    // Corepack selects the repo's pin before pnpm switches to the fixture.
+    // A packageManager field in the fixture would also make pnpm 12 resolve
+    // itself as a config dependency from the mirror during offline install.
+    return spawnSync("pnpm", ["--dir", workspace, ...args], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        ...stagedPnpmConfigEnv(workspace),
+        COREPACK_ENABLE_NETWORK: "0",
+        pnpm_config_cache_dir: join(root, "cache"),
+        pnpm_config_store_dir: join(root, "store"),
+        pnpm_config_offline: "true"
+      },
       encoding: "utf8",
       timeout: 15_000
     });
   }
 
-  const install = pnpm(["install", "--offline"]);
+  const install = pnpm(["install"]);
   expect(install.status, install.stdout + install.stderr).toBe(0);
   expect(readFileSync(join(desktop, "node_modules/probe-build-tool/marker.txt"), "utf8")).toBe("patched\n");
 

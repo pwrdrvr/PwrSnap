@@ -53,7 +53,7 @@ import {
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { stagedPnpmConfigEnv } from "./staged-pnpm-config.mjs";
+import { macosProductionDeployArgs, stagedPnpmConfigEnv } from "./staged-pnpm-config.mjs";
 import { releaseArchitecture, stageName, verifyStageTarget, thinStagedHelpers, thinStagedFfmpeg, verifyPackagedArchitecture, pruneStagedSharp, assertStagedSharpTarget } from "./macos-release-artifacts.mjs";
 import { pruneBetterSqlite3Prebuilds } from "./better-sqlite3-prebuilds.mjs";
 
@@ -457,21 +457,7 @@ if (!signStageOnly) {
     rmSync(stageDir, { recursive: true, force: true });
   }
   mkdirSync(stageDir, { recursive: true });
-  // Legacy production deploy omits patched build tools already used above.
-  // Keep unused-patch checks strict for the workspace and Windows deploy.
-  runChecked(
-    "pnpm",
-    [
-      "deploy",
-      "--filter",
-      "@pwrsnap/desktop",
-      "--prod",
-      "--legacy",
-      "--config.allow-unused-patches=true",
-      stageDir,
-    ],
-    { cwd: repoRoot }
-  );
+  runChecked("pnpm", macosProductionDeployArgs(stageDir), { cwd: repoRoot });
 
   // 5b. Inject darwin-arm64 + darwin-x64 platform packages that
   //     `pnpm deploy` drops on the floor. `pnpm-workspace.yaml`

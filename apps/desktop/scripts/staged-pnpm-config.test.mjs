@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
-import { stagedPnpmConfigEnv } from "./staged-pnpm-config.mjs";
+import { macosProductionDeployArgs, stagedPnpmConfigEnv } from "./staged-pnpm-config.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const temporaryRoots = [];
@@ -28,16 +28,67 @@ test.each(["release.mjs", "package-win.mjs"])("%s carries and selects the staged
   expect(script).toContain("env: stagedPnpmConfigEnv(stageDir)");
 });
 
-test("only the production-only deploy tolerates patches for omitted build tools", () => {
-  const release = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
-  const windows = readFileSync(new URL("./package-win.mjs", import.meta.url), "utf8");
-  const workspace = readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8");
-  const option = "--config.allow-unused-patches=true";
+// The fixture tarball is local, so both deploys exercise the pinned pnpm
+// without resolving anything from a registry.
+test.skipIf(process.platform === "win32")("macOS production deploy stages a workspace with a patched dev-only tool", () => {
+  const root = fixtureRoot();
+  const workspace = join(root, "workspace");
+  const desktop = join(workspace, "desktop");
+  const tool = join(root, "package");
+  mkdirSync(desktop, { recursive: true });
+  mkdirSync(tool);
+  const { packageManager } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "deploy-probe", private: true, packageManager }));
+  writeFileSync(join(tool, "package.json"), JSON.stringify({ name: "probe-build-tool", version: "1.0.0" }));
+  writeFileSync(join(tool, "marker.txt"), "original\n");
+  const archive = spawnSync("tar", ["-czf", join(workspace, "build-tool.tgz"), "-C", root, "package"], { encoding: "utf8" });
+  expect(archive.status, archive.stderr).toBe(0);
+  writeFileSync(join(desktop, "package.json"), JSON.stringify({
+    name: "@pwrsnap/desktop",
+    version: "1.0.0",
+    devDependencies: { "probe-build-tool": "file:../build-tool.tgz" }
+  }));
+  writeFileSync(join(workspace, "pnpm-workspace.yaml"), [
+    "packages:",
+    "  - desktop",
+    "patchedDependencies:",
+    "  probe-build-tool@1.0.0: build-tool.patch",
+    ""
+  ].join("\n"));
+  writeFileSync(join(workspace, "build-tool.patch"), [
+    "diff --git a/marker.txt b/marker.txt",
+    "--- a/marker.txt",
+    "+++ b/marker.txt",
+    "@@ -1 +1 @@",
+    "-original",
+    "+patched",
+    ""
+  ].join("\n"));
+  cpSync(join(repoRoot, ".pnpmfile-global.cjs"), join(workspace, ".pnpmfile-global.cjs"));
 
-  expect(release).toMatch(/"deploy",\s*"--filter",\s*"@pwrsnap\/desktop",\s*"--prod",\s*"--legacy",\s*"--config\.allow-unused-patches=true"/);
-  expect(windows).not.toContain(option);
-  expect(workspace).not.toMatch(/^allowUnusedPatches:\s*true\b/m);
-});
+  function pnpm(args) {
+    return spawnSync("pnpm", args, {
+      cwd: workspace,
+      env: { ...process.env, ...stagedPnpmConfigEnv(workspace) },
+      encoding: "utf8",
+      timeout: 15_000
+    });
+  }
+
+  const install = pnpm(["install", "--offline"]);
+  expect(install.status, install.stdout + install.stderr).toBe(0);
+  expect(readFileSync(join(desktop, "node_modules/probe-build-tool/marker.txt"), "utf8")).toBe("patched\n");
+
+  const before = pnpm(["deploy", "--filter", "@pwrsnap/desktop", "--prod", "--legacy", join(root, "before")]);
+  expect(before.status).not.toBe(0);
+  expect(before.stdout + before.stderr).toContain("ERR_PNPM_UNUSED_PATCH");
+
+  const stage = join(root, "stage");
+  const after = pnpm(macosProductionDeployArgs(stage));
+  expect(after.status, after.stdout + after.stderr).toBe(0);
+  expect(JSON.parse(readFileSync(join(stage, "package.json"), "utf8")).name).toBe("@pwrsnap/desktop");
+  expect(existsSync(join(stage, "node_modules/probe-build-tool"))).toBe(false);
+}, 30_000);
 
 // XDG_CONFIG_HOME isolates the native pnpm config on macOS and Linux. The
 // Windows lane still exercises the shared helper and both production callers.

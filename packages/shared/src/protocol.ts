@@ -4535,8 +4535,35 @@ export type EnrichmentRepairPreview = {
   apps: EnrichmentRepairAppCount[];
 };
 
+/** One capture a repair job could not fix, and why.
+ *
+ *  - `unreadable`: its source file could not be read (or a recording has
+ *    no duration on record). Checked BEFORE a run is spent, so it never
+ *    reaches the model and never waits out the job's pace; re-running it
+ *    cannot help until the file is fixed.
+ *  - `failed`: a run started and ended without a result. `message` is the
+ *    run's own error. */
+export type EnrichmentRepairFailure = {
+  captureId: string;
+  reason: "unreadable" | "failed";
+  message: string;
+  /** What the list names the snap by. Null when the capture was gone by
+   *  the time it was recorded. */
+  snap: EnrichmentRepairFailureSnap | null;
+};
+
+export type EnrichmentRepairFailureSnap = {
+  kind: "image" | "video";
+  capturedAt: string;
+  appName: string | null;
+  windowTitle: string | null;
+};
+
+/** Most failures a job lists; the counts stay exact past it. */
+export const MAX_REPAIR_FAILURES_LISTED = 200;
+
 /** One background repair job. `processed` counts every capture the job is
- *  done with: `succeeded + failed + skipped`. */
+ *  done with: `succeeded + failed + unreadable + skipped`. */
 export type EnrichmentRepairJob = {
   jobId: string;
   state: "running" | "completed" | "cancelled" | "stopped";
@@ -4544,9 +4571,15 @@ export type EnrichmentRepairJob = {
   total: number;
   processed: number;
   succeeded: number;
+  /** A run started and failed again. */
   failed: number;
+  /** The source could not be read, so no run was spent on it. */
+  unreadable: number;
   /** Already repaired by something else, or deleted, before its turn. */
   skipped: number;
+  /** Which captures `failed` or were `unreadable`, in the order each
+   *  finished, at most {@link MAX_REPAIR_FAILURES_LISTED}. */
+  failures: EnrichmentRepairFailure[];
   /** Snaps the job keeps in flight at once (1–8). */
   concurrency: number;
   /** The captures being read right now, with when each run started (ISO). */

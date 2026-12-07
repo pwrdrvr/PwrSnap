@@ -17,8 +17,11 @@ const mocks = vi.hoisted(() => ({
   trashRoot: "",
   cacheRoot: "",
   readSourceFromBundle: vi.fn(),
-  readSourceForCapture: vi.fn()
+  readSourceForCapture: vi.fn(),
+  repairCaptureBaseSourceSha: vi.fn<(captureId: string) => string | null>()
 }));
+
+class FakeBundleSourceMissingError extends Error {}
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
@@ -35,8 +38,13 @@ vi.mock("../paths", () => ({
 }));
 
 vi.mock("../bundle-store", () => ({
+  BundleSourceMissingError: FakeBundleSourceMissingError,
   readSourceFromBundle: (...args: unknown[]) => mocks.readSourceFromBundle(...args),
   readSourceForCapture: (...args: unknown[]) => mocks.readSourceForCapture(...args)
+}));
+
+vi.mock("../capture-base-source-repair", () => ({
+  repairCaptureBaseSourceSha: (captureId: string) => mocks.repairCaptureBaseSourceSha(captureId)
 }));
 
 vi.mock("../../log", () => ({
@@ -61,6 +69,8 @@ beforeEach(async () => {
   await mkdir(mocks.cacheRoot, { recursive: true });
   mocks.readSourceFromBundle.mockReset();
   mocks.readSourceForCapture.mockReset();
+  mocks.repairCaptureBaseSourceSha.mockReset();
+  mocks.repairCaptureBaseSourceSha.mockReturnValue(null);
 });
 
 afterEach(async () => {
@@ -244,6 +254,48 @@ describe("ensureEffectiveSrcPath — lazy re-extract after cache wipe", () => {
     expect(existsSync(cachePath)).toBe(true);
     expect(await readFile(cachePath)).toEqual(fakeBundleBytes);
     expect(mocks.readSourceFromBundle).toHaveBeenCalledWith("/fake/bundle.pwrsnap", "abc123");
+  });
+
+  test("a row hash the bundle lacks is healed to the hash the layers use, and re-read", async () => {
+    // Pre-fix: the miss was thrown, so every AI re-run on a capture whose
+    // row drifted from its bundle failed forever.
+    const { ensureEffectiveSrcPath } = await import("../source-store");
+    const bytes = Buffer.from("real-base-bytes");
+    mocks.readSourceFromBundle.mockImplementation(async (_bundle: string, sha: string) => {
+      if (sha === "healed") return bytes;
+      throw new FakeBundleSourceMissingError("missing");
+    });
+    mocks.repairCaptureBaseSourceSha.mockReturnValue("healed");
+
+    const returned = await ensureEffectiveSrcPath({
+      id: "cap-drift",
+      legacy_src_path: null,
+      bundle_path: "/fake/bundle.pwrsnap",
+      sha256: "drifted",
+      deleted_at: null
+    });
+
+    expect(mocks.repairCaptureBaseSourceSha).toHaveBeenCalledWith("cap-drift");
+    expect(mocks.readSourceFromBundle.mock.calls.map((call) => call[1])).toEqual(["drifted", "healed"]);
+    expect(await readFile(returned)).toEqual(bytes);
+  });
+
+  test("a miss with nothing to heal to, or any other read error, still throws", async () => {
+    const { ensureEffectiveSrcPath } = await import("../source-store");
+    const record = {
+      id: "cap-miss",
+      legacy_src_path: null,
+      bundle_path: "/fake/bundle.pwrsnap",
+      sha256: "gone",
+      deleted_at: null
+    };
+    mocks.readSourceFromBundle.mockRejectedValue(new FakeBundleSourceMissingError("missing"));
+    await expect(ensureEffectiveSrcPath(record)).rejects.toBeInstanceOf(FakeBundleSourceMissingError);
+
+    mocks.repairCaptureBaseSourceSha.mockClear();
+    mocks.readSourceFromBundle.mockRejectedValue(new Error("zip is corrupt"));
+    await expect(ensureEffectiveSrcPath(record)).rejects.toThrow("zip is corrupt");
+    expect(mocks.repairCaptureBaseSourceSha).not.toHaveBeenCalled();
   });
 
   test("cache already present: no re-extract, no bundle read", async () => {

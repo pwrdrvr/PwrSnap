@@ -5,6 +5,7 @@
 import type {
   EnrichmentRepairAppFacet,
   EnrichmentRepairCriteria,
+  EnrichmentRepairFailure,
   EnrichmentRepairJob,
   EnrichmentRepairOpenRequest,
   EnrichmentRepairStatus
@@ -276,11 +277,12 @@ export function repairJobFraction(job: EnrichmentRepairJob): number {
 }
 
 /** The split bar's segments, as fractions of the job: fixed, failed again,
- *  skipped, then the snaps in flight — or, while the job waits out its own
+ *  couldn't read, skipped, then the snaps in flight — or, while the job waits out its own
  *  pace with nothing in flight, one held slot. */
 export function repairBarSegments(job: EnrichmentRepairJob): {
   ok: number;
   bad: number;
+  unreadable: number;
   skip: number;
   live: number;
   held: number;
@@ -293,10 +295,17 @@ export function repairBarSegments(job: EnrichmentRepairJob): {
   return {
     ok: job.succeeded / total,
     bad: job.failed / total,
+    unreadable: job.unreadable / total,
     skip: job.skipped / total,
     live: Math.min(live, left) / total,
     held: Math.min(held, left) / total
   };
+}
+
+/** Every snap the job reached was fixed: none failed, none had a file it
+ *  could not read, none was skipped. */
+function repairJobAllFixed(job: EnrichmentRepairJob): boolean {
+  return job.failed === 0 && job.unreadable === 0 && job.skipped === 0;
 }
 
 /** One line for the toast. */
@@ -306,7 +315,7 @@ export function repairJobHeadline(job: EnrichmentRepairJob): string {
       return "Re-running AI";
     case "completed":
       if (job.total === 0) return "Nothing to re-run";
-      return job.failed === 0 && job.skipped === 0 ? `All ${plural(job.total, "snap")} fixed` : "AI re-run done";
+      return repairJobAllFixed(job) ? `All ${plural(job.total, "snap")} fixed` : "AI re-run done";
     case "cancelled":
       return "AI re-run stopped";
     case "stopped":
@@ -317,13 +326,14 @@ export function repairJobHeadline(job: EnrichmentRepairJob): string {
 /** "18 / 42", beside the toast headline. Empty when the headline already
  *  carries the count. */
 export function repairJobCount(job: EnrichmentRepairJob): string {
-  if (job.state === "completed" && job.failed === 0 && job.skipped === 0) return "";
+  if (job.state === "completed" && repairJobAllFixed(job)) return "";
   return `${job.processed.toLocaleString()} / ${job.total.toLocaleString()}`;
 }
 
 export function repairJobTally(job: EnrichmentRepairJob): string {
   const parts = [`${job.succeeded.toLocaleString()} fixed`];
   if (job.failed > 0) parts.push(`${job.failed.toLocaleString()} failed again`);
+  if (job.unreadable > 0) parts.push(`${job.unreadable.toLocaleString()} can't read file`);
   if (job.skipped > 0) parts.push(`${job.skipped.toLocaleString()} skipped`);
   return parts.join(" · ");
 }
@@ -341,7 +351,7 @@ export function repairOutcome(job: EnrichmentRepairJob): RepairOutcome | null {
       return "stopped";
     case "completed":
       if (job.total === 0) return "empty";
-      return job.failed > 0 ? "mixed" : "clean";
+      return job.failed > 0 || job.unreadable > 0 ? "mixed" : "clean";
   }
 }
 
@@ -360,4 +370,29 @@ export function formatElapsed(ms: number): string {
 export function repairStopReasonText(reason: string | null): string {
   if (reason === null || reason.trim() === "") return "it could not go on";
   return reason.trim().replace(/\.$/, "");
+}
+
+/** What a listed failure's reason means, in a few words. */
+export function repairFailureReasonLabel(reason: EnrichmentRepairFailure["reason"]): string {
+  return reason === "unreadable" ? "Can't read file" : "Failed again";
+}
+
+/** How many failures the job had but did not list (past the cap). */
+export function repairFailuresUnlisted(job: EnrichmentRepairJob): number {
+  return Math.max(0, job.failed + job.unreadable - job.failures.length);
+}
+
+/** What a failure row names its snap by: "Safari · screenshot, Oct 7,
+ *  11:00 AM". The window title, when there is one, is the row's second
+ *  line, not part of this. */
+export function repairFailureSnapLabel(failure: EnrichmentRepairFailure): string {
+  const snap = failure.snap;
+  if (snap === null) return "A snap that is no longer in the Library";
+  const kind = snap.kind === "video" ? "recording" : "screenshot";
+  const at = new Date(snap.capturedAt);
+  const when = Number.isNaN(at.getTime())
+    ? ""
+    : `, ${at.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+  const app = snap.appName !== null && snap.appName.trim() !== "" ? `${snap.appName.trim()} · ` : "";
+  return `${app}${kind}${when}`;
 }

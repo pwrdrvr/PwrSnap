@@ -9,13 +9,16 @@
 // `registerCodexHandlers` returns, which skips the live budget and has no
 // bus verb anyone else could call.
 
+import { access, constants } from "node:fs/promises";
 import { nanoid } from "nanoid";
 import {
   EVENT_CHANNELS,
   err,
   ok,
+  type AiRunSnapshot,
   type AiRunStatus,
   type EnrichmentRepairCriteria,
+  type EnrichmentRepairFailureSnap,
   type EnrichmentRepairJob,
   type EnrichmentRepairStatus,
   type PwrSnapError,
@@ -29,9 +32,12 @@ import {
 } from "../ai/enrichment-repair-job";
 import { bus } from "../command-bus";
 import type { EnrichmentRepairDispatcher } from "./codex-handlers";
+import { coalesceJobPublishes } from "../ai/coalesce-job-publish";
 import { broadcastRendererEventToLocalWindows } from "../events";
 import { getMainLogger } from "../log";
 import { getAiRun } from "../persistence/ai-runs-repo";
+import { getCaptureById } from "../persistence/captures-repo";
+import { ensureEffectiveSrcPath } from "../persistence/source-store";
 import {
   enrichmentRepairStatusOf,
   listEnrichmentRepairCaptureIds,
@@ -101,34 +107,46 @@ function publishJob(job: EnrichmentRepairJob | null): void {
       total: job.total,
       succeeded: job.succeeded,
       failed: job.failed,
+      unreadable: job.unreadable,
       skipped: job.skipped
     });
   }
-  broadcastRendererEventToLocalWindows(EVENT_CHANNELS.enrichmentRepairJob, { job });
-  relayRendererEventToPeer(EVENT_CHANNELS.enrichmentRepairJob, { job });
+  broadcastJob(job);
 }
 
-function waitForRun(runId: string, signal: AbortSignal): Promise<AiRunStatus | null> {
+/** Latest snapshot wins; a burst of updates is one send per interval, and a
+ *  finished job or dismissal is sent at once. See coalesce-job-publish.ts. */
+const broadcastJob = coalesceJobPublishes((job) => {
+  broadcastRendererEventToLocalWindows(EVENT_CHANNELS.enrichmentRepairJob, { job });
+  relayRendererEventToPeer(EVENT_CHANNELS.enrichmentRepairJob, { job });
+});
+
+type RunOutcome = { status: AiRunStatus; error: string | null };
+
+function waitForRun(runId: string, signal: AbortSignal): Promise<RunOutcome | null> {
   return new Promise((resolve) => {
     let settled = false;
-    const settle = (status: AiRunStatus | null): void => {
+    const settle = (outcome: RunOutcome | null): void => {
       if (settled) return;
       settled = true;
       stopObserving();
       clearInterval(poll);
       signal.removeEventListener("abort", onAbort);
-      resolve(status);
+      resolve(outcome);
+    };
+    const terminal = (run: AiRunSnapshot): void => {
+      if (TERMINAL.has(run.status)) settle({ status: run.status, error: run.error });
     };
     const check = (): void => {
       const run = getAiRun(runId);
-      if (run === null) settle("failed");
-      else if (TERMINAL.has(run.status)) settle(run.status);
+      if (run === null) settle({ status: "failed", error: "The run's record disappeared." });
+      else terminal(run);
     };
     const onAbort = (): void => settle(null);
     // Subscribe BEFORE the first read so a run that finishes in between is
     // seen by one or the other.
     const stopObserving = observeAiRuns((run) => {
-      if (run.id === runId && TERMINAL.has(run.status)) settle(run.status);
+      if (run.id === runId) terminal(run);
     });
     const poll = setInterval(check, RUN_POLL_MS);
     signal.addEventListener("abort", onAbort, { once: true });
@@ -150,10 +168,55 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Null when the capture's source can be read, otherwise why not, as a
+ * sentence for the user. The same resolution `codex:enrich` does first
+ * (re-extracting a bundle's cached source if Storage cleared it), checked
+ * before the job spends a paced run on a file that cannot be read. A
+ * capture that is gone is left to `statusOf` and the enqueue.
+ */
+export async function checkRepairSource(captureId: string): Promise<string | null> {
+  const capture = getCaptureById(captureId);
+  if (capture === null) return null;
+  if (capture.kind === "video") {
+    const duration = capture.video?.durationSec;
+    if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) {
+      return "This recording has no duration on record, so its frames cannot be sampled.";
+    }
+  }
+  try {
+    await access(await ensureEffectiveSrcPath(capture), constants.R_OK);
+    return null;
+  } catch (cause) {
+    log.warn("repair found an unreadable source", {
+      captureId,
+      kind: capture.kind,
+      message: cause instanceof Error ? cause.message : String(cause)
+    });
+    return capture.kind === "video"
+      ? "The recording's file is missing or could not be read."
+      : "The image could not be read from its .pwrsnap file.";
+  }
+}
+
+/** What the failure list names a capture by. Null when it is gone. */
+export function describeRepairCapture(captureId: string): EnrichmentRepairFailureSnap | null {
+  const capture = getCaptureById(captureId);
+  if (capture === null) return null;
+  return {
+    kind: capture.kind,
+    capturedAt: capture.captured_at,
+    appName: capture.source_app_name,
+    windowTitle: capture.source_window_title
+  };
+}
+
 export function productionRepairDeps(dispatcher: EnrichmentRepairDispatcher): EnrichmentRepairDeps {
   return {
     listCaptureIds: listEnrichmentRepairCaptureIds,
     statusOf: enrichmentRepairStatusOf,
+    checkSource: checkRepairSource,
+    describe: describeRepairCapture,
     dispatchIntervalMs: dispatcher.dispatchIntervalMs,
     enrich: dispatcher.enrich,
     cancelRun: async (runId) => {

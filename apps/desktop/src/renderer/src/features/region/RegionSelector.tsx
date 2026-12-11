@@ -366,7 +366,7 @@ export function RegionSelector() {
   const [captureCursor, setCaptureCursor] = useState(true);
   // Burst-only: the rate and limit the take will run at. Seeded per show
   // from `settings.recording.burstFps` / `.burstLimitSeconds` via the mode
-  // signal, stepped with `F` / `L` (or the chips), written back to
+  // signal, stepped with `F` / `L` or set in the Burst card, written back to
   // settings so the last choice sticks, and shipped on the commit payload.
   const [burstOptions, setBurstOptions] = useState<BurstOptions>(BURST_OPTIONS_DEFAULT);
   // Video-only: which audio sources this take records. Seeded per show
@@ -1460,8 +1460,8 @@ export function RegionSelector() {
     );
   }
 
-  /** True when `F` / `L` are bound — exactly where the burst's rate and
-   *  limit chips are on screen. */
+  /** True when `F` / `L` are bound: Burst is the mode and the HUD, where
+   *  the caption under Burst shows the plan they change, is on screen. */
   function burstKeysBound(): boolean {
     return intentRef.current !== "video" && primaryAction() === "burst" && hudShownRef.current;
   }
@@ -2813,8 +2813,14 @@ export function RegionSelector() {
       if (payload.key === "Escape") {
         // An open popover (a device picker, the Burst card) owns Escape,
         // exactly as it would a keydown here; only an unclaimed one steps
-        // the selection back.
-        if (dismissForwardedEscape()) return;
+        // the selection back. A focused window ALSO gets the press as a
+        // keydown: if the popover took that first, this copy is spent; if
+        // this copy took the popover, arm the de-dupe so the late keydown
+        // does not reach handleEscape either.
+        if (dismissForwardedEscape(ESCAPE_DEDUPE_MS)) {
+          lastEscapeRef.current = performance.now();
+          return;
+        }
         handleEscape();
       } else if (payload.key === "Enter") {
         commit();

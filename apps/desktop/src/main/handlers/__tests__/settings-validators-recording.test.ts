@@ -105,3 +105,34 @@ describe("validateSettingsWrite — recording.microphoneDevice / cameraDevice", 
     }
   });
 });
+
+// Rule: settings:write accepts a burst rate or limit only when it is one of
+// the listed choices, and the error names the field. Oracle: membership in
+// the shared lists. An unlisted value would seed the selector with a plan
+// main then refuses at commit, breaking every burst until a restart.
+describe("validateSettingsWrite — recording.burstFps / burstLimitSeconds", () => {
+  test("accepts exactly the listed choices", async () => {
+    const { default: fc } = await import("fast-check");
+    const { BURST_FPS_CHOICES, BURST_LIMIT_CHOICES } = await import("@pwrsnap/shared");
+    fc.assert(
+      fc.property(
+        fc.constantFrom("burstFps" as const, "burstLimitSeconds" as const),
+        fc.oneof(
+          fc.constantFrom<unknown>(...BURST_FPS_CHOICES, ...BURST_LIMIT_CHOICES),
+          fc.integer({ min: -5, max: 120 }),
+          fc.double(),
+          fc.string(),
+          fc.constant(null),
+          fc.boolean()
+        ),
+        (key, value) => {
+          const listed: readonly unknown[] = key === "burstFps" ? BURST_FPS_CHOICES : BURST_LIMIT_CHOICES;
+          const result = validateSettingsWrite({ recording: { [key]: value } });
+          expect(result.ok).toBe(listed.includes(value));
+          if (!result.ok) expect(result.error.code).toBe(`invalid_recording_${key}`);
+        }
+      ),
+      { numRuns: 300 }
+    );
+  });
+});

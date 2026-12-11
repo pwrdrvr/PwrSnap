@@ -34,6 +34,10 @@ import {
   isLibrarySidebarTab,
   isQuickCaptureAction,
   isSelectorHudStyle,
+  isBurstFps,
+  isBurstLimitSeconds,
+  BURST_FPS_CHOICES,
+  BURST_LIMIT_CHOICES,
   isRedactionStyle,
   isSettingsPage,
   isSettingsSub,
@@ -665,6 +669,27 @@ export function validateSettingsWrite(
         error: validationError(
           "invalid_recording_selectorHud",
           'settings:write: recording.selectorHud must be "shutter" or "clapperboard"'
+        )
+      };
+    }
+    // Listed choices only. The selector seeds from these and main refuses
+    // a commit carrying any other rate or limit, so an unlisted value here
+    // would break every burst until a restart re-parsed the file.
+    if (!isUndefined(recording.burstFps) && !isBurstFps(recording.burstFps)) {
+      return {
+        ok: false,
+        error: validationError(
+          "invalid_recording_burstFps",
+          `settings:write: recording.burstFps must be one of ${BURST_FPS_CHOICES.join(", ")}`
+        )
+      };
+    }
+    if (!isUndefined(recording.burstLimitSeconds) && !isBurstLimitSeconds(recording.burstLimitSeconds)) {
+      return {
+        ok: false,
+        error: validationError(
+          "invalid_recording_burstLimitSeconds",
+          `settings:write: recording.burstLimitSeconds must be one of ${BURST_LIMIT_CHOICES.join(", ")}`
         )
       };
     }

@@ -2950,10 +2950,18 @@ describe("U7 — recording source chips", () => {
       expect(payload.sources).toEqual({ ...MIC_ON, microphoneDevice: { label: GRANOLA.label } });
     });
 
-    // Rule: Escape closes the open popover and goes no further — also when it
-    // arrives the way it really does in the selector, forwarded from main's
-    // global shortcut rather than as a keydown in this window.
-    test("a forwarded Escape closes the picker and leaves the selection alone", async () => {
+    // Rule: ONE Escape press closes the open popover and goes no further,
+    // however it arrives. In the selector it is forwarded from main's global
+    // shortcut, and a focused window also gets it as a keydown, in either
+    // order (ESCAPE_DEDUPE_MS exists for exactly this). Oracle: every
+    // delivery of one press leaves the picker closed and the drawn rect
+    // armed; the next press, past the de-dupe window, steps back as usual.
+    test.each([
+      { order: ["forwarded"] },
+      { order: ["keydown"] },
+      { order: ["keydown", "forwarded"] },
+      { order: ["forwarded", "keydown"] }
+    ] as const)("one Escape delivered as $order closes only the picker", async ({ order }) => {
       await mountScene({ mode: "auto", intent: "video", sources: MIC_ON });
       await settle();
       await drawRect();
@@ -2961,7 +2969,10 @@ describe("U7 — recording source chips", () => {
         micChip()!.querySelector<HTMLButtonElement>(".ps-chip__devices")!.click();
       });
       expect(container!.querySelector(".mic-pop")).not.toBeNull();
-      await emitKey("Escape");
+      for (const delivery of order) {
+        if (delivery === "forwarded") await emitKey("Escape");
+        else await keyDown("Escape");
+      }
       expect(container!.querySelector(".mic-pop")).toBeNull();
       expect(submitRegion).not.toHaveBeenCalled();
       const payload = await commitAndRead();

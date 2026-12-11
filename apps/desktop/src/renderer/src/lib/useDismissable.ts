@@ -115,26 +115,36 @@ function escapeOwner(): Layer | undefined {
  * IME composition keeps its Escape: in a text field it cancels the
  * composition, not the dialog.
  */
+/** When this listener last claimed an Escape (performance.now()). */
+let lastClaimedEscapeAt = Number.NEGATIVE_INFINITY;
+
 function onGlobalKeyDown(e: KeyboardEvent): void {
   if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
   const owner = escapeOwner();
   if (owner === undefined) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  lastClaimedEscapeAt = performance.now();
   dismissOwner(owner);
 }
 
 /**
- * An Escape that never arrived as a keydown in this window: the region
- * selector holds Escape as a main-process global shortcut and forwards it
- * over IPC. Same owner, same dismiss; returns whether an overlay took it,
- * and the caller treats `true` exactly like a stopped keydown — the key
- * goes no further. Without it the selector's device pickers stayed open
- * while the forwarded Escape stepped the selection back underneath them.
+ * An Escape forwarded over IPC rather than delivered as a keydown here: the
+ * region selector holds Escape as a main-process global shortcut. Same
+ * owner, same dismiss; returns whether the key is spent, and the caller
+ * treats `true` exactly like a stopped keydown — it goes no further.
+ *
+ * One physical press can arrive BOTH ways when the window is focused. If
+ * the keydown came first and closed an overlay, the forwarded copy finds no
+ * owner; within `dedupeMs` of that claim it is the same press and is spent
+ * too, or it would step the selection back under the overlay it just
+ * closed. (The reverse order is the caller's to de-dupe: its own Escape
+ * handler sees the late keydown.)
  */
-export function dismissForwardedEscape(): boolean {
+export function dismissForwardedEscape(dedupeMs: number): boolean {
   const owner = escapeOwner();
-  if (owner === undefined) return false;
+  if (owner === undefined) return performance.now() - lastClaimedEscapeAt < dedupeMs;
+  lastClaimedEscapeAt = performance.now();
   dismissOwner(owner);
   return true;
 }

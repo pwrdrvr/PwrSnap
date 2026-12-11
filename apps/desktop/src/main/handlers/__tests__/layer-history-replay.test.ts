@@ -18,7 +18,11 @@ vi.mock("electron", () => ({
     constructor() { return liveWindow; }
   },
   app: { getAppPath: () => "/fixture", getPath: () => "/tmp/pwrsnap-history-fixture", isPackaged: false },
-  screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 960 } }) }
+  screen: {
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 960 } }),
+    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 960 } })
+  }
 }));
 vi.mock("../../startup-profiler", async (original) => ({ ...await original<object>(), attachRendererStartupProfiling() {} }));
 vi.mock("../../window-show", () => ({ showWindowWhenReady() {} }));

@@ -26,7 +26,7 @@
 // is tagged with it so main can drop one drawn for the shape it has
 // already left.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   EVENT_CHANNELS,
   exportStrategyFromSettings,
@@ -440,12 +440,11 @@ export function FloatOverHost({
     }
     const catalogNow = catalogRef.current;
     // The closing snap is in the Library even if the catalog has not
-    // heard of it yet.
-    const rows =
-      closing?.record != null && !deleted
-        ? mergeCatalogRecords(catalogNow.rows, [closing.record])
-        : catalogNow.rows;
-    const nothingToDock = catalogNow.started && recentDockItems(rows, queueRef.current).length === 0;
+    // heard of it yet, and even if the toast never got its record.
+    const nothingToDock =
+      (closing === null || deleted) &&
+      catalogNow.started &&
+      recentDockItems(catalogNow.rows, queueRef.current).length === 0;
     if (!dockSupportedRef.current || nothingToDock) {
       void dispatch("float-over:dismiss", {});
       return;
@@ -573,7 +572,7 @@ export function FloatOverHost({
   // discovery refreshes on broadcasts that didn't touch it. Mirrors
   // Library's gate.
   const lastCodexSettingsRef = useRef<string | null>(null);
-  const dockItems = recentDockItems(catalog.rows, queue);
+  const dockItems = useMemo(() => recentDockItems(catalog.rows, queue), [catalog.rows, queue]);
   const dockEmpty = dockItems.length === 0;
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -1396,7 +1395,10 @@ export function FloatOverHost({
           // To the Library's Trash (recoverable), not a purge. The toast
           // closes now; the captures-changed echo finds it already gone.
           closeToast({ deleted: true });
-          void dispatch("library:delete", { id: record.id });
+          void dispatch("library:delete", { id: record.id }).then((result) => {
+            // Taken off the dock before the answer; a refusal puts it back.
+            if (!result.ok) refreshCatalogRecords([record.id]);
+          });
         }}
       />
     );
@@ -1439,7 +1441,10 @@ export function FloatOverHost({
           commitQueue(removeDockItem(queueRef.current, captureId));
           const current = catalogRef.current;
           commitCatalog({ ...current, rows: removeCatalogRecords(current.rows, [captureId]) });
-          void dispatch("library:delete", { id: captureId });
+          void dispatch("library:delete", { id: captureId }).then((result) => {
+            // Taken off before the answer; a refusal puts it back.
+            if (!result.ok) refreshCatalogRecords([captureId]);
+          });
         }}
       />
     );

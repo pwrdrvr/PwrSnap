@@ -316,7 +316,7 @@ export function FloatOverDock({
           <button
             type="button"
             className="fod-more"
-            aria-label={`${overflowCount} more snaps`}
+            aria-label={`${overflowCount} more snaps: open the newest`}
             onMouseEnter={() => {
               setUnderId(null);
               sendPeek({ type: "leave" });

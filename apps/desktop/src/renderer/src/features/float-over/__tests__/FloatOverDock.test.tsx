@@ -136,6 +136,8 @@ function installHostApi(options: {
   byId?: (id: string) => CaptureRecord | null | Promise<CaptureRecord | null>;
   library?: CaptureRecord[];
   pageSize?: number;
+  /** Main refuses `library:delete` (the row stays in the Library). */
+  deleteFails?: boolean;
 } = {}): HostApi {
   const subscribers = new Map<string, Set<EventHandler>>();
   const library: CaptureRecord[] = options.library ?? [];
@@ -143,6 +145,10 @@ function installHostApi(options: {
     switch (name) {
       case "float-over:capabilities":
         return { ok: true, value: { dock: options.dock ?? true } };
+      case "library:delete":
+        return options.deleteFails === true
+          ? { ok: false, error: { kind: "io", code: "delete_failed", message: "busy" } }
+          : { ok: true, value: undefined };
       case "float-over:tuck":
         return { ok: true, value: { docked: options.dock ?? true } };
       case "settings:read":
@@ -1179,8 +1185,10 @@ describe("FloatOverHost rail: the recent-snaps catalog", () => {
 // The peek: rest on a tab and a bigger look at that snap flies out beside
 // the stack, with copy S / M / L, Open full size and Move to Trash.
 describe("FloatOverHost dock peek", () => {
-  async function dockWithTwoSnaps(): Promise<{ api: HostApi; el: HTMLDivElement }> {
-    const api = installHostApi();
+  async function dockWithTwoSnaps(
+    options: Parameters<typeof installHostApi>[0] = {}
+  ): Promise<{ api: HostApi; el: HTMLDivElement }> {
+    const api = installHostApi(options);
     const el = await mountHost();
     await showSnap(api, "cap_1", "completed");
     await showSnap(api, "cap_2", "completed");
@@ -1259,6 +1267,24 @@ describe("FloatOverHost dock peek", () => {
     expect(api.calls("library:purge")).toEqual([]);
     expect(peek(el)).toBeNull();
     expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+  });
+
+  test("a Trash that main refuses puts the snap back on the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps({ deleteFails: true });
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    const trash = peek(el)!.querySelector<HTMLButtonElement>('[data-testid="float-over-dock-peek-trash"]')!;
+    await act(async () => {
+      trash.click();
+    });
+    await act(async () => {
+      trash.click();
+    });
+    await flush();
+    expect(api.calls("library:delete")).toEqual([{ id: "cap_2" }]);
+    // The row is still in the Library, so the dock reads it back.
+    expect(api.calls("library:listByIds")).toEqual([{ ids: ["cap_2"] }]);
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
   });
 
   test("a press on a tab closes the card and still opens the toast", async () => {

@@ -78,6 +78,7 @@ import type {
 } from "../../preload-types";
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import { dispatch } from "../../lib/pwrsnap";
+import { dismissForwardedEscape } from "../../lib/useDismissable";
 import {
   ALL_HANDLES,
   applyResize,
@@ -2798,6 +2799,10 @@ export function RegionSelector() {
     // keyboard focus yet.
     const unsubKey = window.pwrsnapApi?.onSelectorKey((payload) => {
       if (payload.key === "Escape") {
+        // An open popover (a device picker, the Burst card) owns Escape,
+        // exactly as it would a keydown here; only an unclaimed one steps
+        // the selection back.
+        if (dismissForwardedEscape()) return;
         handleEscape();
       } else if (payload.key === "Enter") {
         commit();

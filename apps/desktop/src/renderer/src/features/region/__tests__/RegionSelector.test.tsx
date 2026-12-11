@@ -2948,6 +2948,24 @@ describe("U7 — recording source chips", () => {
       expect(payload.sources).toEqual({ ...MIC_ON, microphoneDevice: { label: GRANOLA.label } });
     });
 
+    // Rule: Escape closes the open popover and goes no further — also when it
+    // arrives the way it really does in the selector, forwarded from main's
+    // global shortcut rather than as a keydown in this window.
+    test("a forwarded Escape closes the picker and leaves the selection alone", async () => {
+      await mountScene({ mode: "auto", intent: "video", sources: MIC_ON });
+      await settle();
+      await drawRect();
+      await act(async () => {
+        micChip()!.querySelector<HTMLButtonElement>(".ps-chip__devices")!.click();
+      });
+      expect(container!.querySelector(".mic-pop")).not.toBeNull();
+      await emitKey("Escape");
+      expect(container!.querySelector(".mic-pop")).toBeNull();
+      expect(submitRegion).not.toHaveBeenCalled();
+      const payload = await commitAndRead();
+      expect(payload.rect).toEqual({ x: 100, y: 100, w: 200, h: 200 });
+    });
+
     test("turning the microphone on or off never writes settings", async () => {
       await mountScene({ mode: "auto", intent: "video", sources: MIC_ON, devices: { microphone: GRANOLA, camera: null } });
       await keyDown("m");

@@ -121,6 +121,25 @@ function onGlobalKeyDown(e: KeyboardEvent): void {
   if (owner === undefined) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  dismissOwner(owner);
+}
+
+/**
+ * An Escape that never arrived as a keydown in this window: the region
+ * selector holds Escape as a main-process global shortcut and forwards it
+ * over IPC. Same owner, same dismiss; returns whether an overlay took it,
+ * and the caller treats `true` exactly like a stopped keydown — the key
+ * goes no further. Without it the selector's device pickers stayed open
+ * while the forwarded Escape stepped the selection back underneath them.
+ */
+export function dismissForwardedEscape(): boolean {
+  const owner = escapeOwner();
+  if (owner === undefined) return false;
+  dismissOwner(owner);
+  return true;
+}
+
+function dismissOwner(owner: Layer): void {
   // Dismiss FIRST, then move focus. Moving it first blurs whatever held it
   // while the overlay is still live, and a field that commits on blur then
   // commits the very edit Escape was meant to throw away — the zoom field

@@ -56,12 +56,9 @@ import { MicrophoneChip } from "./MicrophoneChip";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   acceleratorToDisplayKeys,
-  BURST_FPS_CHOICES,
-  BURST_LIMIT_CHOICES,
   BURST_OPTIONS_DEFAULT,
   MAX_SELECTOR_EXTENTS,
-  SELECTOR_HUD_STYLE_DEFAULT,
-  stepChoice
+  SELECTOR_HUD_STYLE_DEFAULT
 } from "@pwrsnap/shared";
 import type {
   BurstOptions,
@@ -96,8 +93,9 @@ import {
   type Rect
 } from "./region-math";
 import { CursorChip, SourceChip } from "../shared/SourceChip";
-import { burstPlanSummary, burstPlanTag, rateLabel } from "../burst/burst-options";
+import { burstPlanSummary, burstSettingsPatch, stepBurstOptions } from "../burst/burst-options";
 import { BurstModeButton } from "./BurstModeButton";
+import { BurstHint, ModeCaption } from "./burst-hud";
 import {
   microphoneChipState,
   microphoneChipWhy
@@ -1466,35 +1464,27 @@ export function RegionSelector() {
     return intentRef.current !== "video" && primaryAction() === "burst" && hudShownRef.current;
   }
 
-  /** Step the burst's rate or limit, for this take and every later one. */
-  function stepBurst(field: "fps" | "limitSeconds", direction: 1 | -1): void {
-    const current = burstOptionsRef.current;
-    const next: BurstOptions =
-      field === "fps"
-        ? { ...current, fps: stepChoice(BURST_FPS_CHOICES, current.fps, direction) }
-        : { ...current, limitSeconds: stepChoice(BURST_LIMIT_CHOICES, current.limitSeconds, direction) };
+  /** Take a new rate/limit for this take and every later one: the ref (read
+   *  by the once-registered key handler), the state, and settings — the
+   *  last only for the fields that changed. */
+  function applyBurstOptions(next: BurstOptions): void {
+    const recording = burstSettingsPatch(burstOptionsRef.current, next);
     burstOptionsRef.current = next;
     setBurstOptions(next);
-    void dispatch("settings:write", {
-      recording: field === "fps" ? { burstFps: next.fps } : { burstLimitSeconds: next.limitSeconds }
-    }).catch(() => undefined);
+    if (recording !== null) void dispatch("settings:write", { recording }).catch(() => undefined);
+  }
+
+  /** Step the burst's rate or limit, for this take and every later one. */
+  function stepBurst(field: "fps" | "limitSeconds", direction: 1 | -1): void {
+    applyBurstOptions(stepBurstOptions(burstOptionsRef.current, field, direction));
   }
 
   /** A rate or limit picked in the Burst card: this take and every later
    *  one, and — since setting how a burst runs means wanting one — Burst
    *  becomes the mode. */
   function setBurstFromCard(next: BurstOptions): void {
-    const current = burstOptionsRef.current;
-    burstOptionsRef.current = next;
-    setBurstOptions(next);
+    applyBurstOptions(next);
     chooseTerminal("burst");
-    const recording = {
-      ...(next.fps !== current.fps ? { burstFps: next.fps } : {}),
-      ...(next.limitSeconds !== current.limitSeconds ? { burstLimitSeconds: next.limitSeconds } : {})
-    };
-    if (Object.keys(recording).length > 0) {
-      void dispatch("settings:write", { recording }).catch(() => undefined);
-    }
   }
 
   /** Flip one audio source for this take. */
@@ -3775,27 +3765,7 @@ export function RegionSelector() {
               </button>
             </div>
             {hudStyle === "shutter" && (
-              // aria-hidden: the buttons carry their names. The Burst slot
-              // shows the plan instead of the word when it is not the
-              // default, so a remembered 1/s is visible before ↵.
-              <div
-                className="region-hud__modecap"
-                aria-hidden="true"
-                data-burst={burstShown}
-                data-testid="region-hud-mode-caption"
-              >
-                <span data-on={primary === "snap"}>Snap</span>
-                {burstShown && (
-                  <span
-                    data-on={primary === "burst"}
-                    data-plan={burstPlanTag(burstOptions.fps, burstOptions.limitSeconds) !== null}
-                    data-testid="region-hud-burst-plan"
-                  >
-                    {burstPlanTag(burstOptions.fps, burstOptions.limitSeconds) ?? "Burst"}
-                  </span>
-                )}
-                <span data-on={primary === "record"}>Rec</span>
-              </div>
+              <ModeCaption primary={primary} burstShown={burstShown} options={burstOptions} />
             )}
             </div>
           )}
@@ -3923,26 +3893,7 @@ export function RegionSelector() {
                 </span>
               </>
             )}
-            {primary === "burst" && (
-              <>
-                <span className="region-hint-sep">·</span>
-                <span>
-                  <kbd>C</kbd>cursor: {captureCursor ? "on" : "off"}
-                </span>
-                <span className="region-hint-sep">·</span>
-                <span>
-                  <kbd>F</kbd>rate: {rateLabel(burstOptions.fps)}
-                </span>
-                <span className="region-hint-sep">·</span>
-                <span>
-                  <kbd>L</kbd>limit: {burstOptions.limitSeconds > 0 ? `${burstOptions.limitSeconds} s` : "none"}
-                </span>
-                <span className="region-hint-sep">·</span>
-                <span data-testid="region-hint-burst-plan">
-                  {burstPlanSummary(burstOptions.fps, burstOptions.limitSeconds)}
-                </span>
-              </>
-            )}
+            {primary === "burst" && <BurstHint captureCursor={captureCursor} options={burstOptions} />}
             {primary === "record" && (
               <>
                 <span className="region-hint-sep">·</span>

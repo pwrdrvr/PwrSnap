@@ -45,6 +45,9 @@ import {
   plural,
   repairAppsToken,
   repairCriteria,
+  repairFailureReasonLabel,
+  repairFailureSnapLabel,
+  repairFailuresUnlisted,
   repairJobRecap,
   repairOutcome,
   repairPaceToken,
@@ -77,6 +80,7 @@ export function EnrichmentRepairDialog({
   altModifierLabel,
   onJobChange,
   onEnableAi,
+  onShowCapture,
   onClose
 }: {
   job: EnrichmentRepairJob | null;
@@ -91,6 +95,8 @@ export function EnrichmentRepairDialog({
   onJobChange: (job: EnrichmentRepairJob | null) => void;
   /** Turn AI enrichment back on (the Library's own toggle, consent and all). */
   onEnableAi: () => void;
+  /** Show one snap from the failure list in the Library. */
+  onShowCapture: (captureId: string) => void;
   onClose: () => void;
 }): ReactElement {
   const running = job?.state === "running";
@@ -185,13 +191,14 @@ export function EnrichmentRepairDialog({
             onClose={onClose}
           />
         ) : view === "running" && job !== null ? (
-          <RepairRunning job={job} onClose={onClose} onJobChange={onJobChange} />
+          <RepairRunning job={job} onClose={onClose} onJobChange={onJobChange} onShowCapture={onShowCapture} />
         ) : job !== null ? (
           <RepairOutcomeView
             job={job}
             aiEnabled={aiEnabled}
             onStart={startJob}
             onEnableAi={onEnableAi}
+            onShowCapture={onShowCapture}
             onDone={() => {
               void dismissJob();
               onClose();
@@ -547,11 +554,13 @@ function RepairEmpty({
 function RepairRunning({
   job,
   onClose,
-  onJobChange
+  onJobChange,
+  onShowCapture
 }: {
   job: EnrichmentRepairJob;
   onClose: () => void;
   onJobChange: (job: EnrichmentRepairJob | null) => void;
+  onShowCapture: (captureId: string) => void;
 }): ReactElement {
   const [stopping, setStopping] = useState(false);
   const pct = job.total > 0 ? Math.floor((job.processed / job.total) * 100) : 0;
@@ -573,6 +582,7 @@ function RepairRunning({
         <RepairSplitBar job={job} />
         <RepairLegend job={job} />
         <RepairActivityLine job={job} />
+        <RepairFailureList job={job} onShowCapture={onShowCapture} />
         <div className="ps-repair-recap">{repairJobRecap(job, Date.now())}</div>
       </div>
       <footer className="ps-repair__foot">
@@ -595,6 +605,65 @@ function RepairRunning({
   );
 }
 
+// ---- Failures -------------------------------------------------------------
+
+/** Which snaps failed or could not be read, and why: collapsed to one
+ *  disclosure line until opened. Each row shows that snap in the Library. */
+function RepairFailureList({
+  job,
+  onShowCapture
+}: {
+  job: EnrichmentRepairJob;
+  onShowCapture: (captureId: string) => void;
+}): ReactElement | null {
+  const [open, setOpen] = useState(false);
+  const total = job.failed + job.unreadable;
+  if (total === 0) return null;
+  const unlisted = repairFailuresUnlisted(job);
+  return (
+    <div className="ps-repair-fails">
+      <button
+        type="button"
+        className="ps-repair-fails__toggle"
+        aria-expanded={open}
+        {...(open ? { "aria-controls": "ps-repair-fails-list" } : {})}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" className="ps-repair-fails__chev">
+          <path d="M3 2l3.5 3L3 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+        {open ? "Hide" : "Show"} which {total === 1 ? "snap" : `${total.toLocaleString()} snaps`} and why
+      </button>
+      {open ? (
+        <ul id="ps-repair-fails-list" className="ps-repair-fails__list">
+          {job.failures.map((failure) => (
+            <li key={failure.captureId}>
+              <button
+                type="button"
+                className="ps-repair-fail"
+                disabled={failure.snap === null}
+                onClick={() => onShowCapture(failure.captureId)}
+              >
+                <span className={"ps-repair-fail__reason is-" + failure.reason}>
+                  {repairFailureReasonLabel(failure.reason)}
+                </span>
+                <span className="ps-repair-fail__snap">{repairFailureSnapLabel(failure)}</span>
+                {failure.snap?.windowTitle ? (
+                  <span className="ps-repair-fail__win">{failure.snap.windowTitle}</span>
+                ) : null}
+                <span className="ps-repair-fail__msg">{failure.message}</span>
+              </button>
+            </li>
+          ))}
+          {unlisted > 0 ? (
+            <li className="ps-repair-fails__more">…and {plural(unlisted, "more snap")} not listed.</li>
+          ) : null}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 // ---- Outcome --------------------------------------------------------------
 
 function RepairOutcomeView({
@@ -602,6 +671,7 @@ function RepairOutcomeView({
   aiEnabled,
   onStart,
   onEnableAi,
+  onShowCapture,
   onDone,
   onSetUpAnother
 }: {
@@ -609,6 +679,7 @@ function RepairOutcomeView({
   aiEnabled: boolean;
   onStart: (criteria: EnrichmentRepairCriteria, concurrency: number) => Promise<string | null>;
   onEnableAi: () => void;
+  onShowCapture: (captureId: string) => void;
   onDone: () => void;
   onSetUpAnother: () => void;
 }): ReactElement {
@@ -687,8 +758,19 @@ function RepairOutcomeView({
       );
       detail = (
         <>
-          <b>{job.failed.toLocaleString()} failed again</b> and {job.failed === 1 ? "stays" : "stay"} marked
-          Failed.{skippedSentence}
+          {job.failed > 0 ? (
+            <>
+              <b>{job.failed.toLocaleString()} failed again</b> and {job.failed === 1 ? "stays" : "stay"} marked
+              Failed.{" "}
+            </>
+          ) : null}
+          {job.unreadable > 0 ? (
+            <>
+              <b>{plural(job.unreadable, "snap")}</b> had a file PwrSnap could not read, so no run was spent on{" "}
+              {job.unreadable === 1 ? "it" : "them"}.{" "}
+            </>
+          ) : null}
+          {skippedSentence.trim()}
         </>
       );
       break;
@@ -704,6 +786,7 @@ function RepairOutcomeView({
         <>
           <b>{job.succeeded.toLocaleString()} fixed</b>
           {job.failed > 0 ? `, ${job.failed.toLocaleString()} failed again` : ""}
+          {job.unreadable > 0 ? `, ${job.unreadable.toLocaleString()} can't read file` : ""}
           {job.skipped > 0 ? `, ${job.skipped.toLocaleString()} skipped` : ""}. {plural(notStarted, "snap")}{" "}
           {notStarted === 1 ? "was" : "were"} not started.
         </>
@@ -760,6 +843,7 @@ function RepairOutcomeView({
           <>
             <RepairSplitBar job={job} />
             <RepairLegend job={job} />
+            <RepairFailureList job={job} onShowCapture={onShowCapture} />
           </>
         )}
         <div className="ps-repair-recap">{repairJobRecap(job, Date.now())}</div>

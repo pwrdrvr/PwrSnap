@@ -150,6 +150,22 @@ export function validateVideoExportRequest<
   }
   const audioError = videoExportAudioError(req.audio, verb);
   if (audioError !== null) return err(audioError);
+  if (req.cacheOnly !== undefined && typeof req.cacheOnly !== "boolean") {
+    return err(validationError("invalid_cache_only", `${verb}: cacheOnly must be a boolean`));
+  }
+  if (
+    req.expectedCacheKey !== undefined &&
+    (typeof req.expectedCacheKey !== "string" ||
+      req.expectedCacheKey.length === 0 ||
+      req.expectedCacheKey.length > 1024)
+  ) {
+    return err(
+      validationError(
+        "invalid_expected_cache_key",
+        `${verb}: expectedCacheKey must be a non-empty string of at most 1024 characters`
+      )
+    );
+  }
   return ok(req);
 }
 

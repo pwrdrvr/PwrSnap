@@ -26,7 +26,7 @@
 // is tagged with it so main can drop one drawn for the shape it has
 // already left.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   EVENT_CHANNELS,
   exportStrategyFromSettings,
@@ -51,14 +51,12 @@ import { FloatOver } from "./FloatOver";
 import { FloatOverDock, FloatOverRail } from "./FloatOverDock";
 import {
   DOCK_VISIBLE_CAP,
-  clearFinishedDockItems,
-  dockItemLabel,
   firstRunDeadline,
-  hasFinishedDockItems,
   mayAwaitFirstRun,
   catalogRailItems,
   mergeCatalogRecords,
   railInFlightCount,
+  recentDockItems,
   removeCatalogRecords,
   removeDockItem,
   splitDockItems,
@@ -193,7 +191,16 @@ type AiRunUpdatedPayload = {
 /** The parts of the float-over window that are drawn and take clicks.
  *  Everything else in it is see-through, and a click there goes to the
  *  app behind the window. */
-const FLOAT_OVER_SOLID = ".fo-shell__toast, .fo-rail, .fod-tab, .fod-more";
+const FLOAT_OVER_SOLID = ".fo-shell__toast, .fo-rail, .fod-tab, .fod-more, .fod-peek";
+
+/** The dock's room in CSS px at the current zoom (main reports DIP). */
+function dockRoomCss(
+  room: { above: number; below: number } | null
+): { above: number; below: number } | null {
+  if (room === null) return null;
+  const zoom = window.pwrsnapApi?.getZoomFactor?.() ?? 1;
+  return { above: room.above / zoom, below: room.below / zoom };
+}
 
 /** What the window is showing: the toast (with the rail beside it when
  *  other snaps are waiting), or the tabs on the screen edge. */
@@ -247,6 +254,9 @@ export function FloatOverHost({
   // ---- the screen-edge dock -------------------------------------------
   const [mode, setMode] = useState<HostMode>("toast");
   const [dockSide, setDockSide] = useState<FloatOverDockSide>("right");
+  // The snaps this window's toasts have shown, tracked for their AI
+  // status only. What the dock SHOWS is the newest snaps in the Library
+  // (`recentDockItems`); this list never decides that.
   const [queue, setQueue] = useState<readonly DockItem[]>([]);
   // The event listeners below are registered once, so they read the
   // queue through this ref; `commitQueue` keeps the two in step.
@@ -272,10 +282,20 @@ export function FloatOverHost({
       if (event.relatedTarget === null) setRailHover(false);
     };
     const clearRailHover = (): void => setRailHover(false);
+    // Enter/leave alone cannot recover a hold cleared while the pointer
+    // stayed on the rail (a blur when main re-shows the window for a
+    // thumb's snap). Every move re-derives it, as the toast does its own.
+    const syncRailHoverFromPoint = (event: MouseEvent): void => {
+      if (typeof document.elementFromPoint !== "function") return;
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      setRailHover(target?.closest(".fo-rail") != null);
+    };
     window.addEventListener("mouseout", clearRailHoverOnWindowExit);
+    window.addEventListener("mousemove", syncRailHoverFromPoint);
     window.addEventListener("blur", clearRailHover);
     return () => {
       window.removeEventListener("mouseout", clearRailHoverOnWindowExit);
+      window.removeEventListener("mousemove", syncRailHoverFromPoint);
       window.removeEventListener("blur", clearRailHover);
     };
   }, []);
@@ -291,7 +311,53 @@ export function FloatOverHost({
   // about, so a snap opened again from the rail shows its title (and no
   // stale "waiting" ring) without a round trip first.
   const enrichmentsRef = useRef(new Map<string, CaptureEnrichment>());
-  const [menuOpen, setMenuOpen] = useState(false);
+  // The room the work area leaves above and below the dock's stack, in
+  // DIP as main sent it (`floatOverDockRoom`). Converted to CSS px where
+  // it is used, with the zoom at that moment: the zoom can change under
+  // a live dock.
+  const [dockRoom, setDockRoom] = useState<{ above: number; below: number } | null>(null);
+  useEffect(
+    () =>
+      window.pwrsnapApi?.on(EVENT_CHANNELS.floatOverDockRoom, (payload) => {
+        const { above, below } = (payload ?? {}) as { above?: unknown; below?: unknown };
+        if (typeof above !== "number" || typeof below !== "number") return;
+        if (!Number.isFinite(above) || !Number.isFinite(below)) return;
+        setDockRoom({ above: Math.max(0, above), below: Math.max(0, below) });
+      }),
+    []
+  );
+  // Main's macOS dock-shrink opacity shield: wait `frames` display vsyncs
+  // (`requestAnimationFrame`) so AppKit's `opacity = 0` or the resized web
+  // surface has committed to WindowServer, then acknowledge `token`.
+  useEffect(() => {
+    const pendingFrames = new Set<number>();
+    const unsubscribe = window.pwrsnapApi?.on(EVENT_CHANNELS.floatOverDockResizeSync, (payload) => {
+      const { token, frames } = (payload ?? {}) as { token?: unknown; frames?: unknown };
+      if (typeof token !== "number" || !Number.isFinite(token)) return;
+      let left =
+        typeof frames === "number" && Number.isFinite(frames) && frames >= 1
+          ? Math.min(4, Math.floor(frames))
+          : 1;
+      const schedule = (): void => {
+        const id = window.requestAnimationFrame(() => {
+          pendingFrames.delete(id);
+          left -= 1;
+          if (left <= 0) {
+            window.pwrsnapApi?.ackFloatOverDockResize?.(token);
+            return;
+          }
+          schedule();
+        });
+        pendingFrames.add(id);
+      };
+      schedule();
+    });
+    return () => {
+      unsubscribe?.();
+      for (const id of pendingFrames) window.cancelAnimationFrame(id);
+      pendingFrames.clear();
+    };
+  }, []);
   // Bumped on every state event so the layout effect re-posts even when
   // the new shape measures the same as the old one. Main parks the window
   // when its shape changes and shows it again only on a post for the new
@@ -338,9 +404,9 @@ export function FloatOverHost({
 
   /**
    * The snap on the toast is leaving it because something else took the
-   * window: a new capture, another snap opened, the tuck. Every snap
-   * stays available on the dock, independent of AI status. Main is told
-   * that snaps remain without touching the screen, so the end of the capture session can bring the
+   * window: a new capture, another snap opened, the tuck. Its AI status
+   * is still tracked for its tab. Main is told the dock has snaps without
+   * touching the screen, so the end of the capture session can bring the
    * dock back even though this toast never tucked.
    */
   const leaveCurrent = (): void => {
@@ -350,25 +416,36 @@ export function FloatOverHost({
     if (dockSupportedRef.current) {
       retainSnap(leaving);
       void dispatch("float-over:tuck", { markOnly: true });
-      return;
     }
-    commitQueue(removeDockItem(queueRef.current, leaving.captureId));
   };
 
   /**
    * The toast is closing by the host's own hand: the countdown ran out,
-   * or the user dismissed it, opened it in the Library, or discarded it.
-   * With recent snaps retained the window becomes the dock; with none it
-   * goes away.
+   * or the user dismissed it, opened it in the Library, trashed or
+   * discarded it. However it closes, the window becomes the dock whenever
+   * the Library has a snap to put on it. `deleted` is the one difference:
+   * a snap that left the Library leaves the dock now, without waiting
+   * for the captures-changed broadcast.
    */
-  const closeToast = (keepRecent: boolean): void => {
+  const closeToast = ({ deleted = false }: { deleted?: boolean } = {}): void => {
     const closing = currentRef.current;
     if (closing !== null && settledRef.current !== closing.captureId) {
       settledRef.current = closing.captureId;
-      if (keepRecent && dockSupportedRef.current) retainSnap(closing);
-      else commitQueue(removeDockItem(queueRef.current, closing.captureId));
+      if (!deleted && dockSupportedRef.current) retainSnap(closing);
     }
-    if (queueRef.current.length === 0) {
+    if (closing !== null && deleted) {
+      commitQueue(removeDockItem(queueRef.current, closing.captureId));
+      const current = catalogRef.current;
+      commitCatalog({ ...current, rows: removeCatalogRecords(current.rows, [closing.captureId]) });
+    }
+    const catalogNow = catalogRef.current;
+    // The closing snap is in the Library even if the catalog has not
+    // heard of it yet, and even if the toast never got its record.
+    const nothingToDock =
+      (closing === null || deleted) &&
+      catalogNow.started &&
+      recentDockItems(catalogNow.rows, queueRef.current).length === 0;
+    if (!dockSupportedRef.current || nothingToDock) {
       void dispatch("float-over:dismiss", {});
       return;
     }
@@ -443,27 +520,10 @@ export function FloatOverHost({
     void dispatch("float-over:open", { captureId });
   };
 
-  const popOverflow = (overflow: readonly DockItem[], exceptCaptureId: string | null): void => {
-    if (menuOpen) return;
-    setMenuOpen(true);
-    void dispatch("float-over:overflowMenu", {
-      items: overflow.map((item) => ({ captureId: item.captureId, label: dockItemLabel(item) })),
-      canClearFinished: hasFinishedDockItems(queueRef.current, exceptCaptureId)
-    }).then((result) => {
-      setMenuOpen(false);
-      if (!result.ok) return;
-      const choice = result.value.choice;
-      if (choice?.kind === "open") openSnap(choice.captureId);
-      else if (choice?.kind === "clear-finished") {
-        commitQueue(clearFinishedDockItems(queueRef.current, exceptCaptureId));
-      }
-    });
-  };
-
   // The event listeners are registered once; they reach the latest
   // closures through this ref.
-  const dockActionsRef = useRef({ leaveCurrent, closeToast });
-  dockActionsRef.current = { leaveCurrent, closeToast };
+  const dockActionsRef = useRef({ leaveCurrent, closeToast, loadCatalogPage });
+  dockActionsRef.current = { leaveCurrent, closeToast, loadCatalogPage };
   const fallbackCapturesLocation =
     state.kind === "loaded"
       ? state.settings?.storage.capturesLocation ?? "documents"
@@ -512,7 +572,8 @@ export function FloatOverHost({
   // discovery refreshes on broadcasts that didn't touch it. Mirrors
   // Library's gate.
   const lastCodexSettingsRef = useRef<string | null>(null);
-  const dockEmpty = queue.length === 0;
+  const dockItems = useMemo(() => recentDockItems(catalog.rows, queue), [catalog.rows, queue]);
+  const dockEmpty = dockItems.length === 0;
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -539,15 +600,35 @@ export function FloatOverHost({
       const toast = el.querySelector<HTMLElement>(".fo-shell__toast");
       if (toast !== null) el.style.setProperty("--fo-rail-max", `${toast.offsetHeight}px`);
       const rect = el.getBoundingClientRect();
+      // With the peek open the dock's box is the stack AND the card; it
+      // says where the stack is inside it, so main can place the window
+      // around the stack and the tabs stay put.
+      const dockEl = mode === "dock" ? el.querySelector<HTMLElement>(".fod") : null;
+      const stackTop = Number(dockEl?.dataset.stackTop ?? NaN);
+      const stackHeight = Number(dockEl?.dataset.stackHeight ?? NaN);
       window.pwrsnapApi?.requestFloatOverResize?.({
         width: Math.ceil(rect.width),
         height: Math.ceil(rect.height),
-        mode
+        mode,
+        ...(Number.isFinite(stackTop) && Number.isFinite(stackHeight)
+          ? { stackTop, stackHeight }
+          : {})
       });
     };
     post();
     const ro = new ResizeObserver(post);
     ro.observe(el);
+    // A peek that moves to another tab can keep the same size and move
+    // only the stack inside it; the ResizeObserver does not see that.
+    const mo =
+      typeof MutationObserver === "function"
+        ? new MutationObserver(post)
+        : null;
+    mo?.observe(el, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-stack-top", "data-stack-height"]
+    });
     // The toast on its own too: when it shrinks, a rail capped at its
     // old height holds the wrapper where it was, and only the toast's
     // own box reports the change.
@@ -579,6 +660,7 @@ export function FloatOverHost({
     armDprQuery();
     return () => {
       ro.disconnect();
+      mo?.disconnect();
       dprQuery?.removeEventListener("change", onDprChange);
     };
   }, [state.kind, mode, layoutEpoch, dockEmpty]);
@@ -650,7 +732,13 @@ export function FloatOverHost({
           if (currentRef.current?.captureId !== event.captureId) dock.leaveCurrent();
           settledRef.current = null;
           setMode("toast");
-          setRailHover(false);
+          // The rail's hover is NOT reset here. A thumb clicked in the
+          // rail opens its snap through this event with the pointer still
+          // resting on that thumb: the rail stays mounted, so no new
+          // mouseenter comes, and a reset would run the new toast's
+          // countdown under the pointer. A hover from an earlier session
+          // cannot leak in: every path that hides the window unmounts the
+          // rail first, and the rail clears its hover when it unmounts.
           const waiting = queueRef.current.find((item) => item.captureId === event.captureId);
           // Opened from the rail: the catalog has the record already.
           const listed = catalogRef.current.rows.find((row) => row.id === event.captureId);
@@ -716,24 +804,29 @@ export function FloatOverHost({
           return;
         case "dismiss":
           // Nothing is left to show, and main has forgotten the dock.
-          commitQueue([]);
+          // The tracked AI statuses stay: the dock comes back with the
+          // next snap, and its tabs should still say where runs stand.
           setMode("toast");
           setState({ kind: "idle" });
           return;
-        case "tucked":
+        case "tucked": {
           dock.leaveCurrent();
           setDockSide(event.side);
           setRailHover(false);
           setState({ kind: "idle" });
-          if (queueRef.current.length === 0) {
-            // A renderer that reloaded has lost the list; an empty dock
-            // has nothing to offer.
+          // The dock is the Library's newest snaps. A renderer that has
+          // not read the Library yet (it reloaded) reads it now; the
+          // empty-dock effect dismisses if there is nothing on it.
+          const catalogNow = catalogRef.current;
+          if (!catalogNow.started) dock.loadCatalogPage(false);
+          else if (recentDockItems(catalogNow.rows, queueRef.current).length === 0) {
             setMode("toast");
             void dispatch("float-over:dismiss", {});
             return;
           }
           setMode("dock");
           return;
+        }
       }
     });
     // Once per mount. StrictMode re-runs this effect, and a second reply
@@ -776,6 +869,8 @@ export function FloatOverHost({
       enrichmentsRef.current.set(shownEnrichment.captureId, shownEnrichment);
     }
   }, [shownEnrichment]);
+  // Also when the first page lands: a read that started before the
+  // capture was saved must not leave the toast's own snap off the dock.
   useEffect(() => {
     const current = catalogRef.current;
     if (shownRecord === null || !current.started) return;
@@ -783,13 +878,14 @@ export function FloatOverHost({
     const listed = current.rows.find((row) => row.id === shownRecord.id);
     if (listed === shownRecord) return;
     commitCatalog({ ...current, rows: mergeCatalogRecords(current.rows, [shownRecord]) });
-  }, [shownRecord]);
+  }, [shownRecord, catalog.started]);
 
-  // The dock emptied under the tabs ("Clear finished", a snap deleted in
-  // the Library): nothing is left to show.
+  // The dock emptied under the tabs (the last snap deleted in the
+  // Library): nothing is left to show. An unread Library is not empty.
+  const catalogStarted = catalog.started;
   useEffect(() => {
-    if (mode === "dock" && dockEmpty) void dispatch("float-over:dismiss", {});
-  }, [mode, dockEmpty]);
+    if (mode === "dock" && catalogStarted && dockEmpty) void dispatch("float-over:dismiss", {});
+  }, [mode, catalogStarted, dockEmpty]);
 
   // A snap can join the dock before anything has told the host where its
   // enrichment stands (a toast shown with its record inline starts at
@@ -855,7 +951,13 @@ export function FloatOverHost({
           const record = result.value;
           if (record === null || record.deleted_at !== null) {
             commitQueue(removeDockItem(queueRef.current, captureId));
-            if (currentRef.current?.captureId === captureId) dockActionsRef.current.closeToast(false);
+            // Whichever read hears of the deletion first takes the snap
+            // off the dock; the catalog refresh may still be in flight.
+            const catalogNow = catalogRef.current;
+            commitCatalog({ ...catalogNow, rows: removeCatalogRecords(catalogNow.rows, [captureId]) });
+            if (currentRef.current?.captureId === captureId) {
+              dockActionsRef.current.closeToast({ deleted: true });
+            }
             return;
           }
           if (captureId === activeId && sequence === activeCaptureRefreshSequenceRef.current) {
@@ -1157,7 +1259,7 @@ export function FloatOverHost({
             void (async () => {
               await dispatch("library:delete", { id: record.id });
               await dispatch("library:purge", { id: record.id });
-              closeToast(false);
+              closeToast({ deleted: true });
             })();
           }
         } as const)
@@ -1172,8 +1274,8 @@ export function FloatOverHost({
           onDragPreset: (preset: "low" | "med" | "high") => startCaptureDrag(record.id, preset)
         });
 
-    // Shared by Edit and by the preview hover row's folder button.
-    // Hand off to the Library window's inline editor (Focus mode +
+    // Shared by Open (footer), the preview's Open chip and a click on the
+    // picture. Hand off to the Library window's inline editor (Focus mode +
     // Stage), not the standalone Edit Window: `library:openInLibrary`
     // is the only "show me this capture in the Library" path there is —
     // it raises the window and tells its renderer to navigate to the
@@ -1183,7 +1285,7 @@ export function FloatOverHost({
     // open behind it is visual noise.
     const openInLibraryAndDismiss = (): void => {
       void dispatch("library:openInLibrary", { captureId: record.id });
-      closeToast(false);
+      closeToast();
     };
     const runBackend = enrichmentRunBackend(enrichment, settings);
 
@@ -1277,21 +1379,27 @@ export function FloatOverHost({
           void dispatch("codex:rejectTag", { captureId: record.id, tagId });
         }}
         onDismiss={() => {
-          // User dismissed via the X / Esc-on-toast. Tell main to hide
-          // (or to show the dock, when other snaps are waiting); the IPC
-          // echo resets us to IDLE.
-          closeToast(false);
+          // The X or the footer's Dismiss closes the toast; the snap is
+          // still one of the newest in the Library, so it stays on the
+          // dock like every other close. The IPC echo resets us to IDLE.
+          closeToast();
         }}
         onTimeout={() => {
-          // Timeout is not an explicit dismissal: keep the snap available
-          // even when AI finished quickly, failed, or is disabled.
-          closeToast(true);
+          closeToast();
         }}
         dockable={dockSupported}
         sidebarVisible={settings?.recording?.showRecentCaptureSidebar !== false}
-        externalHover={(showRail && railHover) || menuOpen}
+        externalHover={showRail && railHover}
         onEdit={openInLibraryAndDismiss}
-        onReveal={openInLibraryAndDismiss}
+        onTrash={() => {
+          // To the Library's Trash (recoverable), not a purge. The toast
+          // closes now; the captures-changed echo finds it already gone.
+          closeToast({ deleted: true });
+          void dispatch("library:delete", { id: record.id }).then((result) => {
+            // Taken off the dock before the answer; a refusal puts it back.
+            if (!result.ok) refreshCatalogRecords([record.id]);
+          });
+        }}
       />
     );
   }
@@ -1310,14 +1418,34 @@ export function FloatOverHost({
   // and the loading / error / idle bodies inherit them for free.
   let content: React.ReactNode;
   if (mode === "dock") {
-    const { visible, overflow } = splitDockItems(queue, DOCK_VISIBLE_CAP);
+    const { visible, overflow } = splitDockItems(dockItems, DOCK_VISIBLE_CAP);
     content = (
       <FloatOverDock
         items={visible}
         overflowCount={overflow.length}
         side={dockSide}
+        room={dockRoomCss(dockRoom)}
         onOpen={openSnap}
-        onMore={() => popOverflow(overflow, null)}
+        // ⋮ +N opens the toast on the newest snap behind the tabs; the
+        // rail beside it scrolls through the rest of the Library.
+        onMore={() => {
+          const next = overflow[0];
+          if (next !== undefined) openSnap(next.captureId);
+        }}
+        onOpenFull={(captureId) => {
+          // Opening a snap never takes it off the dock: it is still one
+          // of the newest in the Library.
+          void dispatch("library:openInLibrary", { captureId });
+        }}
+        onTrash={(captureId) => {
+          commitQueue(removeDockItem(queueRef.current, captureId));
+          const current = catalogRef.current;
+          commitCatalog({ ...current, rows: removeCatalogRecords(current.rows, [captureId]) });
+          void dispatch("library:delete", { id: captureId }).then((result) => {
+            // Taken off before the answer; a refusal puts it back.
+            if (!result.ok) refreshCatalogRecords([captureId]);
+          });
+        }}
       />
     );
   } else {

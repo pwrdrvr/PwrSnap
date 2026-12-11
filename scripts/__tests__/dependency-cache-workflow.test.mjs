@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +36,9 @@ describe("CI dependency cache contract", () => {
       for (const file of ["pnpm-workspace.yaml", ".pnpmfile.cjs", ".pnpmfile-global.cjs"]) {
         copyFileSync(resolve(root, file), join(directory, file));
       }
+      if (existsSync(resolve(root, "patches"))) {
+        cpSync(resolve(root, "patches"), join(directory, "patches"), { recursive: true });
+      }
       // Seed only the package-manager document so pnpm can resolve an empty
       // project with a cold cache and generate the project metadata itself.
       const { packageManager } = JSON.parse(read("package.json"));
@@ -51,6 +54,9 @@ describe("CI dependency cache contract", () => {
         shell: process.platform === "win32",
         env: {
           ...process.env,
+          // This synthetic empty project installs no packages, so real
+          // workspace patches are unused here; keep strict checking on real installs.
+          PNPM_CONFIG_ALLOW_UNUSED_PATCHES: "true",
           PNPM_CONFIG_CACHE_DIR: join(directory, "cache"),
           PNPM_CONFIG_STORE_DIR: join(directory, "store")
         }
@@ -82,12 +88,30 @@ describe("CI dependency cache contract", () => {
       expect(target).toContain(`needs: [changes, ${producer}]`);
       expect(target.match(/^    runs-on: (.+)$/m)?.[1]).toBe(source.match(/^    runs-on: (.+)$/m)?.[1]);
       expect(policy(target)).toEqual(policy(source));
+      if (producer === "windows-install-deps") {
+        const sibling = consumer === "windows" ? "windows_e2e" : "windows";
+        expect(source).toContain("outputs.windows == 'true' && needs.changes.outputs.windows_e2e == 'true'");
+        expect(source).toContain("with: &windows-populate-inputs");
+        expect(target).toContain("with: *windows-populate-inputs");
+        expect(target).toContain("id: local-deps\n        if: needs.windows-install-deps.result == 'skipped'");
+        expect(target).toContain("if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'");
+        expect(target).toContain("outputs." + sibling + " == 'false' && needs.windows-install-deps.result == 'skipped'");
+        expect(target).toContain("outputs." + sibling + " == 'true' && needs.windows-install-deps.result == 'success'");
+      }
       expect(target).toContain("cache-mode: restore");
       expect(target).toContain('PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"');
     }
     for (const name of [producer, ...consumers]) {
       expect(jobs[name]).not.toMatch(/lookup-only:|persistent-store-dir:|cache-electron:/);
     }
+  });
+
+  test.each(["test", "windows"])("%s exposes pnpm binaries to selected unit tests", (job) => {
+    for (const [key, variable] of [["related", "PWRSNAP_RELATED_FILES"], ["unit_scope", "PWRSNAP_UNIT_SCOPE"]]) {
+      expect(jobs.changes).toContain(key + ": ${{ steps.classify.outputs." + key + " }}");
+      expect(jobs[job]).toContain(variable + ": ${{ needs.changes.outputs." + key + " }}");
+    }
+    expect(jobs[job]).toContain("run: pnpm exec node scripts/ci/run-unit-selection.mjs");
   });
 
   test("the reviewed action revision binds every invocation and completed cache", () => {
@@ -100,23 +124,27 @@ describe("CI dependency cache contract", () => {
     }
   });
 
-  test("additional inputs cover project lifecycle code and all native sources", () => {
+  test("additional inputs cover install lifecycle code and exclude separately built native helpers", () => {
     const inputs = ci.match(/PWRSNAP_DEPENDENCY_CACHE_INPUTS: \|\n((?:    .+\n)+)/)[1]
       .trim().split("\n").map((line) => line.trim());
-    const visit = (directory) => readdirSync(resolve(root, directory), { withFileTypes: true })
-      .flatMap((entry) => entry.isDirectory() ? visit(`${directory}/${entry.name}`) : [`${directory}/${entry.name}`]);
     for (const file of [
       ".nvmrc", ".pnpmfile-global.cjs", "scripts/check-node-version.mjs",
-      "scripts/lib/cli-entrypoint.mjs", "scripts/linux-sandbox.mjs",
-      "apps/desktop/scripts/build-native.mjs", ...visit("apps/desktop/native")
+      "scripts/lib/cli-entrypoint.mjs", "scripts/linux-sandbox.mjs"
     ]) expect(inputs).toContain(file);
+    if (existsSync(resolve(root, "patches"))) {
+      for (const patchFile of readdirSync(resolve(root, "patches")).sort()) {
+        expect(inputs).toContain(`patches/${patchFile}`);
+      }
+    }
+    expect(inputs.filter((file) => file.startsWith("apps/desktop/native/") ||
+      file === "apps/desktop/scripts/build-native.mjs")).toEqual([]);
     for (const file of inputs) expect(existsSync(resolve(root, file))).toBe(true);
     expect(read("pnpm-workspace.yaml")).toContain("packageImportMethod: auto");
   });
 
   test("Windows consumers build helpers excluded from completed archives", () => {
-    expect(jobs.windows).toContain("pnpm --filter @pwrsnap/desktop build:native");
-    expect(jobs["windows-e2e"]).toContain("run: pnpm rebuild:electron-native");
+    expect(jobs.windows).toContain("uses: ./.github/actions/build-ci-native");
+    expect(jobs["windows-e2e"]).toContain("uses: ./.github/actions/build-ci-native");
   });
 
   test("macOS jobs use standard hosted runners and Actions-backed stores", () => {
@@ -135,9 +163,9 @@ describe("CI dependency cache contract", () => {
     for (const job of [mac, benchmark, preview]) {
       expect(job).not.toContain("github.event.pull_request.head.repo.full_name");
     }
-    expect(mac).toContain("if: needs.changes.outputs.code_impacting == 'true'");
+    expect(mac).toContain("if: needs.changes.outputs.macos_e2e == 'true'");
     expect(mac).toContain("needs: changes");
-    expect(mac).toContain("run: pnpm rebuild:electron-native");
+    expect(mac).toContain("uses: ./.github/actions/build-ci-native");
     expect(mac).toContain("lfs: true");
     expect(mac).toContain('PWRSNAP_E2E_DISABLE_GPU: "1"');
     for (const name of readdirSync(resolve(root, ".github/workflows"))) {
@@ -168,9 +196,29 @@ describe("CI dependency cache contract", () => {
 describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () => {
   const script = jobs["desktop-e2e-result"].match(/        run: \|\n([\s\S]*)$/)[1]
     .replace(/^          /gm, "");
+  const docs = {
+    CODE_SELECTED: "false", LINUX_SELECTED: "false", MACOS_SELECTED: "false",
+    WINDOWS_SELECTED: "false", WINDOWS_UNIT_SELECTED: "false", INSTALL_RESULT: "skipped",
+    WINDOWS_INSTALL_RESULT: "skipped", LINT_RESULT: "skipped", BUILD_RESULT: "skipped", TEST_RESULT: "skipped",
+    LINUX_RESULT: "skipped", MACOS_RESULT: "skipped", WINDOWS_RESULT: "skipped", WINDOWS_UNIT_RESULT: "skipped",
+  };
+  test("runs even when the classifier fails or selects documentation only", () => {
+    expect(jobs["desktop-e2e-result"]).toMatch(/^    if: always\(\)$/m);
+  });
   const scenarios = [
+    ["docs-only skips", docs, 0],
+    ["unexpected docs-only job failure", { ...docs, TEST_RESULT: "failure" }, 1],
     ["all platforms pass", {}, 0],
-    ...["LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT"].flatMap((platform) =>
+    ["both Windows consumers omitted", { WINDOWS_UNIT_SELECTED: "false", WINDOWS_UNIT_RESULT: "skipped",
+      WINDOWS_SELECTED: "false", WINDOWS_RESULT: "skipped", WINDOWS_INSTALL_RESULT: "skipped" }, 0],
+    ["classifier failed", { CLASSIFIED: "failure" }, 1],
+    ...["LINUX", "MACOS", "WINDOWS", "WINDOWS_UNIT"].flatMap((os) =>
+      ["success", "skipped", "cancelled", "failure", ""].map((result) => [
+        os + " outside scope, " + result, { [os + "_SELECTED"]: "false", [os + "_RESULT"]: result,
+          ...(os.startsWith("WINDOWS") ? { WINDOWS_INSTALL_RESULT: "skipped" } : {}) }, result === "skipped" ? 0 : 1
+      ])
+    ),
+    ...["LINT_RESULT", "BUILD_RESULT", "TEST_RESULT", "INSTALL_RESULT", "WINDOWS_INSTALL_RESULT", "LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT", "WINDOWS_UNIT_RESULT"].flatMap((platform) =>
       ["failure", "skipped", "cancelled", ""].map((result) => [
         `${platform} is ${result || "missing"}`, { [platform]: result }, 1
       ])
@@ -183,6 +231,10 @@ describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () =
       const result = spawnSync("bash", ["-c", script], {
         env: {
           ...process.env,
+          CLASSIFIED: "success", CODE_SELECTED: "true", INSTALL_RESULT: "success",
+          WINDOWS_INSTALL_RESULT: "success", LINT_RESULT: "success", BUILD_RESULT: "success", TEST_RESULT: "success",
+          WINDOWS_UNIT_SELECTED: "true", WINDOWS_UNIT_RESULT: "success",
+          LINUX_SELECTED: "true", MACOS_SELECTED: "true", WINDOWS_SELECTED: "true",
           LINUX_RESULT: "success",
           MACOS_RESULT: "success",
           WINDOWS_RESULT: "success",

@@ -230,7 +230,7 @@ Implementations:
 - Tray: [TrayMenu.tsx](../../apps/desktop/src/renderer/src/features/tray/TrayMenu.tsx)
   → calls the preload's `requestTrayResize` (`tray:resize`). Main listens in
   [tray.ts](../../apps/desktop/src/main/tray.ts) (`wireTrayResizeChannel`),
-  clamped to `[TRAY_HEIGHT_MIN=200, TRAY_HEIGHT_MAX=1040]`.
+  clamped to `[TRAY_HEIGHT_MIN=120, TRAY_HEIGHT_MAX=1040]`.
 
 - Float-over: [FloatOverHost.tsx](../../apps/desktop/src/renderer/src/features/float-over/FloatOverHost.tsx)
   → dispatches `float-over:resize`. Main listens in
@@ -462,7 +462,7 @@ Four things that bite:
   `scrollbar-contract.test.ts` fails on one.
 
 The tray has no cap, deliberately: its content is structurally bounded
-(fixed mode grid, one preview, one hotkey list) while the toast's grows
+(one headline row, one capture toolbar row, one preview, the Recent strip) while the toast's grows
 with whatever the model wrote. The MEASURER stays identical on both —
 the cap is published by the host onto the wrapper, not computed inside
 the shared code — so fixes still flow between them.

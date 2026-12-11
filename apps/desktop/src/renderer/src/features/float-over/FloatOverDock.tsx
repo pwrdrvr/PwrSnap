@@ -4,7 +4,7 @@
 // Same thumbnails, same glyphs; see float-over-dock-model.ts for who is
 // in each list and why.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import type { FloatOverDockSide } from "@pwrsnap/shared";
 import { cacheUrl, captureSrcUrl } from "../../lib/pwrsnap";
 import { FoIcon } from "./FoIcons";
@@ -16,6 +16,15 @@ import {
   type RailItem
 } from "./float-over-dock-model";
 import { ageTickMs, capturedAtMs, formatThumbAge, useNow } from "./float-over-age";
+import { FloatOverDockPeek } from "./FloatOverDockPeek";
+import { useExportStrategy } from "../shared/useExportStrategy";
+import {
+  PEEK_GAP,
+  PEEK_IDLE,
+  peekLayout,
+  peekReducer,
+  peekTimer
+} from "./float-over-dock-peek";
 
 /** Tab geometry. The window is exactly as wide as what shows: the resting
  *  sliver, or the pulled-out tabs while the pointer is over them —
@@ -79,28 +88,48 @@ export type FloatOverDockProps = {
   /** Snaps past the cap. The ⋮ tab shows only when there are some. */
   readonly overflowCount: number;
   readonly side: FloatOverDockSide;
+  /** The room the work area leaves above and below the stack, CSS px
+   *  (main's `floatOverDockRoom`). Null until main has said: a peek then
+   *  only opens downward from the stack's top. */
+  readonly room?: { readonly above: number; readonly below: number } | null;
   readonly onOpen: (captureId: string) => void;
   readonly onMore: () => void;
+  /** The peek's Open full size: hand the snap to the Library. */
+  readonly onOpenFull?: (captureId: string) => void;
+  /** The peek's Move to Trash. */
+  readonly onTrash?: (captureId: string) => void;
 };
 
 /**
  * The tabs on the screen edge. Rest: an 18px sliver per snap. Hover: the
- * stack slides out, and the tab under the pointer comes all the way. Press and drag: moves the
+ * stack slides out, and the tab under the pointer comes all the way. Rest
+ * on a tab: a bigger look at that snap flies out beside the stack (the
+ * peek, see float-over-dock-peek.ts). Press and drag: moves the
  * stack along the edge (main follows the cursor and flips sides past the
  * middle of the display).
  *
  * The outer box is what FloatOverHost measures, so its width IS the
  * window's width; the 84px stack inside is pinned to the screen-edge
- * side and the window's own edge clips it.
+ * side and the window's own edge clips it. With a peek open the box is
+ * the stack and the card together, and `data-stack-top` /
+ * `data-stack-height` tell the host where the stack is inside it, so
+ * main can grow the window around the tabs without moving them.
  */
 export function FloatOverDock({
   items,
   overflowCount,
   side,
+  room = null,
   onOpen,
-  onMore
+  onMore,
+  onOpenFull,
+  onTrash
 }: FloatOverDockProps): React.ReactElement {
   const [hovered, setHovered] = useState(false);
+  const [peek, sendPeek] = useReducer(peekReducer, PEEK_IDLE);
+  const canPeek = onOpenFull !== undefined && onTrash !== undefined;
+  // Once per dock, not per card: the card remounts for every tab crossed.
+  const strategy = useExportStrategy();
   const [wide, setWide] = useState(false);
   const [underId, setUnderId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -110,7 +139,22 @@ export function FloatOverDock({
   const draggingRef = useRef(false);
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const out = hovered || dragging;
+  // One timer at a time, owned by the state that asked for it: a new
+  // state (another tab, the pointer back on the card) replaces it.
+  useEffect(() => {
+    const timer = peekTimer(peek);
+    if (timer === null) return undefined;
+    const handle = setTimeout(() => sendPeek(timer.event), timer.ms);
+    return () => clearTimeout(handle);
+  }, [peek]);
+  const itemIds = items.map((item) => item.captureId).join("\n");
+  useEffect(() => {
+    sendPeek({ type: "items", ids: itemIds.split("\n") });
+  }, [itemIds]);
+
+  const peekItem =
+    peek.kind === "open" ? items.find((item) => item.captureId === peek.id) ?? null : null;
+  const out = hovered || dragging || peekItem !== null;
   useEffect(() => {
     if (collapseTimerRef.current !== null) {
       clearTimeout(collapseTimerRef.current);
@@ -135,7 +179,19 @@ export function FloatOverDock({
     items.length * DOCK_TAB_HEIGHT +
     (showMore ? DOCK_MORE_HEIGHT : 0) +
     Math.max(0, count - 1) * DOCK_TAB_GAP;
-  const width = wide ? DOCK_TAB_WIDTH : DOCK_REST_PEEK;
+  const stackWidth = wide ? DOCK_TAB_WIDTH : DOCK_REST_PEEK;
+  const peekIndex = peekItem === null ? -1 : items.indexOf(peekItem);
+  const layout =
+    peekItem === null
+      ? null
+      : peekLayout({
+          stackWidth: DOCK_TAB_WIDTH,
+          stackHeight: height,
+          tabTop: peekIndex * (DOCK_TAB_HEIGHT + DOCK_TAB_GAP),
+          tabHeight: DOCK_TAB_HEIGHT,
+          roomAbove: room?.above ?? 0,
+          roomBelow: room?.below ?? PEEK_CARD_HEIGHT_FALLBACK
+        });
 
   const endDrag = (): void => {
     if (draggingRef.current) {
@@ -149,6 +205,8 @@ export function FloatOverDock({
   const pointerHandlers = (target: string) => ({
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
       if (event.button !== 0) return;
+      // A press is a drag or a click that opens the toast: the card goes.
+      sendPeek({ type: "press" });
       pressRef.current = { x: event.screenX, y: event.screenY, target, pointerId: event.pointerId };
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -204,26 +262,49 @@ export function FloatOverDock({
   return (
     <div
       className={`fod fod--${side}${out ? " is-out" : ""}${dragging ? " is-dragging" : ""}`}
-      style={{ width, height }}
+      style={
+        layout === null
+          ? { width: stackWidth, height }
+          : { width: layout.width, height: layout.height }
+      }
       data-testid="float-over-dock"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => {
-        setHovered(false);
-        setUnderId(null);
-      }}
+      data-stack-top={layout === null ? undefined : layout.stackTop}
+      data-stack-height={layout === null ? undefined : height}
     >
-      <div className="fod__stack" role="group" aria-label="Recent snaps">
+      {/* Hover is the stack's, not the window's: with a peek open the
+          window is mostly see-through, and the pointer there is outside. */}
+      <div
+        className="fod__stack"
+        role="group"
+        aria-label="Recent snaps"
+        style={layout === null ? undefined : { top: layout.stackTop }}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => {
+          setHovered(false);
+          setUnderId(null);
+        }}
+      >
         {items.map((item) => {
           const status = dockItemStatus(item);
           return (
             <button
               key={item.captureId}
               type="button"
-              className={`fod-tab${underId === item.captureId ? " is-under" : ""}`}
+              className={`fod-tab${
+                underId === item.captureId || peekItem?.captureId === item.captureId
+                  ? " is-under"
+                  : ""
+              }`}
               data-status={status ?? "none"}
               aria-label={`Open ${itemAriaLabel(item)}`}
               title={dockItemTitle(item)}
-              onMouseEnter={() => setUnderId(item.captureId)}
+              onMouseEnter={() => {
+                setUnderId(item.captureId);
+                if (canPeek && !draggingRef.current) {
+                  sendPeek({ type: "tab-enter", id: item.captureId });
+                }
+              }}
+              onMouseLeave={() => sendPeek({ type: "leave" })}
               {...pointerHandlers(item.captureId)}
             >
               <DockThumb item={item} />
@@ -235,8 +316,11 @@ export function FloatOverDock({
           <button
             type="button"
             className="fod-more"
-            aria-label={`${overflowCount} more snaps`}
-            onMouseEnter={() => setUnderId(null)}
+            aria-label={`${overflowCount} more snaps: open the newest`}
+            onMouseEnter={() => {
+              setUnderId(null);
+              sendPeek({ type: "leave" });
+            }}
             {...pointerHandlers("more")}
           >
             <FoIcon name="more" size={12} />
@@ -244,9 +328,34 @@ export function FloatOverDock({
           </button>
         ) : null}
       </div>
+      {peekItem !== null && layout !== null && onOpenFull !== undefined && onTrash !== undefined ? (
+        <FloatOverDockPeek
+          key={peekItem.captureId}
+          item={peekItem}
+          side={side}
+          strategy={strategy}
+          top={layout.cardTop}
+          nubTop={layout.nubTop}
+          inset={DOCK_TAB_WIDTH + PEEK_GAP}
+          onPointerEnter={() => sendPeek({ type: "card-enter" })}
+          onPointerLeave={() => sendPeek({ type: "leave" })}
+          onOpenFull={(captureId) => {
+            sendPeek({ type: "dismiss" });
+            onOpenFull(captureId);
+          }}
+          onTrash={(captureId) => {
+            sendPeek({ type: "dismiss" });
+            onTrash(captureId);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
+
+/** Before main has reported the room below the stack: enough for the card
+ *  to hang down from the stack's top, and no room above. */
+const PEEK_CARD_HEIGHT_FALLBACK = 280;
 
 export type FloatOverRailProps = {
   /** The catalog, newest first (see `catalogRailItems`). */
@@ -304,6 +413,14 @@ export function FloatOverRail({
   // A first page that does not fill the rail never scrolls; ask for the
   // next one straight away.
   useEffect(checkNearEnd, [items.length, hasMore]);
+
+  // A rail that goes away under the pointer gets no mouseleave (the
+  // window hides for a capture, or the toast closes). Its hover goes
+  // with it, so a later toast does not inherit a hold nobody is making.
+  // Through a ref: a new callback must not read as the rail leaving.
+  const onHoverChangeRef = useRef(onHoverChange);
+  onHoverChangeRef.current = onHoverChange;
+  useEffect(() => () => onHoverChangeRef.current(false), []);
 
   return (
     <div

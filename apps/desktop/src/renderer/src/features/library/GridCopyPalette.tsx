@@ -55,6 +55,7 @@ import {
 import { usePresetRenderMetrics } from "../shared/usePresetRenderMetrics";
 import { recordedAudioTracks } from "../shared/useMp4ExportAudio";
 import { VideoExportPresetsPanel } from "../shared/VideoExportPresetsPanel";
+import { exportSegmentsOf } from "../shared/video-range";
 import { dispatch, startCaptureDrag, subscribe } from "../../lib/pwrsnap";
 import { copyImagePreset, copyImagePresetPath } from "../../lib/clipboard-copy";
 import { resolveFollowAnchor } from "./grid-copy-palette-anchor";
@@ -539,6 +540,9 @@ export function GridCopyPalette({
             <VideoExportPresetsPanel
               captureId={record.id}
               audioTracks={recordedAudioTracks(record.video)}
+              range={record.video?.defaultRange}
+              segments={exportSegmentsOf(record.video?.segments)}
+              record={record}
               shortcutPlatform={shortcutPlatform}
             />
           </div>

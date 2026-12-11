@@ -205,6 +205,151 @@ body[data-stage="float-over"] .fo-host[data-side="right"] .fo.is-tucking { anima
 .fod-tab:focus-visible,
 .fod-more:focus-visible { outline-offset: -3px; }
 
+/* ----- the peek -----
+   Rest on a tab and a bigger look at that snap flies out beside the
+   stack (FloatOverDockPeek.tsx; timing and placement in
+   float-over-dock-peek.ts). A fixed 300 × 262 box, so the window can be
+   laid out before it paints. The window grows to hold it; everything in
+   the window but the card and the tabs passes clicks through. */
+@keyframes fod-peek-in-right {
+  from { opacity: 0; transform: translateX(14px) scale(0.97); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes fod-peek-in-left {
+  from { opacity: 0; transform: translateX(-14px) scale(0.97); }
+  to   { opacity: 1; transform: none; }
+}
+.fod-peek {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 12px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-default);
+  /* No shadow: the window has no see-through margin to draw one in, on
+     purpose (see float-over-dock-peek.ts). The border carries the edge. */
+  color: var(--text-primary);
+  animation: fod-peek-in-right 160ms var(--ease-out) both;
+}
+.fod-peek--left { animation-name: fod-peek-in-left; }
+.fod-peek__nub {
+  position: absolute;
+  right: -6px;
+  width: 11px; height: 11px;
+  background: var(--bg-app);
+  border-right: 1px solid var(--border-default);
+  border-top: 1px solid var(--border-default);
+  transform: rotate(45deg);
+}
+.fod-peek--left .fod-peek__nub { right: auto; left: -6px; transform: rotate(-135deg); }
+.fod-peek__hdr { flex: none; display: flex; align-items: baseline; gap: 8px; padding: 0 2px; min-width: 0; }
+.fod-peek__title {
+  flex: 1; min-width: 0;
+  font: 600 12px/1.25 var(--font-sans);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fod-peek__age { flex: none; font: 500 10px/1 var(--font-mono); color: var(--text-muted); }
+.fod-peek__img {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel-elevated);
+  cursor: zoom-in;
+}
+.fod-peek__img:hover { border-color: var(--accent-border); }
+.fod-peek__img > img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.fod-peek__play {
+  position: absolute; left: 50%; top: 50%;
+  width: 34px; height: 34px; margin: -17px 0 0 -17px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+}
+.fod-peek__dims {
+  position: absolute; left: 6px; top: 6px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg-app) 78%, transparent);
+  font: 600 9.5px/1 var(--font-mono);
+  color: var(--text-secondary);
+}
+.fod-peek__open {
+  position: absolute; right: 6px; bottom: 6px;
+  height: 24px; min-width: 24px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--bg-app) 86%, transparent);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font: 600 10px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: zoom-in;
+}
+.fod-peek__open-label { display: none; }
+.fod-peek__img:hover .fod-peek__open,
+.fod-peek__open:focus-visible {
+  padding: 0 8px 0 7px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--button-text-on-accent);
+}
+.fod-peek__open:focus-visible { box-shadow: 0 0 0 4px var(--bg-app); }
+.fod-peek__img:hover .fod-peek__open-label,
+.fod-peek__open:focus-visible .fod-peek__open-label { display: inline; }
+.fod-peek__row { flex: none; display: flex; align-items: center; gap: 6px; }
+.fod-peek__sizes { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.fod-peek__size {
+  position: relative;
+  height: 34px;
+  padding: 0 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel-elevated);
+  color: var(--text-primary);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  overflow: hidden;
+  cursor: pointer;
+}
+.fod-peek__size:hover:not(:disabled) { border-color: var(--accent-border); }
+.fod-peek__size:disabled { opacity: 0.4; cursor: not-allowed; }
+.fod-peek__size > b { font: 800 11px/1 var(--font-sans); }
+.fod-peek__size > span {
+  max-width: 100%;
+  font: 500 9px/1 var(--font-mono);
+  color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fod-peek__size > em {
+  font: 700 10px/1 var(--font-sans);
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.fod-peek__size.is-copied { background: var(--accent); border-color: var(--accent); color: var(--button-text-on-accent); }
+.fod-peek__size.is-failed { border-color: var(--danger); color: var(--danger-text); }
+.fod-peek__note { flex: 1; min-width: 0; font: 500 10px/1.35 var(--font-sans); color: var(--text-muted); padding: 0 2px; }
+.fod-peek__trash {
+  flex: none;
+  height: 34px; min-width: 34px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.fod-peek__trash.is-armed { padding: 0 9px; }
+@media (prefers-reduced-motion: reduce) {
+  .fod-peek { animation: none; }
+}
+
 /* ----- the rail beside the toast ----- */
 .fo-rail {
   flex: none;

@@ -31,7 +31,7 @@ function statusFor(
 }
 
 describe("activeTrayHotkeyKeys", () => {
-  test("shows every configured explicit-mode chord only while runtime registration is active", () => {
+  test("shows every configured toolbar chord only while runtime registration is active", () => {
     const hotkeys = {
       ...defaultHotkeysForPlatform("win32"),
       region: "Control+Shift+R",
@@ -46,13 +46,14 @@ describe("activeTrayHotkeyKeys", () => {
       Object.values(TRAY_MODE_HOTKEY).map((key) =>
         activeTrayHotkeyKeys(hotkeys, status, key, "win32").join("+")
       )
-    ).toEqual([
-      "Ctrl+Shift+R",
-      "Ctrl+Shift+W",
-      "Ctrl+Shift+F",
-      "Ctrl+Shift+A",
-      "Ctrl+Shift+T"
-    ]);
+    ).toEqual(["Ctrl+Shift+F", "Ctrl+Shift+A", "Ctrl+Shift+T"]);
+  });
+
+  test("advertises the All Screens chord on the stitched button, which is what it captures", () => {
+    // main/index.ts binds the allScreens hotkey to `capture:allScreens`
+    // with mode "stitched"; the split button has no chord of its own.
+    expect(TRAY_MODE_HOTKEY.allStitched).toBe("allScreens");
+    expect(Object.keys(TRAY_MODE_HOTKEY)).not.toContain("allSplit");
   });
 
   test.each([null, "inactive", "suspended"] as const)(

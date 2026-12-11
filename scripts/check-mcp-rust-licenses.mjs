@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateSpdxExpression, isPermissive } from "./check-third-party-license-allowlist.mjs";
 import { isCliEntrypoint } from "./lib/cli-entrypoint.mjs";
+import { resolveRustEnvironment } from "./lib/rust-environment.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = join(root, "crates/pwrsnap-mcp/Cargo.toml");
 const snapshotPath = join(root, "scripts/mcp-rust-licenses.json");
@@ -38,8 +39,9 @@ export function readMcpRustLicenseRecords() {
       );
   return snapshot.records;
 }
-function cargo(args) {
-  const result = spawnSync("cargo", args, {
+function cargo(rust, args) {
+  const result = spawnSync(rust.cargo, args, {
+    env: rust.env,
     cwd: root,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024
@@ -48,9 +50,11 @@ function cargo(args) {
   return result.stdout;
 }
 function generate() {
+  const rust = resolveRustEnvironment({ cwd: root });
+  if (!rust) throw new Error("Cargo is unavailable for the native license check");
   const selected = new Set();
   for (const target of targets) {
-    for (const line of cargo([
+    for (const line of cargo(rust, [
       "tree",
       "--locked",
       "--manifest-path",
@@ -69,7 +73,7 @@ function generate() {
     }
   }
   const metadata = JSON.parse(
-    cargo(["metadata", "--locked", "--manifest-path", manifest, "--format-version", "1"])
+    cargo(rust, ["metadata", "--locked", "--manifest-path", manifest, "--format-version", "1"])
   );
   const records = metadata.packages
     .filter((p) => p.name !== "pwrsnap-mcp" && selected.has(`${p.name}@${p.version}`))

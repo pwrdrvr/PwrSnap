@@ -5,13 +5,22 @@
 
 import { BrowserWindow, ipcMain, nativeImage } from "electron";
 import {
+  IPC_BURST_DRAG_START,
   IPC_CAPTURE_DRAG_START,
   IPC_CART_ZIP_DRAG_START,
   IPC_CMD,
   IPC_PERMISSION_GUIDE_DRAG_START,
-  IPC_VIDEO_DRAG_START
+  IPC_VIDEO_DRAG_START,
+  type BurstDragPayload
 } from "@pwrsnap/shared";
-import type { RenderPreset, VideoExportCoordinates, VideoPreset } from "@pwrsnap/shared";
+import {
+  CONTACT_SHEET_SIZES,
+  type ContactSheetLayout,
+  type ContactSheetSize,
+  type RenderPreset,
+  type VideoExportCoordinates,
+  type VideoPreset
+} from "@pwrsnap/shared";
 import { bus } from "./command-bus";
 import { getMainLogger } from "./log";
 import { admitHotkeyRecorderDocument } from "./hotkeys/hotkey-recorder-document";
@@ -199,40 +208,127 @@ export function registerIpcDispatcher(): void {
   // not surfaced — a native drag handle has no protocol for "prepare failed."
   ipcMain.on(IPC_CART_ZIP_DRAG_START, (event, req: unknown) => {
     void (async () => {
-      const parsed = parseCartZipDragRequest(req);
+      const parsed = parseCartDragRequest(req);
       if (parsed === null) {
-        log.warn("cart zip drag: invalid request");
+        log.warn("cart drag: invalid request");
         return;
       }
 
-      const result = await bus.dispatch("cart:prepareZipDrag", parsed, { principal: "ipc" });
-      if (!result.ok) {
-        log.warn("cart zip drag: prepare failed", {
+      const prepared = await prepareCartDrag(parsed);
+      if (!prepared.ok) {
+        log.warn("cart drag: prepare failed", {
+          kind: parsed.kind,
           count: parsed.captureIds.length,
-          preset: parsed.preset,
-          code: result.error.code,
-          message: result.error.message
+          code: prepared.error.code,
+          message: prepared.error.message
         });
         return;
       }
       if (event.sender.isDestroyed()) return;
 
       // The icon is the macOS drag cursor image. The handler composes a
-      // badged thumbnail (cover photo + count badge + ZIP chip) at
+      // badged thumbnail (cover photo + count badge + kind chip) at
       // CART_DRAG_ICON_WIDTH; resizing to the same width is a no-op for it.
       // The resize is the safety net for the rare fallback where iconPath is
       // the raw first image at FULL resolution — without it that would paint
       // a giant, legible screenshot (a ghost of the app) under the cursor.
       const raw =
-        result.value.iconPath !== null
-          ? nativeImage.createFromPath(result.value.iconPath)
+        prepared.iconPath !== null
+          ? nativeImage.createFromPath(prepared.iconPath)
           : nativeImage.createEmpty();
       const icon = raw.isEmpty()
         ? nativeImage.createEmpty()
         : raw.resize({ width: CART_DRAG_ICON_WIDTH, quality: "better" });
-      event.sender.startDrag({ file: result.value.path, icon });
+      if (prepared.files.length === 1) {
+        event.sender.startDrag({ file: prepared.files[0]!, icon });
+      } else {
+        event.sender.startDrag({ file: prepared.files[0]!, files: prepared.files, icon });
+      }
     })();
   });
+
+  // Burst Review drag-out bridge — drags a contact sheet, separate PNGs, or a
+  // Zip straight from a burst session without persisting anything to Library.
+  ipcMain.on(IPC_BURST_DRAG_START, (event, req: unknown) => {
+    void (async () => {
+      const parsed = parseBurstDragRequest(req);
+      if (parsed === null) {
+        log.warn("burst drag: invalid request");
+        return;
+      }
+      const prepared = await bus.dispatch("burst:prepareDrag", parsed, { principal: "ipc" });
+      if (!prepared.ok) {
+        log.warn("burst drag: prepare failed", {
+          kind: parsed.kind,
+          count: parsed.frameIndexes.length,
+          code: prepared.error.code,
+          message: prepared.error.message
+        });
+        return;
+      }
+      if (event.sender.isDestroyed() || prepared.value.paths.length === 0) return;
+      const raw =
+        prepared.value.iconPath !== null
+          ? nativeImage.createFromPath(prepared.value.iconPath)
+          : nativeImage.createEmpty();
+      const icon = raw.isEmpty()
+        ? nativeImage.createEmpty()
+        : raw.resize({ width: CART_DRAG_ICON_WIDTH, quality: "better" });
+      if (prepared.value.paths.length === 1) {
+        event.sender.startDrag({ file: prepared.value.paths[0]!, icon });
+      } else {
+        event.sender.startDrag({
+          file: prepared.value.paths[0]!,
+          files: prepared.value.paths,
+          icon
+        });
+      }
+    })();
+  });
+}
+
+type CartDragPrepared =
+  | { ok: true; files: string[]; iconPath: string | null }
+  | { ok: false; error: { code: string; message: string } };
+
+/** Route a cart drag to its prepare verb: the Zip, Copy all's separate
+ *  files, or the contact sheet. */
+async function prepareCartDrag(parsed: CartDragRequest): Promise<CartDragPrepared> {
+  switch (parsed.kind) {
+    case "zip": {
+      const r = await bus.dispatch(
+        "cart:prepareZipDrag",
+        {
+          captureIds: parsed.captureIds,
+          preset: parsed.preset,
+          ...(parsed.suggestedName !== undefined ? { suggestedName: parsed.suggestedName } : {})
+        },
+        { principal: "ipc" }
+      );
+      return r.ok ? { ok: true, files: [r.value.path], iconPath: r.value.iconPath } : { ok: false, error: r.error };
+    }
+    case "files": {
+      const r = await bus.dispatch(
+        "cart:prepareFilesDrag",
+        { captureIds: parsed.captureIds, preset: parsed.preset },
+        { principal: "ipc" }
+      );
+      return r.ok ? { ok: true, files: r.value.paths, iconPath: r.value.iconPath } : { ok: false, error: r.error };
+    }
+    case "sheet": {
+      const r = await bus.dispatch(
+        "cart:prepareSheetDrag",
+        {
+          captureIds: parsed.captureIds,
+          size: parsed.size,
+          layout: parsed.layout,
+          ...(parsed.suggestedName !== undefined ? { suggestedName: parsed.suggestedName } : {})
+        },
+        { principal: "ipc" }
+      );
+      return r.ok ? { ok: true, files: [r.value.path], iconPath: r.value.iconPath } : { ok: false, error: r.error };
+    }
+  }
 }
 
 /** Drag cursor thumbnail width for the cart Zip drag-out — matches the
@@ -246,24 +342,104 @@ export function disposeIpcDispatcher(): void {
   ipcMain.removeAllListeners(IPC_CAPTURE_DRAG_START);
   ipcMain.removeAllListeners(IPC_VIDEO_DRAG_START);
   ipcMain.removeAllListeners(IPC_CART_ZIP_DRAG_START);
+  ipcMain.removeAllListeners(IPC_BURST_DRAG_START);
 }
 
-function parseCartZipDragRequest(
-  req: unknown
-): { captureIds: string[]; preset: RenderPreset; suggestedName?: string } | null {
+/** Shape-check a Burst Review drag payload. `burst:prepareDrag` validates deeply. */
+export function parseBurstDragRequest(req: unknown): BurstDragPayload | null {
   if (typeof req !== "object" || req === null) return null;
-  const value = req as { captureIds?: unknown; preset?: unknown; suggestedName?: unknown };
+  const value = req as {
+    kind?: unknown;
+    burstId?: unknown;
+    frameIndexes?: unknown;
+    stampTime?: unknown;
+    pointer?: unknown;
+    size?: unknown;
+    layout?: unknown;
+    preset?: unknown;
+  };
+  if (typeof value.burstId !== "string" || value.burstId.length === 0) return null;
+  if (
+    !Array.isArray(value.frameIndexes) ||
+    value.frameIndexes.length === 0 ||
+    !value.frameIndexes.every((i) => Number.isInteger(i) && i >= 0)
+  ) {
+    return null;
+  }
+  if (typeof value.stampTime !== "boolean") return null;
+  if (value.pointer !== undefined && typeof value.pointer !== "boolean") return null;
+  const base = {
+    burstId: value.burstId,
+    frameIndexes: value.frameIndexes as number[],
+    stampTime: value.stampTime,
+    ...(value.pointer !== undefined ? { pointer: value.pointer } : {})
+  };
+  if (value.kind === "sheet") {
+    if (!(CONTACT_SHEET_SIZES as readonly unknown[]).includes(value.size)) return null;
+    if (typeof value.layout !== "object" || value.layout === null) return null;
+    return {
+      ...base,
+      kind: "sheet",
+      size: value.size as ContactSheetSize,
+      layout: value.layout as ContactSheetLayout
+    };
+  }
+  if (value.kind !== "files" && value.kind !== "zip") return null;
+  if (value.preset !== "low" && value.preset !== "med" && value.preset !== "high") return null;
+  return { ...base, kind: value.kind, preset: value.preset };
+}
+
+type CartDragRequest =
+  | { kind: "zip"; captureIds: string[]; preset: RenderPreset; suggestedName?: string }
+  | { kind: "files"; captureIds: string[]; preset: RenderPreset }
+  | {
+      kind: "sheet";
+      captureIds: string[];
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+      suggestedName?: string;
+    };
+
+/** Shape-check a cart drag payload. `kind` absent means the Zip (the
+ *  original payload). The prepare verbs validate the rest in depth. */
+export function parseCartDragRequest(req: unknown): CartDragRequest | null {
+  if (typeof req !== "object" || req === null) return null;
+  const value = req as {
+    kind?: unknown;
+    captureIds?: unknown;
+    preset?: unknown;
+    suggestedName?: unknown;
+    size?: unknown;
+    layout?: unknown;
+  };
   if (!Array.isArray(value.captureIds) || value.captureIds.length === 0) return null;
   if (!value.captureIds.every((id) => typeof id === "string" && id.length > 0)) return null;
+  const captureIds = value.captureIds as string[];
+  const suggestedName = typeof value.suggestedName === "string" ? value.suggestedName : undefined;
+  const kind = value.kind ?? "zip";
+  if (kind === "sheet") {
+    if (!(CONTACT_SHEET_SIZES as readonly unknown[]).includes(value.size)) return null;
+    if (typeof value.layout !== "object" || value.layout === null) return null;
+    return {
+      kind,
+      captureIds,
+      size: value.size as ContactSheetSize,
+      // Deep-checked by the cart:prepareSheetDrag validator.
+      layout: value.layout as ContactSheetLayout,
+      ...(suggestedName !== undefined ? { suggestedName } : {})
+    };
+  }
+  if (kind !== "zip" && kind !== "files") return null;
   if (value.preset !== "low" && value.preset !== "med" && value.preset !== "high") {
     return null;
   }
-  const out: { captureIds: string[]; preset: RenderPreset; suggestedName?: string } = {
-    captureIds: value.captureIds as string[],
-    preset: value.preset
+  if (kind === "files") return { kind, captureIds, preset: value.preset };
+  return {
+    kind,
+    captureIds,
+    preset: value.preset,
+    ...(suggestedName !== undefined ? { suggestedName } : {})
   };
-  if (typeof value.suggestedName === "string") out.suggestedName = value.suggestedName;
-  return out;
 }
 
 function parseDragRequest(req: unknown): { captureId: string; preset: RenderPreset } | null {
@@ -285,6 +461,8 @@ function parseVideoDragRequest(req: unknown): VideoExportCoordinates | null {
     range?: unknown;
     segments?: unknown;
     audio?: unknown;
+    cacheOnly?: unknown;
+    expectedCacheKey?: unknown;
   };
   if (typeof value.captureId !== "string" || value.captureId.length === 0) return null;
   if (value.format !== "gif" && value.format !== "mp4") return null;
@@ -326,12 +504,30 @@ function parseVideoDragRequest(req: unknown): VideoExportCoordinates | null {
     const a = value.audio as NonNullable<VideoExportCoordinates["audio"]>;
     audio = { includeSystemAudio: a.includeSystemAudio, includeMicrophone: a.includeMicrophone };
   }
+  let cacheOnly: boolean | undefined;
+  if (value.cacheOnly !== undefined) {
+    if (typeof value.cacheOnly !== "boolean") return null;
+    cacheOnly = value.cacheOnly;
+  }
+  let expectedCacheKey: string | undefined;
+  if (value.expectedCacheKey !== undefined) {
+    if (
+      typeof value.expectedCacheKey !== "string" ||
+      value.expectedCacheKey.length === 0 ||
+      value.expectedCacheKey.length > 1024
+    ) {
+      return null;
+    }
+    expectedCacheKey = value.expectedCacheKey;
+  }
   return {
     captureId: value.captureId,
     format: value.format,
     preset: value.preset as VideoPreset,
     ...(range !== undefined ? { range } : {}),
     ...(value.segments !== undefined && segments.ok ? { segments: segments.value } : {}),
-    ...(audio !== undefined ? { audio } : {})
+    ...(audio !== undefined ? { audio } : {}),
+    ...(cacheOnly !== undefined ? { cacheOnly } : {}),
+    ...(expectedCacheKey !== undefined ? { expectedCacheKey } : {})
   };
 }

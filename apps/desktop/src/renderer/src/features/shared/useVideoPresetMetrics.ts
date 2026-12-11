@@ -22,16 +22,22 @@ import type {
 } from "@pwrsnap/shared";
 import { dispatch } from "../../lib/pwrsnap";
 import { videoSegmentsDepKey } from "./video-range";
-import {
-  exactPresetMetrics,
-  type CopyButtonMetric
-} from "./CopyButton";
+import type { CopyButtonMetric } from "./CopyButton";
+import { useOptionalVideoRenderQueue } from "./VideoRenderQueueContext";
 
 /** Key shape for the metric map. `"gif-low"` / `"mp4-high"` etc.
  *  Distinct from `CopyPreset` because the keyspace is 2D. */
 export type VideoPresetKey = `${"gif" | "mp4"}-${VideoPreset}`;
 
-export type VideoPresetMetricMap = Partial<Record<VideoPresetKey, CopyButtonMetric>>;
+export type VideoPresetMetricEntry = CopyButtonMetric & {
+  readonly cacheKey?: string | undefined;
+  readonly estimatedRenderMs?: number | undefined;
+  readonly requiresExplicitRender?: boolean | undefined;
+  /** Effective MP4 audio choice resolved by main for this metrics snapshot. */
+  readonly resolvedAudio?: VideoExportAudio | undefined;
+};
+
+export type VideoPresetMetricMap = Partial<Record<VideoPresetKey, VideoPresetMetricEntry>>;
 
 export function videoPresetKey(
   format: "gif" | "mp4",
@@ -53,25 +59,48 @@ export function useVideoPresetMetrics(
   /** MP4 audio choice the row is showing, so a cached encode is found
    *  under the key the next click hits and the estimate counts the AAC
    *  track only when one is kept. Omitted → the saved preference. */
-  audio?: VideoExportAudio | undefined
+  audio?: VideoExportAudio | undefined,
+  /** Optional refresh version (e.g. after a quick export finishes) that
+   *  re-queries cache status without clearing existing labels. */
+  refreshVersion: number = 0,
+  /** Presenter / avatar overlay revision (`videoPresenterRevision`).
+   *  Changing it clears stale cache/effort metrics and re-queries main. */
+  presenterRevision?: string | null | undefined
 ): VideoPresetMetricMap {
   const [metrics, setMetrics] = useState<VideoPresetMetricMap>({});
+  const renderQueue = useOptionalVideoRenderQueue();
+  const queueRefreshVersion =
+    renderQueue !== null && captureId !== null
+      ? (renderQueue.state.metricsRevisionByCapture[captureId] ?? 0)
+      : 0;
   const rangeStart = range?.start;
   const rangeEnd = range?.end;
   const includeMicrophone = audio?.includeMicrophone;
   const includeSystemAudio = audio?.includeSystemAudio;
   const segmentsKey = videoSegmentsDepKey(segments);
+  const presenterKey = presenterRevision ?? "";
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
+  const prevQueryKeyRef = useRef<string | null>(null);
+  const queryKey =
+    captureId === null
+      ? null
+      : `${captureId}|${rangeStart ?? ""}|${rangeEnd ?? ""}|${segmentsKey}|${includeMicrophone ?? ""}|${includeSystemAudio ?? ""}|${presenterKey}`;
 
   useEffect(() => {
-    if (captureId === null) {
+    if (captureId === null || queryKey === null) {
+      prevQueryKeyRef.current = null;
       setMetrics({});
       return undefined;
     }
 
     let cancelled = false;
-    setMetrics({});
+    // Clear metrics only when the coordinates themselves change; a cache-hit
+    // refresh after a completed render keeps the existing labels steady.
+    if (prevQueryKeyRef.current !== queryKey) {
+      prevQueryKeyRef.current = queryKey;
+      setMetrics({});
+    }
     const spans = segmentsKey === "" ? undefined : segmentsRef.current;
     const req = {
       captureId,
@@ -86,36 +115,46 @@ export function useVideoPresetMetrics(
     void dispatch("video:presetMetrics", req).then((result) => {
       if (cancelled) return;
       if (!result.ok) return;
-      setMetrics(metricsByKey(result.value.metrics));
+      setMetrics(metricsByKey(result.value.metrics, result.value.mp4Audio));
     });
 
-    // No dependency on edits_version: the video pipeline doesn't
-    // have an edits-on-source story today. When that lands (see
-    // plan §7), thread the version through here and refetch.
     return () => {
       cancelled = true;
     };
-  }, [captureId, includeMicrophone, includeSystemAudio, rangeStart, rangeEnd, segmentsKey]);
+  }, [
+    captureId,
+    includeMicrophone,
+    includeSystemAudio,
+    presenterKey,
+    queryKey,
+    queueRefreshVersion,
+    rangeEnd,
+    rangeStart,
+    refreshVersion,
+    segmentsKey
+  ]);
 
   return metrics;
 }
 
-function metricsByKey(metrics: readonly VideoPresetMetric[]): VideoPresetMetricMap {
+function metricsByKey(
+  metrics: readonly VideoPresetMetric[],
+  mp4Audio?: VideoExportAudio | undefined
+): VideoPresetMetricMap {
   const out: VideoPresetMetricMap = {};
   for (const m of metrics) {
-    out[videoPresetKey(m.format, m.preset)] = exactPresetMetrics({
-      widthPx: m.widthPx,
-      heightPx: m.heightPx,
-      byteSize: m.byteSize
-    });
-    // Cache-miss entries land here with `exact: true` because the
-    // main-side metric already encodes the truthful state via the
-    // `fromCache` field — but we want the renderer's "~" prefix on
-    // estimates. Patch `exact` to match `fromCache`.
     out[videoPresetKey(m.format, m.preset)] = {
       dim: `${m.widthPx} × ${m.heightPx}`,
       bytes: formatBytesLabel(m.byteSize, !m.fromCache),
-      exact: m.fromCache
+      exact: m.fromCache,
+      ...(m.cacheKey === undefined ? {} : { cacheKey: m.cacheKey }),
+      ...(m.estimatedRenderMs === undefined ? {} : { estimatedRenderMs: m.estimatedRenderMs }),
+      ...(m.requiresExplicitRender === undefined
+        ? {}
+        : { requiresExplicitRender: m.requiresExplicitRender }),
+      ...(m.format === "mp4" && mp4Audio !== undefined
+        ? { resolvedAudio: { ...mp4Audio } }
+        : {})
     };
   }
   return out;

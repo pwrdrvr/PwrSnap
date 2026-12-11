@@ -3,8 +3,9 @@
 // Timed / Video Capture all drive real capture verbs; Re-show last
 // Float-Over re-pops the most recent capture and Open Library raises
 // the Library window. Region / Window / Full Screen / All Screens /
-// Timed / Open Library default to UNBOUND (all also reachable from the
-// tray) — bind them here if you want a dedicated chord.
+// Timed / Open Library default to UNBOUND — bind them here if you want a
+// dedicated chord. Full Screen, All Screens and Timed also have tray
+// buttons; Region and Window do not (Quick Capture covers both).
 //
 // The EDITOR card is a read-only reference for the in-canvas tool keys
 // (V / A / S / H / B / T / C). Those are hardcoded in the editor and

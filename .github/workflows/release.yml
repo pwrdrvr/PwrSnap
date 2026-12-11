@@ -781,6 +781,18 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
           persist-credentials: false
 
+      # A manual run can publish an older tag that predates the verifier.
+      - name: Check out verification tools from the workflow revision
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: |
+            scripts/release/verify-published-assets.mjs
+            scripts/lib/cli-entrypoint.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download macOS release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -863,17 +875,11 @@ jobs:
           # Hide the shared manifest until every ZIP upload has completed.
           gh release edit "$RELEASE_TAG" --repo pwrdrvr/PwrSnap --draft=false --prerelease
 
-          body_length="$(gh release view "$RELEASE_TAG" \
-            --repo pwrdrvr/PwrSnap \
-            --json body \
-            --jq '.body | length')"
-          test "$body_length" -gt 0
-
-          is_prerelease="$(gh release view "$RELEASE_TAG" \
-            --repo pwrdrvr/PwrSnap \
-            --json isPrerelease \
-            --jq '.isPrerelease')"
-          test "$is_prerelease" = "true"
+          metadata="$RUNNER_TEMP/published-release.json"
+          gh api "repos/pwrdrvr/PwrSnap/releases/tags/$RELEASE_TAG" > "$metadata"
+          jq -e '.prerelease == true' "$metadata" > /dev/null
+          node release-tools/scripts/release/verify-published-assets.mjs "$RELEASE_TAG" "$notes" "$metadata" \
+            "${mac_assets[@]}" "${windows_assets[@]}"
 
   distribution-audit-after:
     name: Inspect Winget and Homebrew after publication

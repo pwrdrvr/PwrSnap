@@ -54,9 +54,9 @@ import { clampRange, exportSegmentsOf, isValidRange, videoSegmentsDepKey } from 
 
 export const PERSIST_DEBOUNCE_MS = 150;
 
-/** Undo depth. An entry is a handful of spans; the cap only bounds a
- *  long session of fiddling. */
-export const TRIM_HISTORY_LIMIT = 100;
+/** Undo depth. An entry is a handful of spans; 300 covers a long
+ *  multi-cut filler-removal session (100+ cuts plus adjustments). */
+export const TRIM_HISTORY_LIMIT = 300;
 
 export type UseVideoTrimRange = {
   editError?: string | null;
@@ -241,7 +241,21 @@ export function useVideoTrimRange(input: UseVideoTrimRangeInput): UseVideoTrimRa
               captureId,
               range: videoSegmentsOuterRange(next)
             });
-        void request.then(settle, settle);
+        void request.then(
+          (res) => {
+            if (seq === seqRef.current && res !== undefined) {
+              if (!res.ok) setEditError(res.error.message);
+              else setEditError(null);
+            }
+            settle();
+          },
+          () => {
+            if (seq === seqRef.current) {
+              setEditError("Could not save video edits.");
+            }
+            settle();
+          }
+        );
       };
       flushRef.current = run;
       timerRef.current = setTimeout(() => {
@@ -256,6 +270,7 @@ export function useVideoTrimRange(input: UseVideoTrimRangeInput): UseVideoTrimRa
   const commit = useCallback(
     (next: VideoRange[]): void => {
       draggingRef.current = false;
+      setEditError(null);
       const prev = committedRef.current;
       if (videoSegmentsEqual(prev, next)) {
         // A drag that ended where it began, or an Escape-cancel. Nothing
@@ -312,6 +327,7 @@ export function useVideoTrimRange(input: UseVideoTrimRangeInput): UseVideoTrimRa
     (from: { current: Entry[] }, to: { current: Entry[] }): void => {
       const entry = from.current.pop();
       if (entry === undefined) return;
+      setEditError(null);
       // The entry keeps its stamp as it crosses: it still names when
       // that edit happened, which is what orders it against the others.
       to.current.push({ stamp: entry.stamp, segments: committedRef.current });

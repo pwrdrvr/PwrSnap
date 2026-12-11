@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -19,7 +20,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 # Supersede obsolete PR runs; give each branch commit its own group so pending
 # main/release runs cannot replace one another even with cancellation disabled.
@@ -35,37 +35,14 @@ env:
   PWRSNAP_DEPENDENCY_CACHE_INPUTS: |
     .nvmrc
     .pnpmfile-global.cjs
+    patches/@electron__asar@3.4.1.patch
+    patches/node-gyp@12.4.0.patch
+    patches/rimraf@2.6.3.patch
     scripts/check-node-version.mjs
     scripts/lib/cli-entrypoint.mjs
     scripts/linux-sandbox.mjs
     apps/desktop/scripts/ensure-electron-runtime.mjs
     apps/desktop/scripts/electron-runtime-cache.mjs
-    apps/desktop/scripts/build-native.mjs
-    apps/desktop/scripts/build-apple-caption.mjs
-    apps/desktop/native/apple-caption/main.swift
-    apps/desktop/native/apple-caption/search-text.swift
-    apps/desktop/native/apple-caption/tests/search-text-test.swift
-    apps/desktop/native/pasteboard-writer/main.swift
-    apps/desktop/native/preview-extension/Info.plist
-    apps/desktop/native/preview-extension/preview-provider.swift
-    apps/desktop/native/recorder/audio-level.swift
-    apps/desktop/native/recorder/burst.swift
-    apps/desktop/native/recorder/frame-change.swift
-    apps/desktop/native/recorder/main.swift
-    apps/desktop/native/recorder/microphone.swift
-    apps/desktop/native/recorder/pointer.swift
-    apps/desktop/native/recorder/tests/burst-ring.swift
-    apps/desktop/native/recorder/tests/frame-change-model.swift
-    apps/desktop/native/recorder/tests/microphone-match.swift
-    apps/desktop/native/recorder/tests/microphone-roundtrip.swift
-    apps/desktop/native/recorder/tests/no-device-io.c
-    apps/desktop/native/screen-snapshot-win/main.cpp
-    apps/desktop/native/thumbnail-extension/Info.plist
-    apps/desktop/native/thumbnail-extension/cli.swift
-    apps/desktop/native/thumbnail-extension/zip-reader.swift
-    apps/desktop/native/verified-file-win/main.cpp
-    apps/desktop/native/window-list-win/main.cpp
-    apps/desktop/native/window-list/main.swift
 
 jobs:
   # Keep the pull_request trigger path-unfiltered so the required check jobs
@@ -75,8 +52,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      code_impacting: ${{ steps.classify.outputs.code_impacting }}
-      docs_only: ${{ steps.classify.outputs.docs_only }}
+      code_impacting: ${{ steps.classify.outputs.code }}
+      windows: ${{ steps.classify.outputs.windows }}
+      linux_e2e: ${{ steps.classify.outputs.linux_e2e }}
+      macos_e2e: ${{ steps.classify.outputs.macos_e2e }}
+      windows_e2e: ${{ steps.classify.outputs.windows_e2e }}
+      ffmpeg: ${{ steps.classify.outputs.ffmpeg }}
+      related: ${{ steps.classify.outputs.related }}
+      unit_scope: ${{ steps.classify.outputs.unit_scope }}
+      e2e_selection: ${{ steps.classify.outputs.e2e_selection }}
     steps:
       # Docs-only PRs skip Lint, so the instruction-size guard runs here,
       # where every PR and push passes through.
@@ -84,12 +68,15 @@ jobs:
         uses: actions/checkout@v5
         timeout-minutes: 5
         with:
+          fetch-depth: 2
           sparse-checkout: |
             AGENTS.md
             */AGENTS.md
             scripts/check-agent-instructions-size.mjs
             scripts/check-nested-agent-instructions-size.mjs
+            scripts/ci/change-scope.mjs
             scripts/lib/cli-entrypoint.mjs
+            scripts/lib/release-document-links.mjs
           sparse-checkout-cone-mode: false
 
       - name: Check root AGENTS.md size
@@ -100,73 +87,7 @@ jobs:
 
       - name: Classify changed files
         id: classify
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const fullCi = (reason) => {
-              core.setOutput("code_impacting", "true");
-              core.setOutput("docs_only", "false");
-              core.notice(`Running full CI: ${reason}`);
-            };
-
-            if (context.eventName !== "pull_request") {
-              fullCi(`${context.eventName} events are never docs-only`);
-              return;
-            }
-
-            let files;
-            try {
-              files = await github.paginate(github.rest.pulls.listFiles, {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: context.issue.number,
-                per_page: 100,
-              });
-            } catch (error) {
-              fullCi(`changed-file lookup failed (${error.message})`);
-              return;
-            }
-
-            const reportedCount = context.payload.pull_request.changed_files;
-            if (!Array.isArray(files) || files.length === 0 || files.length !== reportedCount
-              || files.some((file) => !file || typeof file.filename !== "string" || !file.filename
-                || (file.status === "renamed"
-                  && (typeof file.previous_filename !== "string" || !file.previous_filename)))) {
-              fullCi(
-                `changed-file list was incomplete (received ${files?.length ?? "unknown"} of ${reportedCount})`,
-              );
-              return;
-            }
-
-            const isDocumentationPath = (path) => {
-              if (path.startsWith(".agents/skills/")) return true;
-              if (path.startsWith("docs/")) return true;
-              if (!path.toLowerCase().endsWith(".md")) return false;
-              // Prompt Markdown is copied into the packaged app
-              // (`out/main/prompts`) and loaded at runtime. A prompt-only
-              // PR is code-impacting and must not skip CI.
-              return !/(^|\/)src\//.test(path);
-            };
-            const codeImpactingFile = files.find((file) => {
-              const paths = [file.filename, file.previous_filename].filter(Boolean);
-              return paths.some((path) => !isDocumentationPath(path));
-            });
-            const docsOnly = codeImpactingFile === undefined;
-
-            core.setOutput("code_impacting", String(!docsOnly));
-            core.setOutput("docs_only", String(docsOnly));
-            await core.summary
-              .addHeading("Changed-file classification")
-              .addTable([
-                [{data: "Classification", header: true}, {data: "Files", header: true}],
-                [docsOnly ? "Documentation or agent skills only" : "Code impacting", String(files.length)],
-              ])
-              .addRaw(
-                docsOnly
-                  ? "Only `docs/**`, non-source Markdown, or `.agents/skills/**` changed; expensive CI jobs are skipped."
-                  : `Full CI runs because \`${codeImpactingFile.filename}\` is not documentation-only.`,
-              )
-              .write();
+        run: node scripts/ci/change-scope.mjs
 
   # One completed-tree producer per hosted OS/architecture/image family.
   # Producers frozen-install with lifecycle scripts on a miss; consumers require
@@ -197,7 +118,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     needs: changes
-    if: needs.changes.outputs.code_impacting == 'true'
+    # Share a producer only when there are two consumers. A single Windows
+    # job can restore or populate the same completed tree itself.
+    if: needs.changes.outputs.windows == 'true' && needs.changes.outputs.windows_e2e == 'true'
     steps:
       # Hosted Windows system-drive temp I/O can stall; use the runner work volume.
       - name: Move temporary files to runner temp
@@ -212,7 +135,7 @@ jobs:
       - name: Install Node.js and dependencies
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
-        with:
+        with: &windows-populate-inputs
           node-version: "^24.22.0"
           dependency-cache: node-modules
           cache-mode: populate
@@ -315,14 +238,16 @@ jobs:
           cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 
       - name: Build native helpers
-        run: pnpm build:native
+        uses: ./.github/actions/build-ci-native
 
       - name: Test
         id: unit-tests
         continue-on-error: true
         env:
           PWRSNAP_CI_TEST_REPORT: ${{ github.workspace }}/.local/ci/retry/unit-first.json
-        run: pnpm run test --reporter=default --reporter=./scripts/ci/vitest-ci-reporter.mjs
+          PWRSNAP_RELATED_FILES: ${{ needs.changes.outputs.related }}
+          PWRSNAP_UNIT_SCOPE: ${{ needs.changes.outputs.unit_scope }}
+        run: pnpm exec node scripts/ci/run-unit-selection.mjs
 
       - name: Verify unit selection completed
         id: unit-completion
@@ -360,6 +285,7 @@ jobs:
           retention-days: 7
 
       - name: Test recording audio with Ubuntu FFmpeg 6.1.1
+        if: needs.changes.outputs.ffmpeg == 'true'
         timeout-minutes: 5
         run: |
           # Newer FFmpeg builds keep the tail even without the #766 fix.
@@ -386,10 +312,11 @@ jobs:
     name: Linux Desktop E2E
     runs-on: ubuntu-latest
     needs: [changes, install-deps]
-    if: needs.changes.outputs.code_impacting == 'true'
+    if: needs.changes.outputs.linux_e2e == 'true'
     timeout-minutes: 30
     env:
       PWRSNAP_CI_RETRY_DIR: .local/ci/retry
+      PWRSNAP_E2E_SELECTION: ${{ needs.changes.outputs.e2e_selection }}
       PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: ${{ github.workspace }}/.local/ci/retry/e2e-last.json
       PWRSNAP_E2E_SKIP_LINUX_VISUAL_REGRESSION: "1"
       # Prevent pnpm 12 run commands from implicitly repairing a restored tree.
@@ -397,10 +324,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-        # Linux visual regression is temporarily excluded below, but retain
-        # its LFS checkout so re-enabling it does not need a workflow change.
-        with:
-          lfs: true
 
       - name: Install Node.js and dependencies
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
@@ -413,7 +336,7 @@ jobs:
           cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 
       - name: Build native helpers
-        run: pnpm build:native
+        uses: ./.github/actions/build-ci-native
 
       - name: Prepare E2E report directory
         run: |
@@ -477,7 +400,7 @@ jobs:
 
       - name: Upload desktop Playwright artifacts
         uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (failure() || steps.e2e-tests.outcome == 'failure') }}
         with:
           name: desktop-e2e-artifacts
           path: |
@@ -492,12 +415,13 @@ jobs:
     # Standard GitHub-hosted Apple Silicon, with a fresh VM for every job.
     # Fork PRs run here too; never move this public repository's CI back to
     # self-hosted machines. Keep macos-26 for the matching packaging host.
-    if: needs.changes.outputs.code_impacting == 'true'
+    if: needs.changes.outputs.macos_e2e == 'true'
     runs-on: macos-26
     needs: changes
     timeout-minutes: 40
     env:
       PWRSNAP_CI_RETRY_DIR: .local/ci/retry
+      PWRSNAP_E2E_SELECTION: ${{ needs.changes.outputs.e2e_selection }}
       PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: ${{ github.workspace }}/.local/ci/retry/e2e-last.json
       PWRSNAP_E2E_DISABLE_GPU: "1"
       RUSTUP_TOOLCHAIN: "1.94.1"
@@ -529,7 +453,7 @@ jobs:
           cache-electron: "true"
 
       - name: Build native helpers
-        run: pnpm rebuild:electron-native
+        uses: ./.github/actions/build-ci-native
 
       - name: Test native Apple caption publication
         run: pnpm exec vitest run apps/desktop/scripts/native-apple-search-text.test.mjs
@@ -584,7 +508,7 @@ jobs:
 
       - name: Upload desktop Playwright artifacts
         uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (failure() || steps.e2e-tests.outcome == 'failure') }}
         with:
           name: desktop-e2e-macos-artifacts
           path: |
@@ -596,12 +520,13 @@ jobs:
 
   windows:
     name: Windows (lint + build + test)
-    # Scope is the unit suite + build + lint — the Electron GUI E2E (screen
-    # capture, tray, AppKit windowing) is macOS-specific and not yet ported to
-    # Windows.
+    # Windows GUI coverage runs independently in windows-e2e.
     runs-on: windows-latest
     needs: [changes, windows-install-deps]
-    if: needs.changes.outputs.code_impacting == 'true'
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows == 'true' &&
+      ((needs.changes.outputs.windows_e2e == 'true' && needs.windows-install-deps.result == 'success') ||
+       (needs.changes.outputs.windows_e2e == 'false' && needs.windows-install-deps.result == 'skipped'))
     timeout-minutes: 30
     env:
       # Prevent pnpm 12 run commands from implicitly repairing a restored tree.
@@ -621,7 +546,17 @@ jobs:
       # assumptions) and activates the pnpm version pinned in package.json's
       # `packageManager` field via Corepack, so there's no second pnpm pin to
       # drift on upgrade.
+      # Populate probes only on a hit. Restore that tree before executing
+      # tests. A cold inline population already installed it on this runner.
+      - name: Populate dependencies for a single Windows job
+        id: local-deps
+        if: needs.windows-install-deps.result == 'skipped'
+        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        timeout-minutes: 10
+        with: *windows-populate-inputs
+
       - name: Install Node.js and dependencies
+        if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
@@ -641,11 +576,12 @@ jobs:
       # artifact), then prove clipboard ownership survives the writer process:
       # a separate helper process reopens numeric CF_HDROP and reads the exact
       # fully-qualified temp path through DragQueryFileW.
-      - name: Build native Windows clipboard helper
+      - name: Require a fresh Windows clipboard helper
         shell: pwsh
-        run: |
-          Remove-Item -LiteralPath apps/desktop/build/native/window-list.exe -Force -ErrorAction SilentlyContinue
-          pnpm --filter @pwrsnap/desktop build:native
+        run: Remove-Item -LiteralPath apps/desktop/build/native/window-list.exe -Force -ErrorAction SilentlyContinue
+
+      - name: Build native Windows clipboard helper
+        uses: ./.github/actions/build-ci-native
 
       - name: Smoke-test native CF_HDROP round trip
         id: smoke-tests
@@ -700,7 +636,9 @@ jobs:
         continue-on-error: true
         env:
           PWRSNAP_CI_TEST_REPORT: ${{ github.workspace }}/.local/ci/retry/unit-first.json
-        run: pnpm run test --reporter=default --reporter=./scripts/ci/vitest-ci-reporter.mjs
+          PWRSNAP_RELATED_FILES: ${{ needs.changes.outputs.related }}
+          PWRSNAP_UNIT_SCOPE: ${{ needs.changes.outputs.unit_scope }}
+        run: pnpm exec node scripts/ci/run-unit-selection.mjs
 
       - name: Verify unit selection completed
         id: unit-completion
@@ -741,10 +679,14 @@ jobs:
     name: Windows Desktop E2E
     runs-on: windows-latest
     needs: [changes, windows-install-deps]
-    if: needs.changes.outputs.code_impacting == 'true'
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.windows_e2e == 'true' &&
+      ((needs.changes.outputs.windows == 'true' && needs.windows-install-deps.result == 'success') ||
+       (needs.changes.outputs.windows == 'false' && needs.windows-install-deps.result == 'skipped'))
     timeout-minutes: 40
     env:
       PWRSNAP_CI_RETRY_DIR: .local/ci/retry
+      PWRSNAP_E2E_SELECTION: ${{ needs.changes.outputs.e2e_selection }}
       PLAYWRIGHT_LAST_RUN_OUTPUT_FILE: ${{ github.workspace }}/.local/ci/retry/e2e-last.json
       # Prevent pnpm 12 run commands from implicitly repairing a restored tree.
       PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
@@ -759,7 +701,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # Populate probes only on a hit. Restore that tree before executing
+      # tests. A cold inline population already installed it on this runner.
+      - name: Populate dependencies for a single Windows job
+        id: local-deps
+        if: needs.windows-install-deps.result == 'skipped'
+        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        timeout-minutes: 10
+        with: *windows-populate-inputs
+
       - name: Install Node.js and dependencies
+        if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
@@ -771,7 +723,7 @@ jobs:
 
       # Completed trees exclude apps/desktop/build/native.
       - name: Build native helpers
-        run: pnpm rebuild:electron-native
+        uses: ./.github/actions/build-ci-native
 
       - name: Prepare E2E report directory
         run: |
@@ -827,7 +779,7 @@ jobs:
 
       - name: Upload desktop Playwright artifacts
         uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (failure() || steps.e2e-tests.outcome == 'failure') }}
         with:
           name: windows-desktop-e2e-artifacts
           path: |
@@ -852,19 +804,30 @@ jobs:
     # satisfied — the gate would silently stop gating.
     name: Desktop E2E
     runs-on: ubuntu-latest
-    needs: [changes, desktop-e2e, desktop-e2e-macos, windows-e2e]
-    if: >-
-      always() &&
-      needs.changes.outputs.code_impacting == 'true'
+    needs: [changes, install-deps, windows-install-deps, lint, build, test, desktop-e2e, desktop-e2e-macos, windows-e2e, windows]
+    if: always()
     timeout-minutes: 5
     steps:
-      - name: Require every Desktop E2E platform
+      - name: Require every selected CI job
         env:
+          CODE_SELECTED: ${{ needs.changes.outputs.code_impacting }}
+          INSTALL_RESULT: ${{ needs.install-deps.result }}
+          WINDOWS_INSTALL_RESULT: ${{ needs.windows-install-deps.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          CLASSIFIED: ${{ needs.changes.result }}
+          LINUX_SELECTED: ${{ needs.changes.outputs.linux_e2e }}
+          MACOS_SELECTED: ${{ needs.changes.outputs.macos_e2e }}
+          WINDOWS_SELECTED: ${{ needs.changes.outputs.windows_e2e }}
           LINUX_RESULT: ${{ needs.desktop-e2e.result }}
           MACOS_RESULT: ${{ needs.desktop-e2e-macos.result }}
           WINDOWS_RESULT: ${{ needs.windows-e2e.result }}
+          WINDOWS_UNIT_SELECTED: ${{ needs.changes.outputs.windows }}
+          WINDOWS_UNIT_RESULT: ${{ needs.windows.result }}
         run: |
           set -euo pipefail
+          [[ "$CLASSIFIED" == success ]] || { echo "::error::Change classification failed"; exit 1; }
           status=0
 
           # Mirror each line into the job summary so the PR checks page names
@@ -875,24 +838,36 @@ jobs:
           }
 
           require() {
-            if [[ "$2" == "success" ]]; then
+            if [[ "$3" == false && "$2" == skipped ]]; then
+              say "- SKIP \`$1\` (outside change scope)"
+            elif [[ "$3" == true && "$2" == success ]]; then
               say "- PASS \`$1\` ($2)"
             else
               say "- FAIL \`$1\` ($2)"
-              echo "::error::$1 Desktop E2E did not succeed ($2)."
+              echo "::error::$1 reported $2 (selected=$3)."
               status=1
             fi
           }
 
-          say "### Desktop E2E platform results"
-          require "Linux" "$LINUX_RESULT"
-          require "macOS" "$MACOS_RESULT"
-          require "Windows" "$WINDOWS_RESULT"
+          say "### Required CI results"
+          require "Linux install" "$INSTALL_RESULT" "$CODE_SELECTED"
+          require "Lint" "$LINT_RESULT" "$CODE_SELECTED"
+          require "Build" "$BUILD_RESULT" "$CODE_SELECTED"
+          require "Test" "$TEST_RESULT" "$CODE_SELECTED"
+          windows_install=false
+          if [[ "$WINDOWS_UNIT_SELECTED" == true && "$WINDOWS_SELECTED" == true ]]; then windows_install=true; fi
+          require "Windows install" "$WINDOWS_INSTALL_RESULT" "$windows_install"
+          require "Linux" "$LINUX_RESULT" "$LINUX_SELECTED"
+          require "macOS" "$MACOS_RESULT" "$MACOS_SELECTED"
+          require "Windows" "$WINDOWS_RESULT" "$WINDOWS_SELECTED"
+
+          require "Windows lint, build and unit tests" "$WINDOWS_UNIT_RESULT" "$WINDOWS_UNIT_SELECTED"
 
           exit "$status"
 
   flake-report:
     name: Consolidate test retry reports
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     needs: [changes, test, windows, desktop-e2e, desktop-e2e-macos, windows-e2e]
     if: always() && needs.changes.outputs.code_impacting == 'true'
@@ -908,6 +883,7 @@ jobs:
           path: .local/ci/flake-slices
       - name: Consolidate reports
         env:
+          FLAKE_SCOPE: ${{ toJSON(needs.changes.outputs) }}
           FLAKE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci/write-flake-report.mjs aggregate
       - uses: actions/upload-artifact@v7

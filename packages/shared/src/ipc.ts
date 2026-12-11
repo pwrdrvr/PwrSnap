@@ -10,8 +10,10 @@ import type {
   AppUpdateStatus,
   CaptureRecord,
   FloatOverDockSide,
+  RenderPreset,
   VideoPreset
 } from "./protocol";
+import type { ContactSheetLayout, ContactSheetSize } from "./contact-sheet";
 
 export const IPC_CMD = "cmd" as const;
 
@@ -35,6 +37,43 @@ export const IPC_VIDEO_DRAG_START = "video:drag-start" as const;
  *  then calls startDrag with the resulting `.zip`. Payload identifies the
  *  `(captureIds, preset, suggestedName?)` to zip-and-drag. */
 export const IPC_CART_ZIP_DRAG_START = "cart:zip-drag-start" as const;
+
+/** Payload for `IPC_CART_ZIP_DRAG_START`. `kind` picks what is dragged: the
+ *  Zip (also when absent, the original payload), Copy all's separate PNGs
+ *  (`files`), or the contact sheet (`sheet`). */
+export type CartDragPayload =
+  | { kind?: "zip"; captureIds: string[]; preset: RenderPreset; suggestedName?: string }
+  | { kind: "files"; captureIds: string[]; preset: RenderPreset }
+  | {
+      kind: "sheet";
+      captureIds: string[];
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+      suggestedName?: string;
+    };
+
+/** Renderer -> main native file drag bridge for Burst Review direct exports
+ *  (contact sheet, separate PNGs, or Zip) without saving to the Library. */
+export const IPC_BURST_DRAG_START = "burst:drag-start" as const;
+
+export type BurstDragPayload =
+  | {
+      kind: "sheet";
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+    }
+  | {
+      kind: "files" | "zip";
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      preset: RenderPreset;
+    };
 
 /** Permission guide → main: start dragging the running app bundle. No
  *  payload; main drags the path it resolved itself, and only for the guide
@@ -217,6 +256,26 @@ export const EVENT_CHANNELS = {
    * pass-through report so the next one is sent. No payload.
    */
   floatOverPassThroughReset: "events:float-over:pass-through-reset",
+  /**
+   * Main → float-over renderer: the room the work area leaves above and
+   * below the dock's stack of tabs, in DIP. Sent after a dock layout or
+   * a drag moves the stack. The renderer keeps the hover peek's card
+   * inside it, so the window can grow around the stack without moving
+   * the tabs.
+   *
+   * Payload: `{ above: number; below: number }`.
+   */
+  floatOverDockRoom: "events:float-over:dock-room",
+  /**
+   * Main → float-over renderer: wait `frames` display vsyncs
+   * (`requestAnimationFrame`) and acknowledge `token` via
+   * `ackFloatOverDockResize`. Used on macOS to shield origin-moving dock
+   * shrinks behind `setOpacity(0)` until WindowServer commits the alpha
+   * change and then until Chromium paints the resized viewport.
+   *
+   * Payload: `{ token: number; frames: number }`.
+   */
+  floatOverDockResizeSync: "events:float-over:dock-resize-sync",
   /**
    * Main → float-over renderer: a native/global video export shortcut
    * fired while the toast was visible. The renderer owns the live trim

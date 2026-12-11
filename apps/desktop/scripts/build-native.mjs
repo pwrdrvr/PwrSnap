@@ -44,10 +44,12 @@ const __dirname = dirname(__filename);
 const desktopRoot = resolve(__dirname, "..");
 // Development and install builds use the host architecture. Release staging
 // opts into both macOS architectures, matching the other native helpers.
-execFileSync(process.execPath, [
-  join(__dirname, "build-mcp.mjs"),
-  ...(process.env.PWRSNAP_NATIVE_UNIVERSAL === "1" ? [] : ["--host"])
-], {stdio:"inherit"});
+if (!process.argv.includes("--platform-helpers-only")) {
+  execFileSync(process.execPath, [
+    join(__dirname, "build-mcp.mjs"),
+    ...(process.env.PWRSNAP_NATIVE_UNIVERSAL === "1" ? [] : ["--host"])
+  ], { stdio: "inherit" });
+}
 const nativeRoot = join(desktopRoot, "native");
 const buildRoot = join(desktopRoot, "build", "native");
 
@@ -101,6 +103,15 @@ const targets = [
     name: "pasteboard-writer",
     sources: [join(nativeRoot, "pasteboard-writer", "main.swift")],
     output: join(buildRoot, "pasteboard-writer")
+  },
+  {
+    // On-device speech transcription (macOS 26+ SpeechAnalyzer) and
+    // Apple Foundation Models contextual filler verification for the
+    // Library video editor. Weak-links against macOS 14 deployment target
+    // with runtime `#available(macOS 26.0, *)` guards.
+    name: "speech-transcriber",
+    sources: [join(nativeRoot, "speech-transcriber", "main.swift")],
+    output: join(buildRoot, "speech-transcriber")
   },
   {
     // Diagnostic + test harness for the Quick Look Thumbnail

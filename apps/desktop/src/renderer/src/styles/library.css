@@ -241,9 +241,19 @@
 /* Quick Capture button — promoted to the prominent default action.
    Orange fill + outlined ring + reverse-video text so it reads as
    "press this to capture" without ambiguity; the explicit modes
-   below are opt-in specializations. */
+   below are opt-in specializations.
+
+   The chord rides the eyebrow row and the sub-line takes the full width
+   beneath it, at every density. Quick Capture shares its row with Record,
+   so beside the sub-line a three-chip chord (Windows draws `Ctrl` `Shift`
+   `C`) squeezed it onto two lines at the regular width. The chord is never
+   hidden: it is the one a new user actually has. */
 .ps-tray__quick {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  display: grid;
+  grid-template: "e k" auto "s s" auto / 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 3px;
   width: calc(100% - 28px);
   margin: 10px 14px 8px;
   padding: 9px 12px;
@@ -270,16 +280,20 @@
   outline-color: var(--focus-ring);
   outline-offset: 3px;
 }
-.ps-tray__quick-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* `display: contents` lets the eyebrow and sub-line be grid items of the
+   button itself. */
+.ps-tray__quick-l { display: contents; }
 .ps-tray__quick-eyebrow {
+  grid-area: e;
   font: 700 12px/1 var(--font-display);
   letter-spacing: -0.005em;
 }
 .ps-tray__quick-sub {
+  grid-area: s;
   font: 500 10px/1.2 var(--font-sans);
   opacity: 0.78;
 }
-.ps-tray__quick-hk { display: flex; gap: 3px; align-items: center; flex-shrink: 0; }
+.ps-tray__quick-hk { grid-area: k; display: flex; gap: 3px; align-items: center; flex-shrink: 0; }
 /* Reverse-video kbd chips on the orange button: dark transparent
    pill instead of the light-on-dark default, so they don't fight
    the button fill for attention. */
@@ -290,163 +304,115 @@
   border-bottom-width: 2px;
 }
 
-/* Record Video — the second headline action, stacked directly under
-   Quick Capture. Co-equal real estate, but an accent OUTLINE rather
-   than the orange fill so the snap path stays the visual default and
-   the two read as distinct verbs (snap vs record). Pure-black +
-   tangerine only, per brand — no off-brand "record red". */
-.ps-tray__quick--video {
-  margin-top: 0;
-  justify-content: flex-start;
-  background: var(--bg-panel-elevated);
-  border-color: var(--accent-border);
-  color: var(--text-primary);
-  outline: none;
-  box-shadow: none;
+/* The headline row: Quick Capture takes the slack, Record sits beside it.
+   Both keep their chords; the row's 14px gutters match the toolbar below. */
+.ps-tray__headline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 10px 14px 8px;
 }
-.ps-tray__quick--video:hover {
+.ps-tray__headline > .ps-tray__quick { width: auto; margin: 0; }
+
+/* Record — the second verb. An accent OUTLINE rather than the orange fill
+   so the snap path stays the visual default and the two read as distinct
+   verbs (snap vs record). Pure-black + tangerine only, per brand — no
+   off-brand "record red". */
+.ps-tray__record {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 5px;
+  min-width: 96px;
+  padding: 7px 11px;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  /* --accent, not --accent-bright: the bright step is 3.4:1 on the light
+     theme's white button, under AA for 12px text (see update-row.css). */
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-sans);
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.ps-tray__record:hover {
   background: var(--bg-panel-hover);
   border-color: var(--accent);
 }
-.ps-tray__quick--video:active { transform: translateY(1px); }
-.ps-tray__quick--video:disabled,
-.ps-tray__quick--video:disabled:hover,
-.ps-tray__quick--video:disabled:active {
+.ps-tray__record:active { transform: translateY(1px); }
+.ps-tray__record:disabled,
+.ps-tray__record:disabled:hover,
+.ps-tray__record:disabled:active {
   background: var(--bg-panel-elevated);
   border-color: var(--accent-border);
   cursor: default;
   opacity: 0.45;
   transform: none;
 }
-/* The video variant drops the orange button's resting ring (outline:
-   none above), so its focus ring is the house ring at the usual 1px.
+/* No resting ring here, so focus is the house ring at the usual 1px.
    Mouse focus stays clean — :focus-visible only. */
-.ps-tray__quick--video:focus-visible {
+.ps-tray__record:focus { outline: none; }
+.ps-tray__record:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-.ps-tray__quick--video .ps-tray__quick-l { flex: 1; min-width: 0; }
-.ps-tray__quick--video .ps-tray__quick-eyebrow { color: var(--accent-bright); }
-.ps-tray__quick-icon {
-  display: inline-flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-  color: var(--accent-bright);
+.ps-tray__record-l {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 700 12px/1 var(--font-display);
+  letter-spacing: -0.005em;
 }
-/* Reset the orange reverse-video kbd treatment back to the default
-   light-on-dark chip — the video button is dark, not orange. */
-.ps-tray__quick--video .ps-tray__quick-hk .ps-kbd {
+.ps-tray__record-hk { display: flex; gap: 3px; }
+/* The default light-on-dark chip, on the black page colour so it reads
+   against the elevated button. */
+.ps-tray__record-hk .ps-kbd {
   background: var(--bg-app);
   border-color: var(--border-default);
   color: var(--text-secondary);
 }
 
-/* 5-mode grid — region / window / full / all / timed. Single-row tiles
-   (icon + name + kbd) so the popover stays compact; the prior two-row
-   "card" treatment was overflowing the design's target height.
-   minmax(0, 1fr) keeps the grid from blowing out horizontally when a
-   tile's intrinsic content (e.g. "All Screens" + ⌘⇧A) would be wider
-   than its 1fr column share. */
-.ps-tray__modes {
-  padding: 4px 6px 6px;
+/* The capture toolbar: one row of equal icon buttons (Full screen, All
+   screens ×N, All screens ×1, Timed). Icon-only, so each button names
+   itself with aria-label and describes itself with the fast tooltip. One
+   row at both densities — this row is what replaced the old three-row
+   mode grid, and wrapping would give that height back. */
+.ps-tray__tools {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 4px;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 0 14px 10px;
 }
-/* The lone trailing tile (Timed) spans both columns so the odd-count
-   grid closes cleanly instead of leaving a gap in the bottom-right. */
-.ps-mode--wide { grid-column: 1 / -1; }
-.ps-mode {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
+.ps-tool {
+  position: relative;
+  height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  color: var(--accent);
   cursor: pointer;
-  text-align: left;
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out);
+  transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out);
 }
-.ps-mode:hover { background: var(--bg-panel-hover); border-color: var(--border-subtle); }
-/* Suppress Chromium's default blue focus outline (off-brand) — but
-   only for mouse-driven focus. Keyboard-driven focus gets a soft
-   accent ring so a11y tab navigation still has a visible target. */
-.ps-mode:focus { outline: none; }
-.ps-mode:focus-visible {
+.ps-tool:hover {
+  background: var(--bg-panel-hover);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+.ps-tool:active { transform: translateY(1px); }
+/* Suppress Chromium's default blue focus outline (off-brand) for mouse
+   focus; keyboard focus gets the house ring. */
+.ps-tool:focus { outline: none; }
+.ps-tool:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-.ps-mode__icon {
-  width: 22px; height: 22px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 5px;
-  background: var(--bg-panel-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--accent);
-  flex-shrink: 0;
-}
-.ps-mode__name {
-  font: 600 11px/1 var(--font-sans);
-  letter-spacing: 0.005em;
-  flex: 1;
-  /* Allow the name to shrink below its intrinsic min-content so the
-     hotkey kbds always fit at the right edge of the tile. */
-  min-width: 0;
-  /* Single-line names — load-bearing for tile height. The longer
-     mode names ("Full Screen", "All Screens", "Timed (5s)") would
-     otherwise wrap to two lines when the column is just barely too
-     narrow, doubling each tile's height (line-height 1 × 2 lines +
-     padding) and pushing the popover content past TRAY_HEIGHT_MAX.
-     Ellipsis on overflow so we never silently clip a name. */
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ps-mode__hk { display: flex; gap: 2px; }
-.ps-mode__hk .ps-kbd { min-width: 14px; height: 14px; font-size: 9px; padding: 0 3px; border-bottom-width: 1px; }
-/* Segmented toggle on the All Screens tile. Sits where the hotkey
-   chips would on every other tile — same row position, similar
-   density. Active segment uses the accent ring; inactive ones read
-   as muted-but-clickable. */
-.ps-mode__seg {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 0;
-  background: var(--bg-panel-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  padding: 1px;
-  overflow: hidden;
-}
-.ps-mode__seg-opt {
-  font: 600 9px/1 var(--font-sans);
-  letter-spacing: 0.01em;
+/* The one fact a glyph cannot carry: ×N images, ×1 image, 5 s. */
+.ps-tool__badge {
+  position: absolute; right: 5px; bottom: 4px;
+  font: 700 8.5px/1 var(--font-mono);
+  letter-spacing: -0.02em;
+  /* --text-secondary: --text-muted is ~4.2:1 on the light theme's white. */
   color: var(--text-secondary);
-  padding: 2px 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 14px;
-  border-radius: 3px;
-  cursor: pointer;
-  user-select: none;
-  transition: background 100ms var(--ease-out), color 100ms var(--ease-out);
-}
-.ps-mode__seg-opt:hover { color: var(--text-primary); }
-.ps-mode__seg-opt.is-on {
-  background: var(--accent);
-  color: var(--bg-base);
-}
-.ps-mode.is-disabled,
-.ps-mode[disabled] {
-  cursor: not-allowed;
-  opacity: 0.42;
-}
-.ps-mode.is-disabled:hover,
-.ps-mode[disabled]:hover {
-  background: transparent;
-  border-color: transparent;
+  pointer-events: none;
 }
 
 .ps-tray__divider { height: 1px; background: var(--border-subtle); margin: 4px 14px; }
@@ -494,28 +460,8 @@
   aspect-ratio: 16 / 10;
 }
 [data-popover-density="compact"] .ps-tray__last-preview { aspect-ratio: 2 / 1; }
-/* The mode rows have no room for their chord next to an icon and a label,
-   and none of those chords is bound by default. */
-[data-popover-density="compact"] .ps-mode__hk { display: none; }
-/* Quick Capture and Record Video carry the chords a new user actually has, so
-   they keep them: the chip moves onto the eyebrow row and the sub-line takes
-   the full width beneath it. `display: contents` on the label column lets the
-   eyebrow and sub-line be grid items of the button itself. */
-[data-popover-density="compact"] .ps-tray__quick {
-  display: grid;
-  grid-template: "e k" auto "s s" auto / 1fr auto;
-  align-items: center;
-  column-gap: 10px;
-  row-gap: 3px;
-}
-[data-popover-density="compact"] .ps-tray__quick-l { display: contents; }
-[data-popover-density="compact"] .ps-tray__quick-eyebrow { grid-area: e; }
-[data-popover-density="compact"] .ps-tray__quick-hk { grid-area: k; }
-[data-popover-density="compact"] .ps-tray__quick-sub { grid-area: s; }
-[data-popover-density="compact"] .ps-tray__quick--video {
-  grid-template: "i e k" auto "i s s" auto / auto 1fr auto;
-}
-[data-popover-density="compact"] .ps-tray__quick--video .ps-tray__quick-icon { grid-area: i; }
+/* Record narrows with the popover; its chord stays. */
+[data-popover-density="compact"] .ps-tray__record { min-width: 84px; padding: 7px 9px; }
 /* `contain` to match the library + float-over thumbnail policy —
    preserve the capture's true aspect ratio. */
 .ps-tray__last-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
@@ -551,6 +497,82 @@
   background: var(--bg-row-active);
 }
 .ps-tray__last-edit:active { transform: translateY(1px); }
+/* Open sits bottom-right, as on the toast's preview; Trash takes the
+   top-right corner, shown on hover (and to the keyboard). When the
+   preview is a video, native <video controls> occupy the bottom bar, so
+   Open moves to top-left to stay clear of both the controls and the
+   expanding top-right Trash button. */
+.ps-tray__last-edit { top: auto; bottom: 8px; }
+.ps-tray__last-preview:has(video) .ps-tray__last-edit {
+  top: 8px;
+  bottom: auto;
+  left: 8px;
+  right: auto;
+}
+.ps-tray__last-preview img.ps-tray__last-open-img { cursor: zoom-in; }
+.ps-tray__last-trash {
+  position: absolute;
+  top: 8px; right: 8px;
+  height: 24px; min-width: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg-app) 78%, transparent);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+.ps-tray__last-preview:hover .ps-tray__last-trash,
+.ps-tray__last-trash:focus-visible,
+.ps-tray__last-trash.is-armed { opacity: 1; }
+.ps-tray__last-trash.is-armed { padding: 0 8px 0 7px; }
+.ps-tray__last-trash:focus-visible { box-shadow: 0 0 0 4px var(--bg-app); }
+/* "All in Library" — the way from the five newest to the rest. */
+.ps-tray__last-all {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 0; border: 0; background: none;
+  color: var(--accent-bright);
+  font: 600 11px/1 var(--font-sans);
+  cursor: pointer;
+}
+.ps-tray__last-all:hover { color: var(--accent); }
+.ps-tray__last-all:focus-visible { outline-offset: 2px; border-radius: var(--radius-sm); }
+/* The Recent strip: the five newest snaps; a click shows that one above. */
+.ps-tray__strip {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+.ps-tray__strip-t {
+  position: relative;
+  aspect-ratio: 16 / 11;
+  padding: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1.5px solid var(--border-default);
+  background: var(--bg-input);
+  cursor: pointer;
+}
+.ps-tray__strip-t > img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.ps-tray__strip-t:hover { border-color: var(--text-secondary); }
+.ps-tray__strip-t.is-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-app), 0 0 0 3.5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.ps-tray__strip-v {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  color: var(--text-primary);
+}
+.ps-tray__hdr-btn--word {
+  width: auto;
+  padding: 0 8px 0 7px;
+  gap: 6px;
+  font: 600 11px/1 var(--font-sans);
+}
 .ps-tray__last-copy {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -2642,42 +2664,256 @@
   display: flex; flex-direction: column; gap: 6px;
   position: relative;
 }
-/* Export as Zip — mirrors the per-capture Copy cards: the shared
-   `.psl__copy-eyebrow` header + a `.psl__copy-row` grid of `.fo__copy-btn`
-   cards (same component styling the single-capture export uses). Sits at
-   the BOTTOM of the cart footer, the way single-capture export sits at the
-   bottom of the rail. */
-.psl__cart-zip {
-  display: flex;
-  flex-direction: column;
+/* Cart export (Copy all / Zip / Contact sheet) — CartExportPanel.tsx.
+   NO LAYOUT SHIFT: the block is a grid of FIXED row heights — picker,
+   strip, card row, status line — identical in every mode. The status line
+   is always rendered (blank at rest), so progress / notes / errors never
+   push anything; the sheet's Layout… popover floats over the cart list.
+   The cards reuse the shared `.fo__copy-btn` look (the per-capture Copy
+   cards), so the batch and single exports read as one control. */
+.psl__cart-export {
+  position: relative;
+  display: grid;
+  grid-template-rows: 24px 24px 84px 18px;
   gap: 7px;
   margin-top: 4px;
   padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
+  min-width: 0;
 }
-/* The zip cards reuse the shared `.fo__copy-btn` look; float-over.css has
+.psl__cart-export > * { min-width: 0; min-height: 0; }
+.psl__cart-export-modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--border-subtle);
+}
+.psl__cart-export-mode {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 600 9px/1 var(--font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 100ms var(--ease-out), color 100ms var(--ease-out);
+}
+.psl__cart-export-mode:hover { color: var(--text-primary); }
+.psl__cart-export-mode.is-on {
+  background: var(--bg-panel-hover);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.psl__cart-export-mode:focus-visible,
+.psl__cart-export-strip-btn:focus-visible,
+.psl__sheet-seg-btn:focus-visible,
+.psl__sheet-pop-save-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.psl__cart-export-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.psl__cart-export-strip-text {
+  flex: 1;
+  min-width: 0;
+  font: 500 10px/1.2 var(--font-mono);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.psl__cart-export-strip-text b { color: var(--text-secondary); font-weight: 600; }
+.psl__cart-export-strip-btn {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel-elevated);
+  color: var(--text-primary);
+  font: 600 10px/1 var(--font-sans);
+  cursor: pointer;
+}
+.psl__cart-export-strip-btn:hover:not(:disabled),
+.psl__cart-export-strip-btn.is-open {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.psl__cart-export-strip-btn:disabled { opacity: 0.45; cursor: default; }
+/* The cards reuse the shared `.fo__copy-btn` look; float-over.css has
    no :disabled rule (its export cards are never disabled), so add one here
-   for the empty / mid-zip / no-images states. */
-.psl__cart-zip .fo__copy-btn:disabled {
+   for the empty / busy / no-images states. */
+.psl__cart-export .fo__copy-btn:disabled {
   opacity: 0.4;
   cursor: default;
 }
-.psl__cart-zip .fo__copy-btn:disabled:hover {
+.psl__cart-export .fo__copy-btn.is-running:disabled { opacity: 0.65; cursor: progress; }
+.psl__cart-export .fo__copy-btn:disabled:hover {
   background: var(--bg-panel-elevated);
   border-color: var(--border-default);
   transform: none;
 }
-/* A disabled card (empty cart / mid-zip / no images) can't be dragged out
-   either — dim its FILE chip and swallow the drag to match. */
-.psl__cart-zip .fo__copy-btn:disabled + .fo__copy-file {
+/* One line, never wrapped: a wrapped size would grow the card and move its
+   chip (the shift this block exists to prevent). */
+.psl__cart-export-sheet-dim {
+  font-size: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* A disabled card can't be dragged out either — dim its chip to match. */
+.psl__cart-export .fo__copy-btn:disabled + .fo__copy-file {
   opacity: 0.4;
   pointer-events: none;
 }
-.psl__cart-zip-progress {
+.psl__cart-export-status {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  font: 500 11px/18px var(--font-sans);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.psl__cart-export-status.is-note,
+.psl__cart-export-status.is-error { display: block; }
+.psl__cart-export-status.is-error { color: var(--danger-text); }
+
+/* Contact sheet backgrounds — the bake's four, for the previews + swatches.
+   Theme-independent tokens: they draw the PNG, which has no theme. */
+.psl__sheet-bg--clear {
+  background-color: var(--sheet-clear-light);
+  background-image: conic-gradient(
+    var(--sheet-clear-dark) 25%,
+    var(--sheet-clear-light) 0 50%,
+    var(--sheet-clear-dark) 0 75%,
+    var(--sheet-clear-light) 0
+  );
+  background-size: 10px 10px;
+}
+.psl__sheet-bg--hatch {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--sheet-hatch-dark) 0 4px,
+    var(--sheet-hatch-light) 4px 8px
+  );
+}
+.psl__sheet-bg--black { background: var(--sheet-black); }
+.psl__sheet-bg--white { background: var(--sheet-white); }
+.psl__sheet-mini,
+.psl__sheet-preview {
+  position: relative;
+  display: block;
+  flex: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid var(--border-default);
+}
+/* Width + aspect-ratio come from SheetPreview (the sheet's own shape). */
+.psl__sheet-mini { border-radius: 3px; }
+.psl__sheet-preview { align-self: center; border-radius: 6px; }
+.psl__sheet-mini > img,
+.psl__sheet-preview > img {
+  position: absolute;
+  display: block;
+  object-fit: fill;
+}
+.psl__sheet-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel-elevated);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow-base) 45%, transparent);
+}
+.psl__sheet-field { display: flex; flex-direction: column; gap: 5px; }
+.psl__sheet-field-label {
+  font: 600 9px/1 var(--font-sans);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.psl__sheet-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+}
+.psl__sheet-seg-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 600 10px/1 var(--font-sans);
+  cursor: pointer;
+}
+.psl__sheet-seg-btn:hover { color: var(--text-primary); }
+.psl__sheet-seg-btn.is-on {
+  background: var(--bg-panel-hover);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.psl__sheet-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border-default);
+  background-size: 4px 4px;
+}
+.psl__sheet-pop-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.psl__sheet-pop-note { font: 400 10px/1.4 var(--font-sans); color: var(--text-muted); }
+.psl__sheet-pop-save { display: flex; align-items: center; gap: 4px; }
+.psl__sheet-pop-save > .psl__sheet-field-label { flex: 1; }
+.psl__sheet-pop-save-btn {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: 600 10px/1 var(--font-sans);
+  cursor: pointer;
+}
+.psl__sheet-pop-save-btn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.psl__sheet-pop-save-btn:disabled { opacity: 0.45; cursor: default; }
 .psl__cart-zip-bar {
   flex: 1;
   height: 4px;
@@ -2707,14 +2943,6 @@
   background: var(--bg-panel-hover);
   border-color: var(--accent-border);
   color: var(--text-primary);
-}
-.psl__cart-zip-error {
-  font: 500 11px/1.4 var(--font-sans);
-  color: var(--danger-text);
-}
-.psl__cart-zip-note {
-  font: 500 11px/1.4 var(--font-sans);
-  color: var(--text-muted);
 }
 .psl__cart-btn {
   width: 100%;
@@ -5803,16 +6031,56 @@
   border-color: var(--accent);
 }
 .psl__copy-audio-toggle[aria-pressed="false"] {
-  border-color: var(--border-default);
-  background: transparent;
-  color: var(--text-muted);
+  border-color: color-mix(in srgb, var(--warn) 65%, transparent);
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn-text);
 }
 .psl__copy-audio-toggle[aria-pressed="false"] > svg {
-  color: var(--text-muted);
+  color: var(--warn);
 }
 .psl__copy-audio-toggle[aria-pressed="false"]:hover {
-  border-color: var(--border-strong);
-  color: var(--text-secondary);
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 26%, transparent);
+  color: var(--text-primary);
+}
+/* High-visibility warning callout between the MP4 eyebrow and preset cards
+   when a recorded audio track is excluded from MP4 exports. */
+.psl__copy-audio-warning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 8px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 16%, var(--bg-panel));
+  color: var(--warn-text);
+  font: 600 10.5px/1.3 var(--font-sans);
+}
+.psl__copy-audio-warning-icon {
+  flex: none;
+  color: var(--warn);
+}
+.psl__copy-audio-warning-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.psl__copy-audio-warning-btn {
+  appearance: none;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--warn-strong);
+  color: var(--button-text-on-warn);
+  font: 700 10px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 120ms var(--ease-out);
+}
+.psl__copy-audio-warning-btn:hover {
+  filter: brightness(1.08);
 }
 /* A take with no audio: a statement, not a control. */
 .psl__copy-audio-none {
@@ -6135,4 +6403,310 @@
 }
 .psl__video-frame-status[data-phase="failed"] {
   border-color: var(--danger-border);
+}
+
+/* =====================================================================
+   Library Groups / Sets (`set_id`) — stacked cards, inline stage strip,
+   and Group Inspector export scope toggle.
+   ===================================================================== */
+
+.psl__cell-stack {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+.psl__cell-stack-back {
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel-elevated);
+  overflow: hidden;
+  pointer-events: none;
+}
+.psl__cell-stack-back img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0.45;
+  filter: brightness(0.75);
+}
+.psl__cell-stack-back--2 {
+  inset: 2px 10px 10px 10px;
+  opacity: 0.65;
+  z-index: 1;
+}
+.psl__cell-stack-back--1 {
+  inset: 5px 6px 6px 6px;
+  opacity: 0.85;
+  z-index: 2;
+}
+.psl__cell-stack-front {
+  position: absolute;
+  inset: 9px 2px 0 2px;
+  z-index: 3;
+  border-radius: 5px 5px 0 0;
+  border: 1px solid var(--border-subtle);
+  border-bottom: none;
+  background: var(--bg-app);
+  overflow: hidden;
+  box-shadow: 0 -2px 8px color-mix(in srgb, var(--shadow-base) 45%, transparent);
+}
+.psl__cell-set-badge {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--psl-chip-radius);
+  background: var(--accent);
+  box-shadow:
+    var(--psl-ov-ring),
+    0 2px 6px color-mix(in srgb, var(--shadow-base) 45%, transparent);
+  color: var(--button-text-on-accent);
+  font: 700 13px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transition: left 120ms var(--ease-out);
+}
+.psl__cell-set-badge svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+/* When the cart checkbox is hovered/checked (top-left of cell), shift the
+   stack count badge cleanly to its right with comfortable breathing room. */
+.psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
+.psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
+  left: 37px;
+}
+@container psl-thumb (width >= 340px) {
+  .psl__cell-set-badge {
+    height: 28px;
+    padding: 0 11px;
+    gap: 6px;
+    font-size: 15px;
+  }
+  .psl__cell-set-badge svg {
+    width: 16px;
+    height: 16px;
+  }
+  /* Vertically center the 24px cart checkbox against the 28px badge
+     (top: 5px + (28px - 24px) / 2 = 7px) and add extra gap between them. */
+  .psl__cell--group .psl__cell-cart {
+    top: 7px;
+  }
+  .psl__cell--group:is(:hover, :has(.psl__cell-cart.is-checked)) .psl__cell-set-badge,
+  .psl[data-selecting="cart"] .psl__cell--group .psl__cell-set-badge {
+    left: 39px;
+  }
+}
+
+/* Compact Reel filmstrip stacked card */
+.psl__frame--group .psl__cell-stack-back--2 {
+  inset: 1px 6px 6px 6px;
+}
+.psl__frame--group .psl__cell-stack-back--1 {
+  inset: 3px 4px 4px 4px;
+}
+.psl__frame--group .psl__cell-stack-front {
+  inset: 5px 1px 0 1px;
+}
+.psl__frame--group .psl__cell-set-badge {
+  top: 3px;
+  left: 3px;
+  min-height: 18px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 11px;
+}
+.psl__frame--group .psl__cell-set-badge svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* Inline Group Filmstrip — docked below the Stage canvas in Focus & Reel,
+   and in compact mode inside DetailRail Info tab in Grid. */
+.psl__group-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  min-width: 0;
+}
+.psl__group-strip--compact {
+  padding: 0 0 10px;
+  margin-bottom: 10px;
+  border-top: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+}
+.psl__group-strip-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.psl__group-strip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 11px/1.2 var(--font-sans);
+  color: var(--text-secondary);
+}
+.psl__group-strip-pos {
+  font: 500 10px/1.2 var(--font-mono);
+  color: var(--text-muted);
+}
+.psl__group-strip-frames {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 4px;
+  min-width: 0;
+}
+.psl__group-member {
+  position: relative;
+  flex: 0 0 auto;
+  width: 84px;
+  height: 54px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+.psl__group-strip--compact .psl__group-member {
+  width: 70px;
+  height: 46px;
+}
+.psl__group-member.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.psl__group-member--alpha {
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--text-muted) 14%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--text-muted) 14%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--text-muted) 14%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--text-muted) 14%, transparent) 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+.psl__group-member-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.psl__group-member-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.psl__group-member-btn img,
+.psl__group-member-btn video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.psl__group-member-idx {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--psl-ov-bg);
+  color: var(--psl-ov-fg);
+  font: 600 9px/1.1 var(--font-mono);
+  pointer-events: none;
+}
+.psl__group-member-actions {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 100ms var(--ease-out);
+}
+.psl__group-member:hover .psl__group-member-actions,
+.psl__group-member:focus-within .psl__group-member-actions {
+  opacity: 1;
+}
+.psl__group-member-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--psl-ov-border);
+  background: var(--psl-ov-bg);
+  color: var(--psl-ov-fg);
+  cursor: pointer;
+}
+.psl__group-member-act:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.psl__group-member-act.is-danger:hover {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+.psl__group-member-act:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Group vs Single-snap export scope switcher in DetailRail footer */
+.psl__group-export-scope {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+.psl__group-export-scope-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 600 11px/1 var(--font-sans);
+  cursor: pointer;
+}
+.psl__group-export-scope-btn:hover {
+  color: var(--text-primary);
+}
+.psl__group-export-scope-btn.is-on {
+  background: var(--bg-panel-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-base) 25%, transparent);
+}
+.psl__group-export-scope-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }

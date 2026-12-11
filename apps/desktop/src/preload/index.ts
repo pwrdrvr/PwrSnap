@@ -64,6 +64,7 @@ try {
 import {
   EVENT_CHANNELS,
   IPC_CAPTURE_DRAG_START,
+  IPC_BURST_DRAG_START,
   IPC_CART_ZIP_DRAG_START,
   IPC_PERMISSION_GUIDE_DRAG_START,
   IPC_CMD,
@@ -73,7 +74,7 @@ import type {
   RenderPreset,
   VideoPreset
 } from "@pwrsnap/shared/protocol";
-import type { PerfMarkPayload } from "@pwrsnap/shared/ipc";
+import type { BurstDragPayload, CartDragPayload, PerfMarkPayload } from "@pwrsnap/shared/ipc";
 import { parseAppearanceArg } from "@pwrsnap/shared/appearance-arg";
 import { resolveDroppedFilePath } from "./dropped-file-path";
 import { createEventSubscriber, LATCHED_EVENT_CHANNELS } from "./latched-events";
@@ -147,6 +148,7 @@ const FLOAT_OVER_STATE_REQUEST_CHANNEL = "float-over:request-state";
 // wireFloatOverDockDragChannel in main/float-over.ts.
 const FLOAT_OVER_DOCK_DRAG_CHANNEL = "float-over:dock-drag";
 const FLOAT_OVER_PASS_THROUGH_CHANNEL = "float-over:pass-through";
+const FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL = "float-over:dock-resize-ack";
 // Failed recording cards are content-sized as well. This channel is accepted
 // only from the live recording-controller webContents in main.
 const RECORDING_CONTROLLER_RESIZE_CHANNEL = "recording-controller:resize";
@@ -490,6 +492,11 @@ const pwrsnapApi = {
     /** Which shape the renderer drew: the toast, or the screen-edge
      *  dock. Main drops a post for the shape it is not in. */
     mode?: "toast" | "dock";
+    /** Dock only, while the hover peek makes the window taller than the
+     *  tabs: where the stack of tabs sits inside it, CSS px. Main lays
+     *  the window around the stack so the tabs do not move. */
+    stackTop?: number;
+    stackHeight?: number;
   }): void {
     ipcRenderer.send(FLOAT_OVER_RESIZE_CHANNEL, payload);
   },
@@ -516,6 +523,14 @@ const pwrsnapApi = {
       FLOAT_OVER_PASS_THROUGH_CHANNEL,
       solid === undefined ? { through } : { through, solid }
     );
+  },
+  /**
+   * Float-over renderer → main: acknowledge a `floatOverDockResizeSync`
+   * frame barrier once the requested number of `requestAnimationFrame`
+   * ticks have fired.
+   */
+  ackFloatOverDockResize(token: number): void {
+    ipcRenderer.send(FLOAT_OVER_DOCK_RESIZE_ACK_CHANNEL, { token });
   },
   /**
    * Float-over renderer → main: ask for the current toast state. Call it
@@ -619,22 +634,29 @@ const pwrsnapApi = {
     segments?: Array<{ start: number; end: number }>;
     /** Optional MP4 audio choice; omitted = the saved MP4 audio preference. */
     audio?: { includeSystemAudio: boolean; includeMicrophone: boolean };
+    /** When true, only drag an already-cached exact artifact; never start FFmpeg. */
+    cacheOnly?: boolean;
+    /** Optional canonical #858 cache key that must match before dragging. */
+    expectedCacheKey?: string;
   }): void {
     ipcRenderer.send(IPC_VIDEO_DRAG_START, payload);
   },
   /**
-   * Renderer -> main native file drag for the Project Asset Cart's Zip
-   * export. Sibling of `startCaptureDrag`. Payload identifies the cart's
-   * captureIds + preset (+ a suggested filename); main renders the images,
-   * zips them to a temp file, and calls WebContents.startDrag with the
-   * `.zip`. No save dialog — this is the drag-out path.
+   * Renderer -> main native file drag for the Project Asset Cart's exports.
+   * Sibling of `startCaptureDrag`. `kind` picks the Zip (default), Copy
+   * all's separate PNGs, or the contact sheet; main renders, prepares the
+   * file(s) in a temp dir, and calls WebContents.startDrag. No save dialog —
+   * this is the drag-out path.
    */
-  startCartZipDrag(payload: {
-    captureIds: string[];
-    preset: RenderPreset;
-    suggestedName?: string;
-  }): void {
+  startCartZipDrag(payload: CartDragPayload): void {
     ipcRenderer.send(IPC_CART_ZIP_DRAG_START, payload);
+  },
+  /**
+   * Renderer -> main native file drag for Burst Review direct exports
+   * (contact sheet, separate PNGs, or Zip) without saving to the Library.
+   */
+  startBurstDrag(payload: BurstDragPayload): void {
+    ipcRenderer.send(IPC_BURST_DRAG_START, payload);
   },
   /**
    * Subscribe to forwarded-key events from main. globalShortcut on

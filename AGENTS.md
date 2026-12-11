@@ -47,6 +47,12 @@
   add a repair pass — NOT to tell the user `rm pwrsnap.db*`. Same rule for
   any other persisted state: captures dir, cache dir, settings.json, secrets.
   Suggesting "blow it away" is a non-starter.
+- **Reserve local CPU for substantial workloads.** When PwrAgent CPU
+  Reservations are available, obtain a grant before starting a full test
+  suite, heavy build, or similar local workload. Match the reserved units to
+  the job's worker limit and release the grant when the job exits. See
+  [CPU reservations for local workloads](docs/agents/toolchain.md#cpu-reservations-for-local-workloads)
+  for the checkout steps and fallback.
 - **CI and E2E environments.** Reproduce the Linux GHA Desktop E2E job with
   `pnpm test:desktop-e2e:docker`; the macOS GHA job runs with
   `PWRSNAP_E2E_DISABLE_GPU=1`, which a plain local run does not set; macOS
@@ -251,8 +257,8 @@ Read [docs/agents/float-over.md](docs/agents/float-over.md) before changing
 float-over state delivery, the dock, or how the toast closes:
 
 - **The float-over asks for its state; main never sends it on a timer.**
-- **The float-over dock is the toast's own window, and it never lands in a
-  capture.**
+- **The float-over dock is the toast's own window and shows the newest
+  snaps in the Library; PwrSnap's own captures park it.**
 - **Taking the snap (copy click, ⌘1–3, drag out), then a leave, closes
   the toast; a close onto the tabs folds.**
 
@@ -299,6 +305,11 @@ alone check only what their author expected. Here they have asserted the bug
 as correct (#604, #715).
 [docs/property-model-oracle-testing.md](docs/property-model-oracle-testing.md)
 says what each kind is and how to write one.
+
+Use the [model-based bug-hunt skill](.agents/skills/model-based-bug-hunt/SKILL.md)
+to reproduce these bugs and explore related operation sequences. Use the
+[PwrSnap scaling audit skill](.agents/skills/pwrsnap-scaling-audit/SKILL.md)
+when investigating work that may multiply with input size or event count.
 
 ## React act warnings fail renderer tests
 
@@ -375,8 +386,14 @@ warnings fail the process and clean runs pass.
 
 Before building or running PwrSnap for testing, including asking the operator to test it, run `pnpm build:native` at least once in that checkout and again after native sources change. Otherwise PwrSnap starts without its MCP relay and native helpers.
 
-**Always enter the repo with nvm before installing:** `source ~/.nvm/nvm.sh`,
-`nvm use`, then `pnpm install` from the repo root, once per checkout/worktree.
+PwrAgent puts the Node version pinned in `.nvmrc` on `PATH` when a thread
+starts. From the repo root, compare `node --version` with `.nvmrc` and run
+`node scripts/check-node-version.mjs` once at thread start. If the version
+matches and the script passes, run `node` and `pnpm` directly for the rest
+of the thread. If either check fails, use the recovery steps in the
+[toolchain guide](docs/agents/toolchain.md#node--native-module-abi-hygiene).
+
+Run `pnpm install` from the repo root once per checkout/worktree.
 Never bypass the `preinstall` Node check, never share `node_modules` between
 checkouts, and never run the app as root or disable its sandbox
 (`pnpm fix:linux-sandbox` repairs the helper). Read

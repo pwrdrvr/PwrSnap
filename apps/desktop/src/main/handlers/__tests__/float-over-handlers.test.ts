@@ -1,4 +1,4 @@
-// The float-over's bus verbs take renderer-supplied ids and menu labels.
+// The float-over's bus verbs take renderer-supplied ids.
 // A malformed request is refused at the boundary rather than handed to
 // the window code.
 
@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   dismissFloatOver: vi.fn(),
   floatOverCapabilities: vi.fn(() => ({ dock: true })),
   openFloatOverCapture: vi.fn(),
-  popFloatOverOverflowMenu: vi.fn(async () => null),
   tuckFloatOver: vi.fn(() => ({ docked: true }))
 }));
 
@@ -25,7 +24,6 @@ vi.mock("../../float-over", () => ({
   dismissFloatOver: mocks.dismissFloatOver,
   floatOverCapabilities: mocks.floatOverCapabilities,
   openFloatOverCapture: mocks.openFloatOverCapture,
-  popFloatOverOverflowMenu: mocks.popFloatOverOverflowMenu,
   tuckFloatOver: mocks.tuckFloatOver
 }));
 
@@ -68,30 +66,5 @@ describe("float-over handlers", () => {
       expect(result.error?.kind).toBe("validation");
     }
     expect(mocks.openFloatOverCapture).toHaveBeenCalledTimes(1);
-  });
-
-  it("trims overflow labels and refuses a malformed or oversized list", async () => {
-    await call("float-over:overflowMenu", {
-      items: [{ captureId: "cap_1", label: "y".repeat(300) }],
-      canClearFinished: true
-    });
-    expect(mocks.popFloatOverOverflowMenu).toHaveBeenCalledWith(
-      [{ captureId: "cap_1", label: "y".repeat(120) }],
-      true
-    );
-
-    const tooMany = Array.from({ length: 51 }, (_, i) => ({ captureId: `cap_${i}`, label: "Snap" }));
-    for (const items of [tooMany, [{ captureId: "cap_1" }], [null], "cap_1"]) {
-      const result = (await call("float-over:overflowMenu", { items, canClearFinished: false })) as {
-        ok: boolean;
-      };
-      expect(result.ok).toBe(false);
-    }
-    expect(mocks.popFloatOverOverflowMenu).toHaveBeenCalledTimes(1);
-  });
-
-  it("only a literal true offers Clear finished", async () => {
-    await call("float-over:overflowMenu", { items: [], canClearFinished: "true" });
-    expect(mocks.popFloatOverOverflowMenu).toHaveBeenLastCalledWith([], false);
   });
 });

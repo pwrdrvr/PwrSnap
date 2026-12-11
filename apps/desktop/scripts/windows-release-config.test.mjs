@@ -2,25 +2,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { describe, expect, test } from "vitest";
 import { BUNDLED_FFMPEG } from "../../../scripts/generate-third-party-licenses.mjs";
+import { localLinkTargets, releaseReadmes } from "../../../scripts/lib/release-document-links.mjs";
 import { WINDOWS_ALIAS_NAMES } from "./windows-release-artifacts.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
 
 function read(path) {
   return readFileSync(resolve(repoRoot, path), "utf8");
-}
-
-function expectLocalMarkdownLinksToExist(path) {
-  const sourcePath = resolve(repoRoot, path);
-  const missing = [];
-
-  for (const match of read(path).matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
-    const target = match[1].split("#", 1)[0];
-    if (/^(?:https?:|mailto:)/.test(target) || target.length === 0) continue;
-    if (!existsSync(resolve(dirname(sourcePath), target))) missing.push(target);
-  }
-
-  expect(missing, `${path} has missing local Markdown links`).toEqual([]);
 }
 
 describe("Windows release configuration", () => {
@@ -134,7 +122,7 @@ describe("Windows release configuration", () => {
     expect(source).toContain("CF_HDROP contains no files");
 
     expect(fileClipboard).toContain('format: "CF_HDROP"');
-    expect(fileClipboard).toContain('["--write-file-clipboard", filePath]');
+    expect(fileClipboard).toContain('["--write-file-clipboard", ...filePaths]');
     expect(fileClipboard).not.toContain('writeBuffer("CF_HDROP"');
 
     // The same binary is already a required, packaged extraResource; the
@@ -277,7 +265,8 @@ describe("Windows release configuration", () => {
     expect(workflow).toContain("- windows-sign");
     expect(workflow).toContain("gh release create");
     expect(workflow).toContain("--verify-tag");
-    expect(workflow).toContain("--json isPrerelease");
+    expect(workflow).toContain("jq -e '.prerelease == true'");
+    expect(workflow).toContain("scripts/release/verify-published-assets.mjs");
     expect(workflow).not.toContain("WINDOWS_UNSIGNED_RELEASE");
     expect(workflow).not.toContain("WIN_CSC_LINK");
     expect(workflow).not.toContain("FFMPEG_BUILDS_PAT");
@@ -547,12 +536,9 @@ describe("Windows release configuration", () => {
       expect(windowsReadme).not.toContain(protectedDetail);
     }
 
-    for (const path of [
-      "README.md",
-      "docs/windows/README.md",
-      "docs/windows/winget/README.md",
-    ]) {
-      expectLocalMarkdownLinksToExist(path);
+    for (const path of releaseReadmes) {
+      const missing = localLinkTargets(path, read(path)).filter((target) => !existsSync(resolve(repoRoot, target)));
+      expect(missing, path + " has missing local Markdown links").toEqual([]);
     }
   });
 

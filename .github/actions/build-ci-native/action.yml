@@ -1,0 +1,32 @@
+name: Build CI native helpers
+description: Reuse a matching host MCP binary from main and build the other platform helpers.
+runs:
+  using: composite
+  steps:
+    - id: inputs
+      shell: bash
+      run: node scripts/ci/mcp-host-cache.mjs key
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      if: steps.inputs.outputs.key != ''
+      id: restore
+      with:
+        path: apps/desktop/build/mcp
+        key: ${{ steps.inputs.outputs.key }}
+    - name: Prepare native helpers
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        if [[ "$CACHE_HIT" == true ]] && node scripts/ci/mcp-host-cache.mjs verify; then
+          node scripts/check-mcp-rust-licenses.mjs --verify-cargo
+          node apps/desktop/scripts/build-native.mjs --platform-helpers-only
+        else
+          pnpm build:native
+          node scripts/ci/mcp-host-cache.mjs seal
+        fi
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.inputs.outputs.key != '' && steps.restore.outputs.cache-hit != 'true'
+      with:
+        path: apps/desktop/build/mcp
+        key: ${{ steps.inputs.outputs.key }}

@@ -135,7 +135,10 @@ import {
   registerLibraryDataHandlers,
   registerLibraryWindowHandlers
 } from "./handlers/library-handlers";
-import { registerRecordingHandlers } from "./handlers/recording-handlers";
+import {
+  registerRecordingHandlers,
+  registerVideoSaveExportHandler
+} from "./handlers/recording-handlers";
 import { registerBurstHandlers } from "./handlers/burst-handlers";
 import { registerDerivedCacheCleanupOwner } from "./handlers/derived-cache-handlers";
 import {
@@ -259,6 +262,7 @@ import {
 } from "./persistence/e2e-capture-seed";
 import { failOrphanedRunsOnBoot } from "./persistence/ai-runs-repo";
 import { migrateLegacyCaptureSources } from "./persistence/capture-source-maintenance";
+import { repairBaseSourceDriftOnBoot } from "./persistence/capture-base-source-repair";
 import { migrateLegacyRenderCache } from "./persistence/render-cache-maintenance";
 import {
   cancelScheduledRepacks,
@@ -872,7 +876,7 @@ function handlerFor(kind: HotkeyKind): () => void {
       };
     case "fullScreen":
       // Capture the display under the cursor end-to-end (no selector).
-      // Same `capture:fullScreen` verb the tray's Full Screen tile uses.
+      // Same `capture:fullScreen` verb the tray's Full screen button uses.
       return () => {
         log.info("global hotkey fired", { kind });
         void runFullScreenCapture();
@@ -887,7 +891,7 @@ function handlerFor(kind: HotkeyKind): () => void {
       };
     case "timed":
       // 5-second countdown, then the auto-mode selector. Routed through
-      // `capture:interactive` (mode `"timed"`), same as the tray tile.
+      // `capture:interactive` (mode `"timed"`), same as the tray's Timed button.
       return () => {
         triggerInteractiveCaptureFromHotkey("timed", kind);
       };
@@ -1074,7 +1078,7 @@ async function runInteractiveCapture(
 }
 
 /** Full Screen hotkey — capture the display under the cursor with no
- *  selector. Mirrors the tray's Full Screen tile (`capture:fullScreen`). */
+ *  selector. Mirrors the tray's Full screen button (`capture:fullScreen`). */
 async function runFullScreenCapture(): Promise<void> {
   const log = getMainLogger("pwrsnap:shortcut");
   const result = await bus.dispatch("capture:fullScreen", {}, { principal: "ipc" });
@@ -1087,7 +1091,7 @@ async function runFullScreenCapture(): Promise<void> {
 }
 
 /** All Screens hotkey — stitch every connected display into a single
- *  image. Mirrors the tray's All Screens tile (`capture:allScreens`,
+ *  image. Mirrors the tray's stitched All screens button (`capture:allScreens`,
  *  stitched mode). */
 async function runAllScreensCapture(): Promise<void> {
   const log = getMainLogger("pwrsnap:shortcut");
@@ -2013,6 +2017,19 @@ export function bootstrapApp(): void {
       if (orphanedRuns > 0) {
         log.info("reset orphaned enrichment runs on boot", { count: orphanedRuns });
       }
+      // Rows whose base hash no layer uses (the late-May v1→v2 sweep
+      // re-encoded some sources) can never re-extract their source, so
+      // enrichment, export and duplicate fail on them. Database only.
+      try {
+        const repairedBaseSources = repairBaseSourceDriftOnBoot();
+        if (repairedBaseSources > 0) {
+          log.info("repaired drifted base source hashes on boot", { count: repairedBaseSources });
+        }
+      } catch (cause) {
+        log.warn("base source drift repair failed; sources re-extract lazily", {
+          message: cause instanceof Error ? cause.message : String(cause)
+        });
+      }
       await migrateLegacyCaptureSources();
       markStartup("main: legacy source migration done");
       // Source migration repairs durable paths and must finish before reads.
@@ -2164,7 +2181,7 @@ export function bootstrapApp(): void {
       registerCaptureHandlers({ includeSaveAs: role === "combined" });
       registerClipboardHandlers();
       registerFloatOverHandlers();
-      registerRecordingHandlers();
+      registerRecordingHandlers({ includeSaveExport: role === "combined" });
       registerBurstHandlers();
       registerSizzleTimelineRenderHandlers();
       // Renderer-dispatchable entry into the interactive video-record
@@ -2227,7 +2244,10 @@ export function bootstrapApp(): void {
       // or organizes captures inside them — chat surfaces included.
       // Save As runs here too: the native sheet must be parented to the
       // Library BrowserWindow that initiated the bridged capture command.
-      if (role === "library") registerCaptureSaveAsHandler();
+      if (role === "library") {
+        registerCaptureSaveAsHandler();
+        registerVideoSaveExportHandler();
+      }
       registerSettingsWindowHandlers();
       registerAppWindowHandlers();
       registerDiagnosticsHandlers();

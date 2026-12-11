@@ -20,6 +20,9 @@ export function sourceReadingTests() {
     "scripts/**/*.test.mjs",
     "apps/desktop/scripts/**/*.test.mjs",
     "apps/desktop/src/**/*.test.{ts,tsx}",
+    // Seed shared disk readers too. Their importing tests have no import edge
+    // to the stylesheet or fixture read by the helper.
+    "apps/desktop/src/**/__tests__/**/*.{ts,tsx}",
     "packages/shared/src/**/*.test.ts"
   ], { cwd: root })
     .filter((file) => /["'](?:node:)?fs(?:\/promises)?["']/.test(readFileSync(resolve(root, file), "utf8")))

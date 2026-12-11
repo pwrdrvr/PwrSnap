@@ -95,7 +95,9 @@ process.exitCode = ensureElectronInstalled(process.env);
     expect(readdirSync(cache)).toEqual([key]);
     expect(readFileSync(join(cache, key, "runtime.json"), "utf8")).toBe(cacheManifest);
     expect(await inventory(join(cache, key, "dist"))).toEqual(cachedFiles);
-    expect(lstatSync(binary).ino).not.toBe(lstatSync(join(cache, key, "dist", executable)).ino);
+    // NTFS file IDs can exceed Number.MAX_SAFE_INTEGER.
+    const cachedBinary = join(cache, key, "dist", executable);
+    expect(lstatSync(binary, { bigint: true }).ino).not.toBe(lstatSync(cachedBinary, { bigint: true }).ino);
     const downloads = readFileSync(requests, "utf8").trim().split("\n").map(JSON.parse);
     expect(downloads).toHaveLength(2);
     for (const request of downloads) expect(request).toMatchObject({ version, platform: process.platform, arch: process.arch, checksums: { [`electron-v${version}-${process.platform}-${process.arch}.zip`]: checksum } });
@@ -119,12 +121,12 @@ process.exitCode = ensureElectronInstalled(process.env);
     // A healthy install still returns immediately, even with no ZIP available.
     rmSync(zip);
     const requestLog = readFileSync(requests, "utf8");
-    const inode = lstatSync(binary).ino;
+    const inode = lstatSync(binary, { bigint: true }).ino;
     const healthy = spawnSync(process.execPath, [runner], { env, encoding: "utf8" });
     expect(healthy.status, healthy.stderr).toBe(0);
     expect(healthy.stderr).toBe("");
     expect(readFileSync(requests, "utf8")).toBe(requestLog);
-    expect(lstatSync(binary).ino).toBe(inode);
+    expect(lstatSync(binary, { bigint: true }).ino).toBe(inode);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

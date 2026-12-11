@@ -67,7 +67,14 @@ import {
 } from "./adapter";
 import type { Capture } from "./captures";
 import { APP_INFO, PROJECT_APP_KEY, groupByDay } from "./captures";
-import { DetailRail } from "./DetailRail";
+import { DetailRail, type DetailRailGroupProps } from "./DetailRail";
+import { GroupFilmstrip } from "./GroupFilmstrip";
+import {
+  createLibraryGroupActions,
+  isCollapsedGroupRecord,
+  preserveRetainedSetSummary,
+  useSelectedCaptureGroup
+} from "./useCaptureSet";
 import { ContextMenuChoiceRow, ContextSubmenuRow } from "./ContextSubmenu";
 import {
   captureEditSummaryFor,
@@ -171,6 +178,14 @@ import {
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import { isPrimaryAccel } from "../shared/keyboard";
 import { useSurfaceCopyShortcuts } from "../shared/useSurfaceCopyShortcuts";
+import { useOptionalVideoRenderQueue } from "../shared/VideoRenderQueueContext";
+import {
+  resolveVideoExportCardMeta,
+  videoCaptureLabel,
+  videoHasActivePresenter,
+  videoPresenterRevision
+} from "../shared/video-export-card-mode";
+import { videoSegmentsDepKey } from "../shared/video-range";
 import { AiConsentDialog } from "../shared/AiConsentDialog";
 import { enrichmentBackendLabel } from "../shared/CodexStatusPill";
 import { isEnrichmentProviderAvailable } from "../shared/enrichment-provider-availability";
@@ -350,6 +365,8 @@ type CaptureContextMenuState = {
   recordId: string;
   isVideo: boolean;
   isTrashed: boolean;
+  setId: string | null;
+  setCount: number;
   /** What a with-edits copy would carry. `null` = unknown, so the
    *  duplicate rows offer the choice rather than guess. */
   editSummary: CaptureEditSummary | null;
@@ -535,6 +552,73 @@ function CellThumb({
         </span>
         <span className="psl__cell-project-meta">
           {sceneCount === 0 ? "empty" : `${sceneCount} · ${durLabel}`}
+        </span>
+      </div>
+    );
+  }
+  if (record !== null && isCollapsedGroupRecord(record)) {
+    const previews =
+      record.set_preview !== undefined && record.set_preview.length > 0
+        ? record.set_preview
+        : [{ id: record.id, edits_version: record.edits_version, kind: record.kind }];
+    const cover = previews[0]!;
+    const backCards = previews.slice(1, 3);
+    return (
+      <div className="psl__cell-stack" data-set-count={record.set_count}>
+        {backCards.map((item, idx) => (
+          <span
+            key={item.id}
+            className={`psl__cell-stack-back psl__cell-stack-back--${idx + 1}`}
+            aria-hidden="true"
+          >
+            {item.kind === "image" ? (
+              <img
+                src={cacheUrl(item.id, Math.min(width, 200), "webp", item.edits_version)}
+                alt=""
+                loading="lazy"
+                decoding="async"
+              />
+            ) : null}
+          </span>
+        ))}
+        <span className="psl__cell-stack-front">
+          {cover.kind === "video" ? (
+            <PreviewVideoThumb src={captureSrcUrl(cover.id)} showPlayButton />
+          ) : (
+            <img
+              src={cacheUrl(cover.id, width, "webp", cover.edits_version)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+                display: "block"
+              }}
+            />
+          )}
+        </span>
+        <span
+          className="psl__cell-set-badge"
+          data-testid="cell-set-badge"
+          aria-label={`Group of ${record.set_count} captures`}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="8" y="8" width="12" height="12" rx="2" />
+            <path d="M4 16V6a2 2 0 0 1 2-2h10" />
+          </svg>
+          {record.set_count}
         </span>
       </div>
     );
@@ -1844,8 +1928,9 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             changed = true;
             continue;
           }
-          next.push(replacement);
-          if (replacement !== record) changed = true;
+          const preserved = preserveRetainedSetSummary(record, replacement);
+          next.push(preserved);
+          if (preserved !== record) changed = true;
         }
         return changed ? next : prev;
       });
@@ -1943,6 +2028,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         const result: Result<Res<"library:list">, PwrSnapError> = await dispatch("library:list", {
           limit: 200,
           includeDeleted: false,
+          collapseSets: true,
           ...bundleFilter,
           ...(cursor === null ? {} : { cursor })
         });
@@ -2513,6 +2599,34 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     );
   }, [isTrashView, recordsForDisplay, selectedRecordId, universeRecords]);
 
+  // Active collapsed group (`set_id`) when the selected timeline item has 2+
+  // live members. `activeSetMemberId` tracks which member is currently on the
+  // Stage / in the inspector while `view.selectedRecordId` stays anchored to
+  // the collapsed card on the main timeline.
+  const showInfoTabs = useCallback(() => {
+    setGridActiveTab("info");
+    setRightActiveTab("info");
+  }, []);
+  const {
+    selectedSetId,
+    setActiveSetMemberId,
+    captureSetMembersRef,
+    activeSetMemberIdRef,
+    activeGroupMembers,
+    activeGroupMemberRecord,
+    stageRecord,
+    handleCartSavedAsGroup,
+    runLatestTimelineJump
+  } = useSelectedCaptureGroup(
+    selectedRecord,
+    recordsRef,
+    viewRef,
+    viewDispatch,
+    showInfoTabs,
+    refreshLibrary,
+    retainOpenedRecord
+  );
+
   // ── Video trim range: ONE source of truth for the whole window ──────
   //
   // The stage's timeline and the rail's export cards must agree on the
@@ -2528,17 +2642,17 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // float-over already does this correctly with its own single hook
   // instance — see FloatOver.tsx.
   const selectedVideo =
-    selectedRecord !== null &&
-    selectedRecord.kind === "video" &&
-    selectedRecord.video !== null &&
-    selectedRecord.video !== undefined
-      ? selectedRecord.video
+    stageRecord !== null &&
+    stageRecord.kind === "video" &&
+    stageRecord.video !== null &&
+    stageRecord.video !== undefined
+      ? stageRecord.video
       : null;
   // Unconditional hook call (rules of hooks). `captureId: null` when
   // the selection isn't a video parks the hook: no persist timers, no
   // dispatches.
   const videoTrim = useVideoTrimRange({
-    captureId: selectedVideo === null ? null : selectedRecord!.id,
+    captureId: selectedVideo === null ? null : stageRecord!.id,
     durationSec: selectedVideo?.durationSec ?? 0,
     persistedRange: selectedVideo?.defaultRange ?? null,
     // The stage edits cuts, and an agent's cut (MCP or chat) arrives
@@ -2763,7 +2877,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // switches. Use the selected record id, sentinel-guarded so the hook
   // is stable when nothing is selected (grid mode).
   const liftedToolState = useEditorToolState({
-    captureId: selectedRecordId ?? "__library_no_capture__"
+    captureId: stageRecord?.id ?? "__library_no_capture__"
   });
   const tool = liftedToolState.activeTool;
   const setTool = liftedToolState.setActiveTool;
@@ -3150,11 +3264,25 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   }, [currentHistoryLocation, ensureRecordTypeVisible, retainOpenedRecord]);
   useEffect(() => {
     if (pendingOpen === null) return;
-    const record = liveRecords.find((r) => r.id === pendingOpen.captureId);
+    let record = liveRecords.find((r) => r.id === pendingOpen.captureId);
+    let memberToFocus: string | null = null;
+    if (record === undefined) {
+      const opened = openedRecords.find((r) => r.id === pendingOpen.captureId);
+      if (opened?.set_id != null) {
+        const rep = liveRecords.find((r) => r.set_id === opened.set_id);
+        if (rep !== undefined) {
+          record = rep;
+          memberToFocus = opened.id;
+        }
+      }
+    }
     // Wait until the record lands in the live list or the byId
     // fallback above has supplemented the list.
     if (record === undefined) return;
     setPendingOpen(null);
+    if (memberToFocus !== null) {
+      setActiveSetMemberId(memberToFocus);
+    }
     const nextView: LibraryView = {
       kind: "focus",
       selectedRecordId: record.id,
@@ -3177,7 +3305,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     gridReturnScrollTopRef.current = pendingOpen.scrollTop;
     viewRef.current = nextView;
     setView(nextView);
-  }, [liveRecords, pendingOpen]);
+  }, [liveRecords, openedRecords, pendingOpen]);
 
   // Filter-change-while-Focus bail: when the active filter changes and the
   // current selection is no longer in the visible set, the reducer
@@ -3231,7 +3359,8 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // hotkeys, Esc-to-cancel-draft).
   const prevRecordIdRef = useRef(prevRecordId);
   const nextRecordIdRef = useRef(nextRecordId);
-  const selectedRecordRef = useRef(selectedRecord);
+  const stageRecordRef = useRef(stageRecord);
+  stageRecordRef.current = stageRecord;
   // Day-grouped visible record ids + cells-per-row, read by the grid
   // arrow-key navigation in the keydown handler (refs so the single
   // listener never goes stale). The day grouping is what makes ↑/↓
@@ -3252,15 +3381,40 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   useEffect(() => {
     nextRecordIdRef.current = nextRecordId;
   }, [nextRecordId]);
+  const renderQueue = useOptionalVideoRenderQueue();
+  const renderQueueRef = useRef(renderQueue);
+  renderQueueRef.current = renderQueue;
+  const videoShortcutGenRef = useRef(0);
+  const activeVideoShortcutRunIdRef = useRef<string | null>(null);
+  const selectedVideoId = stageRecord?.kind === "video" ? stageRecord.id : null;
+  const videoTrimRangeDep =
+    videoTrim.range === null ? "" : `${videoTrim.range.start}|${videoTrim.range.end}`;
+  const videoTrimSegmentsDep = videoSegmentsDepKey(videoTrim.exportSegments);
   useEffect(() => {
-    selectedRecordRef.current = selectedRecord;
-  }, [selectedRecord]);
+    const cancelInFlightShortcut = (): void => {
+      videoShortcutGenRef.current += 1;
+      if (activeVideoShortcutRunIdRef.current !== null) {
+        const staleRunId = activeVideoShortcutRunIdRef.current;
+        activeVideoShortcutRunIdRef.current = null;
+        void dispatch("video:cancelExport", { runId: staleRunId }).catch(() => undefined);
+      }
+    };
+    cancelInFlightShortcut();
+    const offSettings = subscribe(EVENT_CHANNELS.settingsChanged, () => {
+      cancelInFlightShortcut();
+    });
+    return () => {
+      offSettings();
+      cancelInFlightShortcut();
+    };
+  }, [selectedVideoId, videoTrimRangeDep, videoTrimSegmentsDep]);
+
   useSurfaceCopyShortcuts({
-    assetKind: selectedRecord?.kind ?? null,
-    enabled: view.kind === "grid" && selectedRecord !== null,
+    assetKind: stageRecord?.kind ?? null,
+    enabled: view.kind === "grid" && stageRecord !== null,
     platform: shortcutPlatform,
     onShortcut: (shortcut) => {
-      const record = selectedRecordRef.current;
+      const record = stageRecordRef.current;
       if (record === null) return;
       if (shortcut.kind === "image") {
         if (record.kind !== "image") return;
@@ -3271,17 +3425,150 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         }));
         return;
       }
-      if (record.kind !== "video") return;
-      // No `audio`: main fills it from the saved MP4 audio preference —
-      // the same value the grid palette's MP4 toggles write — so ⌘4–⌘6
-      // cannot ship a track the grid shows as off.
-      void dispatch("clipboard:copyVideoFile", {
-        captureId: record.id,
-        format: shortcut.format,
-        preset: shortcut.preset,
-        range: videoTrimRangeRef.current,
-        segments: videoTrimSegmentsRef.current
-      });
+      if (record.kind !== "video" || !record.video) return;
+      const liveRange = videoTrimRangeRef.current ?? record.video.defaultRange;
+      const liveSegments = videoTrimSegmentsRef.current;
+      const gen = ++videoShortcutGenRef.current;
+      if (activeVideoShortcutRunIdRef.current !== null) {
+        const priorRunId = activeVideoShortcutRunIdRef.current;
+        activeVideoShortcutRunIdRef.current = null;
+        void dispatch("video:cancelExport", { runId: priorRunId }).catch(() => undefined);
+      }
+      const presenterRevision = videoPresenterRevision(record.video);
+      const captureLabel = videoCaptureLabel(record);
+      const videoMeta = record.video;
+
+      void (async () => {
+        // Fast SQLite + stat check (never runs FFmpeg) so exact cache hits
+        // stay immediate and uncached slow renders route to the Render Queue
+        // instead of writing to the clipboard long after the keystroke.
+        let matchedMetric:
+          | {
+              dim: string;
+              bytes: string;
+              exact: boolean;
+              cacheKey?: string | undefined;
+              estimatedRenderMs?: number | undefined;
+              requiresExplicitRender?: boolean | undefined;
+              resolvedAudio?: { includeMicrophone: boolean; includeSystemAudio: boolean } | undefined;
+            }
+          | undefined;
+        let resolvedMp4Audio:
+          | { includeMicrophone: boolean; includeSystemAudio: boolean }
+          | undefined;
+        try {
+          const metricsRes = await dispatch("video:presetMetrics", {
+            captureId: record.id,
+            ...(liveRange === undefined ? {} : { range: { ...liveRange } }),
+            ...(liveSegments === undefined
+              ? {}
+              : { segments: liveSegments.map((s) => ({ ...s })) })
+          });
+          if (videoShortcutGenRef.current !== gen) return;
+          if (metricsRes.ok) {
+            if (shortcut.format === "mp4") {
+              resolvedMp4Audio =
+                metricsRes.value.mp4Audio !== undefined
+                  ? { ...metricsRes.value.mp4Audio }
+                  : !videoMeta.hasMicrophoneAudio && !videoMeta.hasSystemAudio
+                    ? { includeMicrophone: false, includeSystemAudio: false }
+                    : undefined;
+            }
+            const hit = metricsRes.value.metrics.find(
+              (m) => m.format === shortcut.format && m.preset === shortcut.preset
+            );
+            if (hit !== undefined) {
+              matchedMetric = {
+                dim: `${hit.widthPx} × ${hit.heightPx}`,
+                bytes: "",
+                exact: hit.fromCache,
+                cacheKey: hit.cacheKey,
+                estimatedRenderMs: hit.estimatedRenderMs,
+                requiresExplicitRender: hit.requiresExplicitRender,
+                ...(resolvedMp4Audio === undefined ? {} : { resolvedAudio: resolvedMp4Audio })
+              };
+            }
+          }
+        } catch {
+          if (videoShortcutGenRef.current !== gen) return;
+        }
+
+        const resolved = resolveVideoExportCardMeta(
+          {
+            captureId: record.id,
+            captureLabel,
+            sourceWidthPx: record.width_px,
+            sourceHeightPx: record.height_px,
+            durationSec: videoMeta.durationSec,
+            range: liveRange,
+            segments: liveSegments,
+            ...(resolvedMp4Audio === undefined ? {} : { audio: resolvedMp4Audio }),
+            hasRecordedAudio: videoMeta.hasMicrophoneAudio || videoMeta.hasSystemAudio,
+            recordedAudio: {
+              microphone: videoMeta.hasMicrophoneAudio,
+              systemAudio: videoMeta.hasSystemAudio
+            },
+            hasPresenter: videoHasActivePresenter(videoMeta),
+            presenterRevision
+          },
+          shortcut.format,
+          shortcut.preset,
+          matchedMetric
+        );
+
+        if (resolved.mode === "render-first") {
+          renderQueueRef.current?.enqueueRender({
+            coords: resolved.coords,
+            cacheKey: resolved.cacheKey,
+            presenterRevision,
+            captureLabel,
+            detail: resolved.detail,
+            excludedAudio: resolved.excludedAudio
+          });
+          return;
+        }
+
+        const requestCoords = {
+          captureId: resolved.coords.captureId,
+          format: resolved.coords.format,
+          preset: resolved.coords.preset,
+          ...(resolved.coords.range === undefined ? {} : { range: { ...resolved.coords.range } }),
+          ...(resolved.coords.segments === undefined
+            ? {}
+            : { segments: resolved.coords.segments.map((s) => ({ ...s })) }),
+          ...(resolved.coords.audio === undefined ? {} : { audio: { ...resolved.coords.audio } })
+        };
+
+        if (resolved.mode === "cached") {
+          await dispatch("clipboard:copyVideoFile", {
+            ...requestCoords,
+            cacheOnly: true,
+            ...(resolved.cacheKey === null ? {} : { expectedCacheKey: resolved.cacheKey })
+          });
+          return;
+        }
+
+        // Quick uncached clip (<= ~1 s): run-scoped encode so switching capture,
+        // edit, or audio preference cancels before touching the clipboard.
+        const runId = globalThis.crypto.randomUUID();
+        activeVideoShortcutRunIdRef.current = runId;
+        const exported = await dispatch("video:export", {
+          ...requestCoords,
+          runId
+        });
+        if (activeVideoShortcutRunIdRef.current === runId) {
+          activeVideoShortcutRunIdRef.current = null;
+        }
+        if (videoShortcutGenRef.current !== gen || !exported.ok) return;
+        const exportedCacheKey = (exported.value as { cacheKey?: string } | undefined)?.cacheKey;
+        await dispatch("clipboard:copyVideoFile", {
+          ...requestCoords,
+          cacheOnly: true,
+          ...(exportedCacheKey === undefined
+            ? {}
+            : { expectedCacheKey: exportedCacheKey })
+        });
+      })();
     }
   });
   useEffect(() => {
@@ -3317,48 +3604,98 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     });
   }, []);
 
-  const jumpToCapture = useCallback((captureId: string): void => {
-    const cur = viewRef.current;
-    if (cur.kind === "focus") {
-      viewDispatch({ type: "CLOSE_FOCUS" });
-    } else if (cur.kind === "reel") {
-      viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
-    }
-    if (!dayIdGroupsRef.current.flat().includes(captureId)) {
-      activeFilterRef.current = initialLibraryFilter;
-      setActiveFilter(initialLibraryFilter);
-      setSearchQuery("");
-    }
-    // Keep the rail on Cart — you clicked a cart item to find it, not to
-    // inspect it. (Set synchronously with the selection so the inspector
-    // doesn't flip to Info for a frame.)
-    setGridActiveTab("cart");
-    viewDispatch({ type: "SELECT_IN_GRID", recordId: captureId }, { history: "replace" });
-    cartJumpTargetRef.current = captureId;
-  }, [viewDispatch]);
-
-  // Family tab ▸ a member. Fetched by id because the member may be far
-  // outside the loaded keyset window (an original from last month); the
-  // record is retained so the universe holds it, then selected in place —
-  // the grid scrolls to it, Focus/Reel switch to it.
-  const selectFamilyMember = useCallback(
+  const jumpToCapture = useCallback(
     (captureId: string): void => {
-      void (async () => {
-        const result = await dispatch("library:byId", { id: captureId });
-        if (!result.ok || result.value === null || result.value.deleted_at !== null) return;
-        retainOpenedRecord(result.value);
-        if (!dayIdGroupsRef.current.flat().includes(captureId) && familyFilterIdRef.current === null) {
+      const cur = viewRef.current;
+      if (cur.kind === "focus") {
+        viewDispatch({ type: "CLOSE_FOCUS" });
+      } else if (cur.kind === "reel") {
+        viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
+      }
+      setGridActiveTab("cart");
+      void runLatestTimelineJump(captureId, (target) => {
+        if (!dayIdGroupsRef.current.flat().includes(target.timelineId)) {
           activeFilterRef.current = initialLibraryFilter;
           setActiveFilter(initialLibraryFilter);
           setSearchQuery("");
         }
+        // Keep the rail on Cart — you clicked a cart item to find it, not to
+        // inspect it. (Set synchronously with the selection so the inspector
+        // doesn't flip to Info for a frame.)
+        setGridActiveTab("cart");
+        if (target.memberId !== null) {
+          setActiveSetMemberId(target.memberId);
+        }
+        viewDispatch(
+          { type: "SELECT_IN_GRID", recordId: target.timelineId },
+          { history: "replace" }
+        );
+        cartJumpTargetRef.current = target.timelineId;
+      });
+    },
+    [runLatestTimelineJump, setActiveSetMemberId, viewDispatch]
+  );
+
+  // Family tab ▸ a member. Fetched by id because the member may be far
+  // outside the loaded keyset window (an original from last month) or
+  // collapsed inside a group; resolved to its timeline card and retained
+  // so the universe holds it, then selected in place.
+  const selectFamilyMember = useCallback(
+    (captureId: string): void => {
+      void runLatestTimelineJump(captureId, (target) => {
+        if (
+          !dayIdGroupsRef.current.flat().includes(target.timelineId) &&
+          familyFilterIdRef.current === null
+        ) {
+          activeFilterRef.current = initialLibraryFilter;
+          setActiveFilter(initialLibraryFilter);
+          setSearchQuery("");
+        }
+        if (target.memberId !== null) {
+          setActiveSetMemberId(target.memberId);
+        }
         if (viewRef.current.kind === "grid") {
           setGridActiveTab("family");
-          viewDispatch({ type: "SELECT_IN_GRID", recordId: captureId }, { history: "replace" });
-          cartJumpTargetRef.current = captureId;
+          viewDispatch(
+            { type: "SELECT_IN_GRID", recordId: target.timelineId },
+            { history: "replace" }
+          );
+          cartJumpTargetRef.current = target.timelineId;
         } else {
-          viewDispatch({ type: "NAVIGATE", recordId: captureId });
+          viewDispatch({ type: "NAVIGATE", recordId: target.timelineId });
         }
+      });
+    },
+    [runLatestTimelineJump, setActiveSetMemberId, viewDispatch]
+  );
+
+  // A snap the AI re-run lists as failed: show it in the grid, selected,
+  // with the Info tab open (where its AI status lives). Fetched by id
+  // because it may be far outside the loaded window.
+  const showRepairFailure = useCallback(
+    (captureId: string): void => {
+      void (async () => {
+        const result = await dispatch("library:byId", { id: captureId });
+        // A snap that is gone or in the Trash leaves the dialog open,
+        // rather than closing it onto nothing.
+        if (!result.ok || result.value === null || result.value.deleted_at !== null) return;
+        setEnrichmentRepair(null);
+        retainOpenedRecord(result.value);
+        const cur = viewRef.current;
+        if (cur.kind === "focus") {
+          viewDispatch({ type: "CLOSE_FOCUS" });
+        } else if (cur.kind === "reel") {
+          viewDispatch({ type: "TOGGLE_VIEW", to: "grid", fallbackId: null });
+        }
+        if (!dayIdGroupsRef.current.flat().includes(captureId)) {
+          activeFilterRef.current = initialLibraryFilter;
+          setActiveFilter(initialLibraryFilter);
+          setSearchQuery("");
+          setFamilyFilterId(null);
+        }
+        setGridActiveTab("info");
+        viewDispatch({ type: "SELECT_IN_GRID", recordId: captureId }, { history: "replace" });
+        cartJumpTargetRef.current = captureId;
       })();
     },
     [retainOpenedRecord, viewDispatch]
@@ -3692,11 +4029,14 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
       CAPTURE_CONTEXT_MENU_WIDTH,
       captureContextMenuHeight(rows)
     );
+    const isGroup = isCollapsedGroupRecord(record);
     const menu = {
       capture: c,
       recordId: record.id,
       isVideo,
       isTrashed: isTrashView,
+      setId: isGroup ? record.set_id : null,
+      setCount: isGroup ? record.set_count : 0,
       ...position
     };
     const seq = ++captureContextMenuSeqRef.current;
@@ -3939,9 +4279,33 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     );
   }
 
+  const { trashGroupById, trashSetMemberById, removeSetMemberById, ungroupSetById } =
+    createLibraryGroupActions({
+      captureSetMembersRef,
+      activeSetMemberIdRef,
+      setActiveSetMemberId,
+      visibleRecordsRef,
+      viewRef,
+      viewDispatch,
+      refreshLibrary,
+      retainOpenedRecord,
+      runExclusiveCaptureMutation,
+      holdMutationRecords,
+      releaseMutationRecords,
+      mutateCaptures,
+      navigateAfterSuccessfulDeletes,
+      recordSuccessfulDelete,
+      mutationFailureMessage,
+      setActionError
+    });
+
   function trashCapture(captureId: number): void {
     const record = fixtureBacking.recordFor(captureId);
     if (record === null) return;
+    if (isCollapsedGroupRecord(record)) {
+      trashGroupById(record.set_id, record.id);
+      return;
+    }
     deleteCaptureById(record.id);
   }
 
@@ -3959,7 +4323,12 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
    * neither door can skip the friction the other enforces.
    */
   function trashCaptureConfirmed(captureId: number): void {
-    if (confirmBeforeTrash && !window.confirm("Move this capture to Trash? You can undo this.")) {
+    const record = fixtureBacking.recordFor(captureId);
+    const confirmCopy =
+      record !== null && isCollapsedGroupRecord(record)
+        ? `Move group of ${record.set_count} captures to Trash? All ${record.set_count} captures can be restored with Undo.`
+        : "Move this capture to Trash? You can undo this.";
+    if (confirmBeforeTrash && !window.confirm(confirmCopy)) {
       return;
     }
     trashCapture(captureId);
@@ -5219,9 +5588,9 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
             />
           </SurfaceVisibleContext.Provider>
         </div>
-        {showGridCopyPalette && selectedRecord !== null ? (
+        {showGridCopyPalette && stageRecord !== null ? (
           <GridCopyPalette
-            record={selectedRecord}
+            record={stageRecord}
             copyPulses={copyPulses}
             onLocate={revealCapture}
             shortcutPlatform={shortcutPlatform}
@@ -5281,6 +5650,11 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
               void dispatch("cart:toggle", { captureId: captureContextMenu.recordId });
             }}
             onTrash={() => trashCaptureConfirmed(captureContextMenu.capture.id)}
+            onUngroup={
+              captureContextMenu.setId !== null
+                ? () => ungroupSetById(captureContextMenu.setId!)
+                : undefined
+            }
             onRestore={() => restoreCaptureById(captureContextMenu.recordId)}
             onPurge={() => purgeCaptureById(captureContextMenu.recordId)}
           />
@@ -5307,10 +5681,10 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           union ensures selectedRecord is non-null at this point
           because focus + reel both require a non-null
           selectedRecordId in the type. */}
-      {(view.kind === "focus" || view.kind === "reel") && selectedRecord !== null && (
+      {(view.kind === "focus" || view.kind === "reel") && stageRecord !== null && (
         <Stage
           view={view}
-          record={selectedRecord}
+          record={stageRecord}
           dismissible={view.kind === "focus"}
           dispatch={viewDispatch}
           prevRecordId={prevRecordId}
@@ -5325,6 +5699,21 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           onLayersApi={setLayersApi}
           selectedLayerIds={selectedLayerIds}
           layersApi={layersApi}
+          {...(activeGroupMembers !== null && activeGroupMemberRecord !== null
+            ? {
+                belowStageSlot: (
+                  <GroupFilmstrip
+                    members={activeGroupMembers}
+                    activeMemberId={activeGroupMemberRecord.id}
+                    onSelectMember={setActiveSetMemberId}
+                    onRemoveFromGroup={removeSetMemberById}
+                    onTrashMember={trashSetMemberById}
+                    confirmBeforeTrash={confirmBeforeTrash}
+                    onDontAskAgainTrash={suppressTrashConfirm}
+                  />
+                )
+              }
+            : {})}
           {...(view.kind === "reel"
             ? {
                 aboveStageSlot: (
@@ -5369,14 +5758,17 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
                                     fixtureBacking.recordById(coverCaptureId);
                               const recordId = record?.id ?? null;
                               const isSelected = recordId === selectedRecordId;
+                              const isGroupFrame = isCollapsedGroupRecord(record);
                               return (
                                 <button
                                   key={c.id}
                                   data-frame-id={recordId ?? ""}
+                                  data-set-id={isGroupFrame ? record.set_id : undefined}
                                   className={
                                     "psl__frame" +
                                     (isSelected ? " is-selected" : "") +
-                                    (c.hasAlpha ? " psl__frame--alpha" : "")
+                                    (c.hasAlpha ? " psl__frame--alpha" : "") +
+                                    (isGroupFrame ? " psl__frame--group" : "")
                                   }
                                   onClick={() => onSelectFrame(c)}
                                   onFocus={revealKeyboardFocusedFrame}
@@ -5422,8 +5814,16 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
                                       </span>
                                     ) : (
                                       <DeleteConfirm
-                                        message="Move to Trash?"
-                                        detail="You can undo this."
+                                        message={
+                                          isGroupFrame
+                                            ? `Move group of ${record.set_count} captures to Trash?`
+                                            : "Move to Trash?"
+                                        }
+                                        detail={
+                                          isGroupFrame
+                                            ? `All ${record.set_count} captures can be restored with Undo.`
+                                            : "You can undo this."
+                                        }
                                         placement="left"
                                         enabled={confirmBeforeTrash}
                                         onDontAskAgain={suppressTrashConfirm}
@@ -5434,8 +5834,8 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
                                             role="button"
                                             tabIndex={-1}
                                             className="psl__frame-trash"
-                                            data-tip="Move to Trash"
-                                            aria-label="Move to Trash"
+                                            data-tip={isGroupFrame ? "Move group to Trash" : "Move to Trash"}
+                                            aria-label={isGroupFrame ? "Move group to Trash" : "Move to Trash"}
                                             {...trigger}
                                           >
                                             <PsIcon name="trash" size={12} line={1.2} />
@@ -5465,7 +5865,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
       {railShowing ? (
         <DetailRail
           view={view}
-          record={selectedRecord}
+          record={stageRecord}
           // The LIVE trim range, not the persisted one — see the
           // `videoTrim` comment above. Null when the selection isn't a
           // video (the rail's video branch is inert then anyway).
@@ -5481,13 +5881,18 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           onPinChange={setRightPinned}
           activeTab={rightActiveTab}
           onActiveTabChange={setRightActiveTab}
-          onTrash={deleteCaptureById}
+          onTrash={
+            activeGroupMembers !== null
+              ? trashSetMemberById
+              : deleteCaptureById
+          }
           onRestore={restoreCaptureById}
           onPurge={purgeCaptureById}
           confirmBeforeTrash={confirmBeforeTrash}
           onDontAskAgainTrash={suppressTrashConfirm}
           onCartJumpTo={jumpToCapture}
           onCartTrashAll={trashCartCaptures}
+          onCartSavedAsGroup={handleCartSavedAsGroup}
           gridActiveTab={gridActiveTab}
           onGridActiveTabChange={setGridActiveTab}
           selectedLayerIds={selectedLayerIds}
@@ -5502,6 +5907,35 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           onDuplicate={(record, request) => {
             void duplicateRecord(record, request);
           }}
+          group={
+            selectedSetId !== null &&
+            activeGroupMembers !== null &&
+            activeGroupMemberRecord !== null
+              ? ({
+                  setId: selectedSetId,
+                  members: activeGroupMembers,
+                  activeMemberId: activeGroupMemberRecord.id,
+                  onSelectMember: setActiveSetMemberId,
+                  onOpenMember: (memberId) => {
+                    setActiveSetMemberId(memberId);
+                    if (view.kind === "grid" && selectedRecord !== null) {
+                      viewDispatch({
+                        type: "OPEN_FOCUS",
+                        recordId: selectedRecord.id,
+                        returnAnchor: {
+                          scrollTop: gridScrollRef.current?.scrollTop ?? 0,
+                          cellId: selectedRecord.id
+                        }
+                      });
+                    }
+                  },
+                  onRemoveMember: removeSetMemberById,
+                  onTrashMember: trashSetMemberById,
+                  onTrashGroup: () => trashGroupById(selectedSetId, selectedRecord?.id),
+                  onUngroup: () => ungroupSetById(selectedSetId)
+                } satisfies DetailRailGroupProps)
+              : null
+          }
         />
       ) : null}
 
@@ -5542,6 +5976,7 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
           altModifierLabel={altModifierLabel}
           onJobChange={setEnrichmentRepairJob}
           onEnableAi={toggleAiEnabled}
+          onShowCapture={showRepairFailure}
           onClose={() => setEnrichmentRepair(null)}
         />
       ) : enrichmentRepairJob !== null ? (
@@ -6142,6 +6577,7 @@ function LibraryCaptureContextMenu({
   onReveal,
   onToggleCart,
   onTrash,
+  onUngroup,
   onRestore,
   onPurge
 }: {
@@ -6155,6 +6591,7 @@ function LibraryCaptureContextMenu({
   onReveal: () => void;
   onToggleCart: () => void;
   onTrash: () => void;
+  onUngroup?: (() => void) | undefined;
   onRestore: () => void;
   onPurge: () => void;
 }) {
@@ -6339,13 +6776,23 @@ function LibraryCaptureContextMenu({
             {inCart ? "Remove from Cart" : "Add to Cart"}
           </button>
           <div className="psl__context-menu-sep" role="separator" />
+          {menu.setId !== null && onUngroup !== undefined ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="psl__context-menu-row"
+              onClick={run(onUngroup)}
+            >
+              {`Ungroup (${menu.setCount} snaps)`}
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"
             className="psl__context-menu-row is-danger"
             onClick={run(onTrash)}
           >
-            Move to Trash
+            {menu.setId !== null ? `Move Group to Trash (${menu.setCount})` : "Move to Trash"}
           </button>
         </>
       )}
@@ -6857,15 +7304,18 @@ function CellRow({
         // ring is applied via CSS `:has(.psl__cell-cart.is-checked)`
         // so the cell wrapper doesn't need React-level membership.
         const cartEligible = record !== null && !isProject && !isTrashView;
+        const isGroupCell = isCollapsedGroupRecord(record);
         return (
           <div
             key={c.id}
             className={
               "psl__cell" +
               (record?.id === selectedRecordId ? " is-selected" : "") +
-              (isProject ? " psl__cell--project" : "")
+              (isProject ? " psl__cell--project" : "") +
+              (isGroupCell ? " psl__cell--group" : "")
             }
             data-cell-id={record?.id ?? ""}
+            data-set-id={isGroupCell ? record.set_id : undefined}
             onClick={() => onSelectCell(c, "click")}
             onDoubleClick={() => onSelectCell(c, "dblclick")}
             onContextMenu={(event) => {
@@ -6972,8 +7422,16 @@ function CellRow({
                     </>
                   ) : (
                     <DeleteConfirm
-                      message="Move to Trash?"
-                      detail="You can undo this."
+                      message={
+                        isGroupCell
+                          ? `Move group of ${record.set_count} captures to Trash?`
+                          : "Move to Trash?"
+                      }
+                      detail={
+                        isGroupCell
+                          ? `All ${record.set_count} captures can be restored with Undo.`
+                          : "You can undo this."
+                      }
                       placement="left"
                       enabled={confirmBeforeTrash}
                       onDontAskAgain={onDontAskAgainTrash}
@@ -6983,8 +7441,8 @@ function CellRow({
                         <button
                           type="button"
                           className="psl__cell-trash"
-                          data-tip="Move to Trash"
-                          aria-label="Move to Trash"
+                          data-tip={isGroupCell ? "Move group to Trash" : "Move to Trash"}
+                          aria-label={isGroupCell ? "Move group to Trash" : "Move to Trash"}
                           {...trigger}
                         >
                           <PsIcon name="trash" size={16} line={1.5} />

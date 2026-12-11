@@ -14,11 +14,13 @@ import { APPLE_FM_SETTINGS_SUB, type AppleFmStatus, type AppleFmTestResult } fro
 
 import type { BundleLayerNode } from "./bundle-manifest-schema-v2";
 import type { CaptureDuplicateJob, CaptureEditSummary } from "./capture-duplicate";
+import type { ContactSheetLayout, ContactSheetSize } from "./contact-sheet";
 import type { CaptureEnrichment, AiRunStatus } from "./ai-enrichment-schemas";
 import type { AiEnrichmentRateLimit } from "./ai-enrichment-rate-limit";
 import type { SizzleTimeline, SizzleTimelineInput, SizzleAsset } from "./sizzle-timeline";
 import type { SizzleNarrationCueInput } from "./sizzle-narration-alignment";
 import type { SizzleLaunchTemplateInput } from "./sizzle-launch-template";
+import type { VideoFillerAnalysisResult } from "./video-fillers";
 
 export type CaptureInvocationOrigin =
   | "global_hotkey.quick_capture"
@@ -138,12 +140,40 @@ export type CaptureRecord = {
   family_id?: string | null;
   duplicated_from?: string | null;
   /**
+   * Library group / capture set membership (migration 0040).
+   * Captures created together (Burst Review "Keep as group", Multi-pick
+   * Separate, or Cart "Save as group") share one opaque `set_id` and carry
+   * their 0-based order in `set_index`. Non-FK: trashing or purging one
+   * member leaves the others intact. Optional so hand-built records may omit
+   * them; every repo read fills both.
+   */
+  set_id?: string | null;
+  set_index?: number | null;
+  /**
+   * Populated on the representative row of a collapsed live group (2+ live
+   * members) when `library:list` is called with `collapseSets: true`. Absent
+   * on standalone captures and unwrapped single-member sets.
+   */
+  set_count?: number | undefined;
+  /**
+   * Ordered preview descriptors (up to 3, in `set_index` order) for stacked
+   * group cards in Library Grid & Reel when `set_count >= 2`.
+   */
+  set_preview?: CaptureSetPreviewItem[] | undefined;
+  /**
    * Set for `kind === "video"` rows. Carries duration, audio-track
    * availability, default range, and preview asset path so the
    * float-over and Library can render without a second round-trip.
    * Null for images.
    */
   video?: VideoCaptureMetadata | null;
+};
+
+/** One member preview carried on a collapsed group card from `library:list`. */
+export type CaptureSetPreviewItem = {
+  id: string;
+  edits_version: number;
+  kind: "image" | "video";
 };
 
 /**
@@ -286,6 +316,16 @@ export type VideoEditState = {
   cuts: VideoRange[];
   /** Length of the exported video. */
   keptDurationSec: number;
+};
+
+export type VideoFillerSuggestionsRequest = {
+  captureId: string;
+  /** Re-run transcription + classification instead of reading derived cache. */
+  force?: boolean | undefined;
+  /** Explicit operator opt-in to use configured OpenAI Whisper when on-device
+   *  transcription is unavailable. Main never sends audio off-device unless
+   *  this is `true`. */
+  allowCloudTranscription?: boolean | undefined;
 };
 
 /** `video:activity` — the raw per-sample activity track for the
@@ -825,6 +865,8 @@ export type VideoExportResult = {
   widthPx: number;
   heightPx: number;
   fromCache: boolean;
+  /** Canonical #858 export cache identity for this exact artifact. */
+  cacheKey?: string | undefined;
 };
 
 export type VideoExportProgressPhase =
@@ -880,10 +922,21 @@ export type VideoPresetMetric = {
   heightPx: number;
   byteSize: number;
   fromCache: boolean;
+  /** Canonical #858 cache identity for this (capture, range/segments, format, preset, audio, presenter). */
+  cacheKey?: string | undefined;
+  /** Conservative pre-flight estimate in ms (0 on an exact cache hit). */
+  estimatedRenderMs?: number | undefined;
+  /** True when uncached work is likely to exceed ~1 s and should expose an explicit Render action. */
+  requiresExplicitRender?: boolean | undefined;
 };
 
 export type VideoPresetMetricsResult = {
   metrics: VideoPresetMetric[];
+  /** Effective MP4 audio choice (narrowed to the clip's recorded tracks) used
+   *  to compute MP4 cache keys and byte estimates. Lets shortcut-triggered
+   *  render queue jobs snapshot the exact audio tracks so later preference
+   *  toggles cannot invalidate an already-rendered MP4. */
+  mp4Audio?: VideoExportAudio | undefined;
 };
 
 /**
@@ -947,6 +1000,18 @@ export type VideoExportCoordinates = {
   /** See `VideoExportRequest.segments`. */
   segments?: VideoRange[] | undefined;
   audio?: VideoExportAudio | undefined;
+  /** When true, only accept an existing exact on-disk cache hit — never start a fresh encode. */
+  cacheOnly?: boolean | undefined;
+  /** When provided, require the resolved #858 cache identity to equal this value. */
+  expectedCacheKey?: string | undefined;
+};
+
+export type VideoCachedExportInfo = {
+  path: string;
+  aliasPath: string;
+  displayName: string;
+  byteSize: number;
+  cacheKey: string;
 };
 
 export type CaptureFilter = {
@@ -2211,14 +2276,16 @@ export type SizzleRenderProgressEvent = {
 };
 
 /**
- * Main → every BrowserWindow during a `cart:exportZip`. The renderer that
- * started the job (matched by `jobId`) shows a determinate bar + a Cancel
- * button. `rendering` fires once per image as it's rasterized; `zipping`
- * fires once the render loop finishes and the archive is being written;
- * `done` is the terminal beat (the dispatch result carries the real
- * outcome, so subscribers only need this to clear their UI).
+ * Main → every BrowserWindow during a cart export (`cart:exportZip`,
+ * `cart:copyAll`, `cart:contactSheet`). The renderer that started the job
+ * (matched by `jobId`) shows a determinate bar + a Cancel button.
+ * `rendering` fires once per image as it's rasterized; `zipping` fires once
+ * the render loop finishes and the archive is being written; `composing`
+ * once a contact sheet's tiles are being laid onto the sheet; `done` is the
+ * terminal beat (the dispatch result carries the real outcome, so
+ * subscribers only need this to clear their UI).
  */
-export type CartExportProgressPhase = "rendering" | "zipping" | "done";
+export type CartExportProgressPhase = "rendering" | "zipping" | "composing" | "done";
 
 export type CartExportProgressEvent = {
   jobId: string;
@@ -4475,8 +4542,35 @@ export type EnrichmentRepairPreview = {
   apps: EnrichmentRepairAppCount[];
 };
 
+/** One capture a repair job could not fix, and why.
+ *
+ *  - `unreadable`: its source file could not be read (or a recording has
+ *    no duration on record). Checked BEFORE a run is spent, so it never
+ *    reaches the model and never waits out the job's pace; re-running it
+ *    cannot help until the file is fixed.
+ *  - `failed`: a run started and ended without a result. `message` is the
+ *    run's own error. */
+export type EnrichmentRepairFailure = {
+  captureId: string;
+  reason: "unreadable" | "failed";
+  message: string;
+  /** What the list names the snap by. Null when the capture was gone by
+   *  the time it was recorded. */
+  snap: EnrichmentRepairFailureSnap | null;
+};
+
+export type EnrichmentRepairFailureSnap = {
+  kind: "image" | "video";
+  capturedAt: string;
+  appName: string | null;
+  windowTitle: string | null;
+};
+
+/** Most failures a job lists; the counts stay exact past it. */
+export const MAX_REPAIR_FAILURES_LISTED = 200;
+
 /** One background repair job. `processed` counts every capture the job is
- *  done with: `succeeded + failed + skipped`. */
+ *  done with: `succeeded + failed + unreadable + skipped`. */
 export type EnrichmentRepairJob = {
   jobId: string;
   state: "running" | "completed" | "cancelled" | "stopped";
@@ -4484,9 +4578,15 @@ export type EnrichmentRepairJob = {
   total: number;
   processed: number;
   succeeded: number;
+  /** A run started and failed again. */
   failed: number;
+  /** The source could not be read, so no run was spent on it. */
+  unreadable: number;
   /** Already repaired by something else, or deleted, before its turn. */
   skipped: number;
+  /** Which captures `failed` or were `unreadable`, in the order each
+   *  finished, at most {@link MAX_REPAIR_FAILURES_LISTED}. */
+  failures: EnrichmentRepairFailure[];
   /** Snaps the job keeps in flight at once (1–8). */
   concurrency: number;
   /** The captures being read right now, with when each run started (ISO). */
@@ -4617,7 +4717,8 @@ export type Commands = {
   "capture:fullScreen": { req: { displayId?: number | undefined }; res: CaptureRecord };
   /**
    * Capture every connected display. `mode: "split"` produces one
-   * capture record per display (N rows in the library). `mode:
+   * capture record per display, ordered left to right; with two or more
+   * displays they share one `set_id` (one Library group). `mode:
    * "stitched"` composites every display's PNG onto the virtual-desktop
    * union rect and persists as a single capture. PwrSnap chrome is
    * hidden for one compositor frame, same as `capture:fullScreen`.
@@ -4740,6 +4841,11 @@ export type Commands = {
        *  does NOT get the head-page `appStats` / `totalLive` payload. */
       excludeAppBundleIds?: ReadonlyArray<string | null> | undefined;
       includeDeleted?: boolean | undefined;
+      /** Collapse live captures sharing a `set_id` into one representative
+       *  row (newest matching member by `(captured_at DESC, id DESC)`) with
+       *  `set_count` and `set_preview` attached when 2+ live members share
+       *  the set. Preserves O(log N) keyset pagination. */
+      collapseSets?: boolean | undefined;
     };
     res: {
       rows: CaptureRecord[];
@@ -4876,6 +4982,27 @@ export type Commands = {
   "library:family": {
     req: { familyId: string };
     res: { members: CaptureRecord[] };
+  };
+  /** Live members of one capture set (`set_id`), ordered by `set_index` then capture time. */
+  "library:set": {
+    req: { setId: string };
+    res: { members: CaptureRecord[] };
+  };
+  /** Group 2+ live captures under a shared `set_id` with 0-based `set_index` in input order. */
+  "library:createSet": {
+    req: { captureIds: string[] };
+    res: { setId: string; captureIds: string[] };
+  };
+  /** Detach one capture from its group without trashing it. If only 1 live
+   *  member remains in that set, unwraps it to a standalone snap too. */
+  "library:removeFromSet": {
+    req: { captureId: string };
+    res: { setId: string | null; remainingCount: number; unwrappedCaptureId?: string | undefined };
+  };
+  /** Dissolve a group so all its live members become standalone snaps. */
+  "library:ungroupSet": {
+    req: { setId: string };
+    res: { captureIds: string[] };
   };
   /** Add a user-typed tag to a capture. Normalizes the label, creates
    *  the `tags` row if it doesn't already exist (kind = 'content'),
@@ -5518,19 +5645,9 @@ export type Commands = {
    * the user is about to look at.
    */
   "float-over:tuck": { req: { markOnly?: boolean }; res: { docked: boolean } };
-  /** Open the toast on a snap picked from the dock, its rail, or the
-   *  overflow menu. Arms the copy shortcuts for that snap. */
+  /** Open the toast on a snap picked from the dock or its rail. Arms the
+   *  copy shortcuts for that snap. */
   "float-over:open": { req: { captureId: string }; res: void };
-  /**
-   * Pop the dock's overflow list (the snaps past the visible cap) as a
-   * native menu at the pointer. Resolves with the pick, or null when the
-   * menu closed without one.
-   */
-  "float-over:overflowMenu": {
-    req: { items: FloatOverOverflowItem[]; canClearFinished: boolean };
-    res: { choice: FloatOverOverflowChoice };
-  };
-
   // ---- recording (Phase 5 — Fast Video Capture, issue #64) ----
   /**
    * Resolve operational recording readiness plus presentation-safe permission
@@ -5685,9 +5802,111 @@ export type Commands = {
    */
   "burst:keep": {
     /** `pointer`: give each kept still its tracked pointer as a removable
-     *  Cursor layer (default true). */
-    req: { burstId: string; frameIndexes: number[]; stampTime: boolean; pointer?: boolean };
-    res: { captureIds: string[] };
+     *  Cursor layer (default true). `group`: when true and 2+ stills are
+     *  chosen, assign a shared `set_id` + 0-based `set_index` so they save
+     *  as one grouped card in the Library timeline. */
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      group?: boolean;
+    };
+    res: { captureIds: string[]; setId?: string };
+  };
+  /**
+   * Compose the chosen burst stills into ONE contact sheet snap in the Library
+   * (tagged `burst` and `contact-sheet`), then discard the rest and end the
+   * session.
+   */
+  "burst:keepSheet": {
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+    };
+    res: {
+      captureId: string;
+      width: number;
+      height: number;
+      imageCount: number;
+      scaledDown: boolean;
+    };
+  };
+  /**
+   * Export the chosen burst stills as a contact sheet (copied to the clipboard
+   * or saved to a user-picked PNG) WITHOUT saving anything to the Library or
+   * closing the burst. Marks the session exported so Done / closing skips the
+   * discard warning.
+   */
+  "burst:exportSheet": {
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+      action: "copy" | "save";
+    };
+    res: {
+      width: number;
+      height: number;
+      imageCount: number;
+      scaledDown: boolean;
+      path: string;
+    };
+  };
+  /**
+   * Export the chosen burst stills as separate PNGs (copied as multi-file
+   * clipboard or saved as a flat Zip) WITHOUT saving anything to the Library
+   * or closing the burst.
+   */
+  "burst:exportImages": {
+    req: {
+      burstId: string;
+      frameIndexes: number[];
+      stampTime: boolean;
+      pointer?: boolean;
+      preset: RenderPreset;
+      action: "copy" | "zip";
+    };
+    res: {
+      fileCount: number;
+      path?: string;
+    };
+  };
+  /**
+   * Prepare file(s) + badged drag cursor icon for native drag-out from Burst
+   * Review (`IPC_BURST_DRAG_START`). Does not save to the Library or close
+   * the burst; marks the session exported.
+   */
+  "burst:prepareDrag": {
+    req:
+      | {
+          kind: "sheet";
+          burstId: string;
+          frameIndexes: number[];
+          stampTime: boolean;
+          pointer?: boolean;
+          size: ContactSheetSize;
+          layout: ContactSheetLayout;
+        }
+      | {
+          kind: "files" | "zip";
+          burstId: string;
+          frameIndexes: number[];
+          stampTime: boolean;
+          pointer?: boolean;
+          preset: RenderPreset;
+        };
+    res: {
+      paths: string[];
+      iconPath: string | null;
+    };
   };
   /** Delete every still and end the session. Idempotent. */
   "burst:discard": { req: { burstId: string }; res: void };
@@ -5765,6 +5984,16 @@ export type Commands = {
   "video:activity": {
     req: { captureId: string };
     res: VideoActivityResult;
+  };
+  /**
+   * Optional speech-to-text filler cut suggestions for a video capture.
+   * On macOS 26+ runs on-device Apple Speech + Apple Foundation Models;
+   * off-device transcription is strictly opt-in via `allowCloudTranscription`.
+   * Cached under `<cacheRoot>/video/<id>/`.
+   */
+  "video:fillerSuggestions": {
+    req: VideoFillerSuggestionsRequest;
+    res: VideoFillerAnalysisResult;
   };
   /**
    * Filmstrip contact strip for the Library / float-over timeline.
@@ -5874,6 +6103,32 @@ export type Commands = {
   "video:prepareDrag": {
     req: VideoExportCoordinates;
     res: VideoPrepareDragResult;
+  };
+  /**
+   * Verify and resolve an already-rendered cached video export on disk
+   * without starting an encode. Used by `video:saveExport` and
+   * `video:revealExport` so ready-file actions never silently kick off
+   * FFmpeg or deliver a stale artifact.
+   */
+  "video:resolveCachedExport": {
+    req: VideoExportCoordinates;
+    res: VideoCachedExportInfo;
+  };
+  /**
+   * Save an already-rendered cached video export to a user-chosen path via
+   * the native Save As dialog. Strictly cache-only; never encodes.
+   */
+  "video:saveExport": {
+    req: VideoExportCoordinates;
+    res: { path: string | null };
+  };
+  /**
+   * Reveal an already-rendered cached video export's friendly alias in
+   * Finder / Explorer. Strictly cache-only; never encodes.
+   */
+  "video:revealExport": {
+    req: VideoExportCoordinates;
+    res: { path: string };
   };
   /**
    * Encode (cache-hit if already done) and copy the resulting file
@@ -6419,6 +6674,71 @@ export type Commands = {
     req: { captureIds: string[]; preset: RenderPreset; suggestedName?: string };
     res: { path: string; fileCount: number; iconPath: string | null };
   };
+  /**
+   * Copy every image in the cart to the clipboard at one preset, as separate
+   * files, so one paste delivers all of them: one pasteboard item per image
+   * (PNG + file URL) on macOS, one CF_HDROP listing every file on Windows,
+   * `text/uri-list` on Linux X11. Renders everything first and writes the
+   * clipboard once; a cancel or an all-failed render leaves it untouched.
+   * Same skip-filter as the Zip. Cancel with `cart:exportZip:cancel`.
+   */
+  "cart:copyAll": {
+    req: { captureIds: string[]; preset: RenderPreset; jobId: string };
+    res: {
+      fileCount: number;
+      /** Captures filtered out before rendering (video / trashed / missing). */
+      skipped: number;
+      /** Images that errored during render and were left out. */
+      failed: number;
+    };
+  };
+  /**
+   * Lay the cart's images out on one PNG contact sheet (cart order, see
+   * `planContactSheet`) and either copy it to the clipboard (`copy`) or save
+   * it through a save dialog (`save`, `cancelled` when dismissed). Same
+   * skip-filter as the Zip. Cancel with `cart:exportZip:cancel`.
+   */
+  "cart:contactSheet": {
+    req: {
+      captureIds: string[];
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+      action: "copy" | "save";
+      jobId: string;
+      /** Slug used as the default save / file name. */
+      suggestedName?: string;
+    };
+    res: {
+      width: number;
+      height: number;
+      imageCount: number;
+      skipped: number;
+      failed: number;
+      /** True when the size caps forced a narrower sheet than asked for. */
+      scaledDown: boolean;
+      /** The saved file (`save`) or the copied alias (`copy`). */
+      path: string;
+    };
+  };
+  /**
+   * Drag-out for Copy all's FILES chip: render the images at `preset` to
+   * friendly-named PNGs and return their paths for `WebContents.startDrag`.
+   */
+  "cart:prepareFilesDrag": {
+    req: { captureIds: string[]; preset: RenderPreset };
+    res: { paths: string[]; iconPath: string | null };
+  };
+  /** Drag-out for the contact sheet's FILE chip: bake the sheet to a temp
+   *  PNG and return it for `WebContents.startDrag`. */
+  "cart:prepareSheetDrag": {
+    req: {
+      captureIds: string[];
+      size: ContactSheetSize;
+      layout: ContactSheetLayout;
+      suggestedName?: string;
+    };
+    res: { path: string; iconPath: string | null };
+  };
 };
 
 export type CommandName = keyof Commands;
@@ -6427,18 +6747,6 @@ export type Res<C extends CommandName> = Commands[C]["res"];
 
 /** Which screen edge the float-over's tab dock hugs. */
 export type FloatOverDockSide = "left" | "right";
-
-/** One row of the dock's overflow menu (the snaps past the visible cap). */
-export type FloatOverOverflowItem = {
-  captureId: string;
-  label: string;
-};
-
-/** What the user picked from the dock's overflow menu, if anything. */
-export type FloatOverOverflowChoice =
-  | { kind: "open"; captureId: string }
-  | { kind: "clear-finished" }
-  | null;
 
 /** `ai.chatgptPlan`: what Settings may show about the SIWC session. */
 export type ChatgptPlanSettings = {

@@ -6,7 +6,10 @@
 
 import {
   createCaptureInvocation,
+  type BurstDragPayload,
   type CaptureInvocationOrigin,
+  type ContactSheetLayout,
+  type ContactSheetSize,
   type CommandName,
   type PerfMarkPayload,
   type PwrSnapError,
@@ -107,7 +110,11 @@ export function startVideoDrag(
   range?: VideoRange,
   /** Export spans for an edit with cuts; omitted for an uncut one. */
   segments?: readonly VideoRange[],
-  audio?: VideoExportAudio
+  audio?: VideoExportAudio,
+  options?: {
+    readonly cacheOnly?: boolean | undefined;
+    readonly expectedCacheKey?: string | undefined;
+  }
 ): void {
   window.pwrsnapApi?.startVideoDrag({
     captureId,
@@ -115,7 +122,11 @@ export function startVideoDrag(
     preset,
     ...(range !== undefined ? { range } : {}),
     ...(segments !== undefined ? { segments: segments.map((s) => ({ ...s })) } : {}),
-    ...(audio !== undefined ? { audio } : {})
+    ...(audio !== undefined ? { audio } : {}),
+    ...(options?.cacheOnly !== undefined ? { cacheOnly: options.cacheOnly } : {}),
+    ...(options?.expectedCacheKey !== undefined
+      ? { expectedCacheKey: options.expectedCacheKey }
+      : {})
   });
 }
 
@@ -135,6 +146,34 @@ export function startCartZipDrag(
   window.pwrsnapApi?.startCartZipDrag({
     captureIds,
     preset,
+    ...(suggestedName !== undefined ? { suggestedName } : {})
+  });
+}
+
+/** Drag Copy all's images out as separate PNG files (main renders them at
+ *  `preset` and hands every path to `webContents.startDrag`). */
+export function startCartFilesDrag(captureIds: string[], preset: RenderPreset): void {
+  window.pwrsnapApi?.startCartZipDrag({ kind: "files", captureIds, preset });
+}
+
+/** Drag a Burst Review direct export (contact sheet, separate PNGs, or Zip)
+ *  straight out of the review window without saving to the Library. */
+export function startBurstDrag(payload: BurstDragPayload): void {
+  window.pwrsnapApi?.startBurstDrag(payload);
+}
+
+/** Drag the cart's contact sheet out as one PNG. */
+export function startCartSheetDrag(
+  captureIds: string[],
+  size: ContactSheetSize,
+  layout: ContactSheetLayout,
+  suggestedName?: string
+): void {
+  window.pwrsnapApi?.startCartZipDrag({
+    kind: "sheet",
+    captureIds,
+    size,
+    layout: { ...layout },
     ...(suggestedName !== undefined ? { suggestedName } : {})
   });
 }

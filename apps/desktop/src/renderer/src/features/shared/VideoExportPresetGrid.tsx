@@ -28,9 +28,19 @@ import {
 } from "@pwrsnap/shared";
 import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
 import type { Mp4AudioControl, Mp4AudioTrack } from "./useMp4ExportAudio";
-import { VideoExportCard, readMetric } from "./VideoExportCard";
+import {
+  VideoExportCard,
+  readMetric,
+  type VideoExportCardQueueState
+} from "./VideoExportCard";
+import type { VideoExportCardMode } from "./video-export-card-mode";
+import {
+  formatExcludedMp4AudioBanner,
+  resolveExcludedMp4AudioWarning
+} from "./video-render-queue-state";
 import {
   videoPresetKey,
+  type VideoPresetKey,
   type VideoPresetMetricMap
 } from "./useVideoPresetMetrics";
 import type {
@@ -44,6 +54,14 @@ export type VideoExportPresetGridProps = {
   readonly onCopy: UseVideoExportPresetsResult["triggerCopy"];
   readonly onCopyPath: UseVideoExportPresetsResult["triggerCopyPath"];
   readonly onDrag: UseVideoExportPresetsResult["triggerDrag"];
+  /** Per-cell action mode (`cached` / `immediate` / `render-first`). Omitted → immediate. */
+  readonly modes?: Partial<Record<VideoPresetKey, VideoExportCardMode>> | undefined;
+  /** Per-cell live queue status when matched by exact cache/coordinate identity. */
+  readonly queueStates?: Partial<Record<VideoPresetKey, VideoExportCardQueueState>> | undefined;
+  /** Triggered when a `render-first` card requests an explicit background render. */
+  readonly onRender?: ((format: "gif" | "mp4", preset: VideoPreset) => void) | undefined;
+  /** Triggered when clicking a card whose render is already queued/rendering. */
+  readonly onOpenQueue?: (() => void) | undefined;
   /** Optional fallback estimated bytes per cell — surfaced when
    *  `metrics` hasn't loaded yet (first paint, before the
    *  `video:presetMetrics` IPC resolves). Computed by the caller
@@ -198,6 +216,67 @@ function Mp4AudioToggles({ control }: { readonly control: Mp4AudioControl }): Re
   );
 }
 
+/** High-visibility callout directly above the MP4 preset cards whenever the
+ *  recording captured mic or system audio that the sticky export toggle is
+ *  currently leaving out. Non-blocking, with a one-click "Turn on" recovery. */
+function Mp4ExcludedAudioCallout({
+  control
+}: {
+  readonly control: Mp4AudioControl;
+}): ReactElement | null {
+  if (control.kept === null) return null;
+  const warning = resolveExcludedMp4AudioWarning("mp4", control.recorded, {
+    includeMicrophone: control.kept.microphone,
+    includeSystemAudio: control.kept.systemAudio
+  });
+  if (warning === null) return null;
+  const handleTurnOn = (): void => {
+    if (control.onSetTracks !== undefined) {
+      control.onSetTracks({
+        ...(warning.excludedMicrophone ? { microphone: true } : {}),
+        ...(warning.excludedSystemAudio ? { systemAudio: true } : {})
+      });
+      return;
+    }
+    if (warning.excludedMicrophone) control.onToggle("microphone", true);
+    if (warning.excludedSystemAudio) control.onToggle("systemAudio", true);
+  };
+  return (
+    <div
+      className="psl__copy-audio-warning"
+      role="status"
+      data-testid="psl-copy-audio-warning"
+    >
+      <svg
+        className="psl__copy-audio-warning-icon"
+        width="13"
+        height="13"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M8 2.2 14.2 13.2a.9.9 0 0 1-.78 1.35H2.58a.9.9 0 0 1-.78-1.35L8 2.2Z" />
+        <path d="M8 6.2v3.3" />
+        <path d="M8 11.9h.01" />
+      </svg>
+      <span className="psl__copy-audio-warning-text">
+        {formatExcludedMp4AudioBanner(warning, "sidebar")}
+      </span>
+      <button
+        type="button"
+        className="psl__copy-audio-warning-btn"
+        onClick={handleTurnOn}
+      >
+        Turn on
+      </button>
+    </div>
+  );
+}
+
 /** The GIF | MP4 switch. `aria-pressed` carries the state; the switch is
  *  `display: none` outside compact popover density (library.css), which also
  *  takes it out of the tab order and the accessibility tree. */
@@ -226,6 +305,10 @@ export function VideoExportPresetGrid({
   onCopy,
   onCopyPath,
   onDrag,
+  modes,
+  queueStates,
+  onRender,
+  onOpenQueue,
   fallback,
   shortcutPlatform = rendererShortcutPlatform(),
   showShortcutHints = true,
@@ -258,6 +341,9 @@ export function VideoExportPresetGrid({
               <Mp4AudioToggles control={mp4Audio} />
             ) : null}
           </div>
+          {format === "mp4" && mp4Audio !== undefined ? (
+            <Mp4ExcludedAudioCallout control={mp4Audio} />
+          ) : null}
           <div
             className="psl__copy-row"
             data-testid={`psl-copy-row-video-${format}`}
@@ -267,6 +353,8 @@ export function VideoExportPresetGrid({
               const cellMetric = metrics[key];
               const cellFallback = fallback?.[key] ?? EMPTY_FALLBACK;
               const cellState = states[key] ?? { kind: "idle" as const };
+              const cellMode = modes?.[key] ?? "immediate";
+              const cellQueueState = queueStates?.[key];
               const { dim, bytes } = readMetric(cellMetric, cellFallback);
               return (
                 <VideoExportCard
@@ -282,9 +370,13 @@ export function VideoExportPresetGrid({
                   dim={dim}
                   bytes={bytes}
                   state={cellState}
+                  mode={cellMode}
+                  queueState={cellQueueState}
                   onCopy={() => onCopy(format, preset)}
                   onCopyPath={() => onCopyPath(format, preset)}
                   onDrag={() => onDrag(format, preset)}
+                  onRender={onRender === undefined ? undefined : () => onRender(format, preset)}
+                  onOpenQueue={onOpenQueue}
                 />
               );
             })}

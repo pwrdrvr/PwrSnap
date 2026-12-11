@@ -19,6 +19,7 @@ import {
   scheduleRepack
 } from "./bundle-store";
 import { repairCaptureLineageFromManifest } from "./capture-lineage";
+import { repairCaptureSetFromManifest } from "./capture-sets-repo";
 import { updateCaptureBundlePath } from "./captures-repo";
 import { inspectRenameDestination, renameWithCaseSupport } from "./platform-path";
 
@@ -52,6 +53,10 @@ export type BundleFilenameMaintenanceResult = {
   lineageRepaired: number;
   /** Rows whose lineage disagrees with their manifest (the row was kept). */
   lineageConflicts: number;
+  /** Rows whose lost capture-set membership was filled from their manifest. */
+  setRepaired: number;
+  /** Rows whose set membership disagrees with their manifest (the row was kept). */
+  setConflicts: number;
 };
 
 /** Called with each bundle manifest the pass reads anyway. */
@@ -90,14 +95,17 @@ export async function runBundleFilenameMaintenanceOnBoot(): Promise<BundleFilena
     failed: 0,
     permissionDenied: 0,
     lineageRepaired: 0,
-    lineageConflicts: 0
+    lineageConflicts: 0,
+    setRepaired: 0,
+    setConflicts: 0
   };
 
   const timestampZone = await readBundleFilenameTimestampZone();
-  // Duplicate lineage rides along: this pass already opens every live
-  // bundle's manifest, one at a time, so restoring `family_id` /
-  // `duplicated_from` from it costs no extra read of a TCC-gated root.
-  const repairLineage: ManifestInspector = (captureId, manifest) => {
+  // Duplicate lineage and capture-set membership ride along: this pass
+  // already opens every live bundle's manifest, one at a time, so restoring
+  // `family_id`/`duplicated_from` and `set_id`/`set_index` costs no extra
+  // read of a TCC-gated root.
+  const inspectBootManifest: ManifestInspector = (captureId, manifest) => {
     try {
       const outcome = repairCaptureLineageFromManifest(captureId, manifest);
       if (outcome.status === "repaired") {
@@ -113,11 +121,27 @@ export async function runBundleFilenameMaintenanceOnBoot(): Promise<BundleFilena
         message: error instanceof Error ? error.message : String(error)
       });
     }
+    try {
+      const setOutcome = repairCaptureSetFromManifest(captureId, manifest);
+      if (setOutcome.status === "repaired") {
+        result.setRepaired += 1;
+      } else if (setOutcome.status === "repack-owed") {
+        scheduleRepack(captureId);
+      } else if (setOutcome.status === "conflict") {
+        result.setConflicts += 1;
+      }
+    } catch (error) {
+      // A set repair write must never cost the row its rename.
+      log.warn("capture set repair failed", {
+        captureId,
+        message: error instanceof Error ? error.message : String(error)
+      });
+    }
   };
 
   for (const row of rows) {
     try {
-      const outcome = await renameBundleRow(row, timestampZone, repairLineage);
+      const outcome = await renameBundleRow(row, timestampZone, inspectBootManifest);
       result[outcome] += 1;
     } catch (error) {
       // macOS TCC denial (EPERM on a file we own). PER-FILE, not

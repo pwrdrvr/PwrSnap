@@ -15,6 +15,7 @@
 @import "./recording-frame.css";
 @import "./permission-guide.css";
 @import "./tooltip.css";
+@import "./trash-arm.css";
 
 /* Thin, themed scrollbars on every scroll container — sidebar, grid,
    inspector rail, reel, chat transcript, settings, dropdowns, … — in
@@ -85,7 +86,8 @@
 .psl__action-row button[aria-disabled="true"]:focus-visible,
 .pse-chrome__act.is-disabled:focus-visible,
 .layer-context-menu__row.is-disabled:focus-visible,
-.fo__copy-btn.is-running:focus-visible {
+.fo__copy-btn.is-running:focus-visible,
+.fo__copy-file.is-queued-action:focus-visible {
   opacity: 1;
   color: var(--text-subtle);
   background: transparent;
@@ -754,4 +756,408 @@ button.app-update-banner__notes {
   appearance: none;
   border: 0;
   background: transparent;
+}
+
+/* Video render queue toast (features/shared/VideoRenderQueueToast.tsx).
+   Modeled on PwrSnap's update progress toast and PwrAgnt's fixed-width
+   ProgressStrip so percentages, phase transitions, and compact ↔ expanded
+   toggles never jitter horizontally or shift surrounding Library content. */
+.render-queue-toast {
+  width: min(376px, calc(100vw - 32px));
+  max-width: 100%;
+  gap: 10px;
+}
+
+.render-queue-toast--ready {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border-strong));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--success) 10%, var(--bg-panel-elevated)),
+    color-mix(in srgb, var(--success) 4%, var(--bg-panel-elevated))
+  );
+}
+
+.render-queue-toast--ready .render-queue-toast__eyebrow {
+  color: var(--success-text);
+}
+
+.render-queue-toast--cancelled {
+  border-color: var(--border-strong);
+  background: var(--bg-panel-elevated);
+}
+
+.render-queue-toast--cancelled .render-queue-toast__eyebrow {
+  color: var(--text-secondary);
+}
+
+.render-queue-toast__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.render-queue-toast__header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.render-queue-toast__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.render-queue-toast__toggle,
+.render-queue-toast__clear {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--bg-app) 35%, transparent);
+  color: var(--text-secondary);
+  font: 600 10.5px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.render-queue-toast__toggle:hover,
+.render-queue-toast__clear:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--bg-app) 55%, transparent);
+}
+
+.render-queue-toast__compact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.render-queue-toast__headline-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.render-queue-toast__headline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.render-queue-toast__stat {
+  flex: none;
+  color: var(--text-secondary);
+  font: 600 11px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.render-queue-toast__track {
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+}
+
+.render-queue-toast__track.is-ready > span {
+  background: var(--success);
+}
+
+.render-queue-toast__track.is-failed > span {
+  background: var(--danger);
+}
+
+.render-queue-toast__track.is-cancelled > span {
+  background: var(--text-muted);
+}
+
+.render-queue-toast__meta {
+  margin: 0;
+  min-height: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.render-queue-toast__meta.is-error {
+  color: var(--danger-text);
+}
+
+/* Non-blocking high-visibility callout shown during queued/rendering and ready
+   states when an MP4 omits recorded mic or system audio tracks. */
+.render-queue-toast__audio-warning {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 58%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg-panel));
+  color: var(--warn-text);
+  font: 600 11px/1.3 var(--font-sans);
+}
+
+.render-queue-toast__audio-warning-icon {
+  flex: none;
+  color: var(--warn);
+}
+
+.render-queue-toast__audio-warning-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.render-queue-toast__audio-warning-btn {
+  appearance: none;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--warn-strong);
+  color: var(--button-text-on-warn);
+  font: 700 10.5px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 120ms ease;
+}
+
+.render-queue-toast__audio-warning-btn:hover {
+  filter: brightness(1.08);
+}
+
+.render-queue-toast__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.render-queue-toast__footer-hint {
+  color: var(--text-muted);
+  font: 500 11px/1.2 var(--font-sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.render-queue-toast__ready-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.render-queue-toast__btn {
+  padding: 5px 9px;
+  font-size: 11px;
+}
+
+.render-queue-toast__trailing {
+  margin-left: auto;
+}
+
+.render-queue-toast__drag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font: 600 11px/1 var(--font-sans);
+  text-decoration: none;
+  cursor: grab;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.render-queue-toast__drag:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.render-queue-toast__drag:active {
+  cursor: grabbing;
+}
+
+.render-queue-toast__counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font: 500 10.5px/1.2 var(--font-sans);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.render-queue-toast__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.render-queue-toast__count::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-muted);
+}
+
+.render-queue-toast__count.is-active::before {
+  background: var(--accent);
+}
+
+.render-queue-toast__count.is-queued::before {
+  background: var(--warn);
+}
+
+.render-queue-toast__count.is-ready::before {
+  background: var(--success);
+}
+
+.render-queue-toast__count.is-failed::before {
+  background: var(--danger);
+}
+
+.render-queue-toast__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(340px, calc(100vh - 160px));
+  overflow-y: auto;
+}
+
+.render-queue-toast__item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+}
+
+.render-queue-toast__item.is-failed {
+  border-color: var(--danger-border);
+}
+
+.render-queue-toast__item.is-ready {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--border-subtle));
+}
+
+.render-queue-toast__item-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.render-queue-toast__badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 700 9.5px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+  color: var(--text-secondary);
+}
+
+.render-queue-toast__badge.is-queued {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn-text);
+}
+
+.render-queue-toast__badge.is-rendering {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.render-queue-toast__badge.is-ready {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+
+.render-queue-toast__badge.is-failed {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger-text);
+}
+
+.render-queue-toast__item-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 11.5px/1.25 var(--font-sans);
+  color: var(--text-primary);
+}
+
+.render-queue-toast__remove {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.render-queue-toast__remove:hover {
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  color: var(--text-primary);
+}
+
+.render-queue-toast__item-detail {
+  margin: 0;
+  color: var(--text-muted);
+  font: 500 10.5px/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.render-queue-toast__item-error {
+  margin: 0;
+  color: var(--danger-text);
+  font: 500 11px/1.35 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.render-queue-toast__item-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.render-queue-toast__item-actions .render-queue-toast__ready-actions {
+  width: 100%;
 }

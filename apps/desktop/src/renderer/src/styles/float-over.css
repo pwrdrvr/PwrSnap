@@ -231,6 +231,10 @@
   opacity: 0; transition: opacity 140ms var(--ease-out);
 }
 .fo__preview:hover .fo__preview-actions { opacity: 1; }
+/* The row spans the preview's width; only its buttons take the pointer,
+   so a click anywhere else on the picture reaches it and opens the snap. */
+.fo__preview-actions { pointer-events: none; }
+.fo__preview-actions button { pointer-events: auto; }
 /* The keyboard reaches these buttons too, and at opacity 0 a focused one
    drew nothing: opacity fades an element's outline with it. */
 .fo__preview-actions:has(:focus-visible) { opacity: 1; }
@@ -264,6 +268,38 @@
    the bug the disabled guards exist to make impossible. Covers Drag,
    Edit and Reveal. */
 .fo__hover-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* The picture is the door: a click opens the snap full size. */
+.fo__preview img.fo__preview-open { cursor: zoom-in; }
+/* Open full size. Always on screen, bottom-right of the preview, so the
+   idea that the snap can be seen bigger shows before any hover; on hover
+   of the preview it grows its label and takes the accent. */
+.fo__open {
+  position: absolute; right: 6px; bottom: 6px;
+  height: 24px; min-width: 24px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  background: color-mix(in srgb, var(--bg-app) 86%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  color: var(--text-primary);
+  font: 600 10px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: zoom-in;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.fo__open-label { display: none; }
+.fo__preview:hover .fo__open:not(:disabled),
+.fo__open:focus-visible {
+  padding: 0 8px 0 7px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--button-text-on-accent);
+}
+.fo__preview:hover .fo__open:not(:disabled) .fo__open-label,
+.fo__open:focus-visible .fo__open-label { display: inline; }
+.fo__open:focus-visible { box-shadow: 0 0 0 4px var(--bg-app); }
+.fo__open:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* ----- copy resolution buttons ----- */
 .fo__copy {
@@ -530,6 +566,24 @@
 .fo__copy-file.is-error {
   border-color: var(--danger-text);
   color: var(--danger-text);
+}
+/* Explicit render chip replacing the File drag handle when an uncached
+   export is estimated to take > 1 s. Pointer cursor (not grab) signals
+   an explicit click-to-render action rather than a native file drag. */
+.fo__copy-file.is-render-action {
+  cursor: pointer;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+.fo__copy-file.is-render-action:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--button-text-on-accent);
+}
+.fo__copy-file.is-queued-action {
+  cursor: pointer;
+  opacity: 0.78;
 }
 
 /* ----- annotation row ----- */
@@ -833,9 +887,15 @@
   font: 500 10px/1 var(--font-mono);
   color: var(--success-text);
   display: inline-flex; align-items: center; gap: 4px;
+  /* The footer's buttons win the row: a long captures path is cut, not
+     the Open button. The full path is in the Library. */
+  min-width: 0; overflow: hidden; white-space: nowrap;
 }
+.fo__dest-saved svg { flex: none; }
 
-.fo__foot-actions { display: flex; align-items: center; gap: 4px; }
+.fo__foot-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.fo__foot-btn--icon { width: 24px; padding: 0; justify-content: center; color: var(--text-secondary); }
+.fo__foot-btn--icon.is-armed { width: auto; padding: 0 8px 0 7px; }
 .fo__foot-btn {
   height: 24px; padding: 0 8px;
   background: transparent;

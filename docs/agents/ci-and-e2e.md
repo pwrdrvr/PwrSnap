@@ -17,7 +17,7 @@ AGENTS.md or one of the other files in `docs/agents/`.
   tray, menu-bar, screen-capture, and AppKit windowing specs are expected to be
   skipped. Add `--platform linux/amd64` only when investigating
   architecture-specific GHA parity.
-- **The macOS GHA Desktop E2E job runs the whole suite with
+- **The macOS GHA Desktop E2E job runs its selected suite with
   `PWRSNAP_E2E_DISABLE_GPU=1`** (software rendering — see `.github/workflows/ci.yml`),
   and `pnpm test:desktop-e2e` does not set it. A plain local run is therefore a
   DIFFERENT environment than the one every screenshot golden was recorded in;
@@ -29,7 +29,7 @@ AGENTS.md or one of the other files in `docs/agents/`.
   `macos-26` runners.** Icon Composer needs the macOS 26 host frameworks as
   well as actool 26+. Do not use a paid larger size or `macos-26-intel`, and
   do not move CI onto self-hosted machines. Fork pull requests run macOS E2E
-  too, and the required Desktop E2E gate requires every platform to pass.
+  too, and the required Desktop E2E gate requires every selected platform to pass.
   The Apple caption compile job alone uses the standard GitHub-hosted
   `xcode-27` image for the macOS 27 SDK. It has no signing credentials and
   returns a helper tied to the source commit and SHA-256. Preview packaging,

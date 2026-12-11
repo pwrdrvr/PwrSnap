@@ -913,12 +913,23 @@ describe("FloatOverHost", () => {
     });
   });
 
-  // Regression: the preview hover row's folder button rendered fully
-  // enabled with title="Reveal in library" and NO onClick — it was a
-  // dead control from the day the toast shipped. Both halves matter:
-  // the host has to pass a handler, and the presentational component
-  // has to disable the button when nobody did.
-  test("the preview's Reveal button opens the toast's capture in the Library", async () => {
+  // The preview is the door: its Open chip, the picture itself and the
+  // footer's Open all open the toast's capture full size in the Library.
+  // Regression ancestry: the hover row's folder button once rendered
+  // enabled with NO onClick — a dead control from the day the toast
+  // shipped. Both halves still matter: the host passes a handler, and the
+  // component disables the chip when nobody did.
+  test.each([
+    ["the Open chip", (el: HTMLElement) =>
+      Array.from(el.querySelectorAll<HTMLElement>("button")).find(
+        (b) => b.dataset.tip === "Open full size" && b.classList.contains("fo__open")
+      )],
+    ["the picture", (el: HTMLElement) => el.querySelector<HTMLElement>(".fo__preview img")],
+    ["the footer's Open", (el: HTMLElement) =>
+      Array.from(el.querySelectorAll<HTMLElement>(".fo__foot-btn.is-primary")).find((b) =>
+        b.textContent?.includes("Open")
+      )]
+  ])("%s opens the toast's capture full size in the Library", async (_name, find) => {
     const api = installHostApi();
     const dispatchMock = window.pwrsnapApi!.dispatch as ReturnType<typeof vi.fn>;
     container = document.createElement("div");
@@ -936,15 +947,14 @@ describe("FloatOverHost", () => {
       });
     });
 
-    const reveal = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.dataset.tip === "Reveal in library"
-    );
-    expect(reveal).toBeDefined();
-    expect(reveal?.disabled).toBe(false);
+    const target = find(container);
+    expect(target).toBeDefined();
+    expect(target).not.toBeNull();
+    expect((target as HTMLButtonElement).disabled ?? false).toBe(false);
 
     dispatchMock.mockClear();
     await act(async () => {
-      reveal?.click();
+      target?.click();
     });
 
     expect(
@@ -953,23 +963,68 @@ describe("FloatOverHost", () => {
       )
     ).toBe(true);
     // Attention transfers to the Library — the toast shouldn't linger
-    // behind it. Same treatment as Edit.
+    // behind it.
     expect(dispatchMock.mock.calls.some((c) => c[0] === "float-over:dismiss")).toBe(true);
   });
 
-  // The other half of the guard: with no handler the button must render
-  // visibly dead. Without this, `disabled={onReveal === undefined}` could
-  // be deleted with the whole suite green (mutation-verified), which is
-  // how a live-looking no-op button gets back in.
-  test("the Reveal button disables itself when no handler is wired", async () => {
+  // The other half of the guard: with no handler the chip must render
+  // visibly dead, and the picture must not look clickable.
+  test("the Open chip disables itself when no handler is wired", async () => {
     const el = await renderFloatOver({ src: "data:image/png;base64,iVBORw0KGgo=" });
-    const reveal = Array.from(el.querySelectorAll("button")).find(
-      (b) => b.dataset.tip === "Reveal in library"
-    );
-    expect(reveal).toBeDefined();
-    expect(reveal?.disabled).toBe(true);
-    // Icon-only button: the sr-only span is its only accessible name.
-    expect(reveal?.textContent).toContain("Reveal in library");
+    const open = el.querySelector<HTMLButtonElement>("button.fo__open");
+    expect(open).not.toBeNull();
+    expect(open?.disabled).toBe(true);
+    // Icon-only at rest: aria-label is its accessible name.
+    expect(open?.getAttribute("aria-label")).toBe("Open full size");
+    expect(el.querySelector(".fo__preview img")?.classList.contains("fo__preview-open")).toBe(false);
+  });
+
+  // Move to Trash takes two clicks and no dialog. One click must never
+  // delete; the second moves the snap to Trash (never purges) and closes
+  // the toast. Leaving the button disarms it.
+  test("Trash arms on the first click and moves to Trash on the second", async () => {
+    const api = installHostApi();
+    const dispatchMock = window.pwrsnapApi!.dispatch as ReturnType<typeof vi.fn>;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(createElement(FloatOverHost));
+    });
+    await act(async () => {
+      api.pushEvent(EVENT_CHANNELS.floatOverState, {
+        kind: "show-loaded",
+        captureId: imageRecord.id,
+        record: imageRecord
+      });
+    });
+
+    const trash = container.querySelector<HTMLButtonElement>('[data-testid="fo-trash"]');
+    expect(trash).not.toBeNull();
+    dispatchMock.mockClear();
+
+    await act(async () => {
+      trash?.click();
+    });
+    expect(dispatchMock.mock.calls.some((c) => c[0] === "library:delete")).toBe(false);
+    expect(trash?.classList.contains("is-armed")).toBe(true);
+
+    // Leaving disarms: the next click arms again rather than deleting.
+    await act(async () => {
+      trash?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+    });
+    expect(trash?.classList.contains("is-armed")).toBe(false);
+    await act(async () => {
+      trash?.click();
+    });
+    expect(dispatchMock.mock.calls.some((c) => c[0] === "library:delete")).toBe(false);
+
+    await act(async () => {
+      trash?.click();
+    });
+    expect(dispatchMock).toHaveBeenCalledWith("library:delete", { id: imageRecord.id });
+    expect(dispatchMock.mock.calls.some((c) => c[0] === "library:purge")).toBe(false);
+    expect(dispatchMock.mock.calls.some((c) => c[0] === "float-over:dismiss")).toBe(true);
   });
 
   test("reads settings from settings-change event payload", async () => {

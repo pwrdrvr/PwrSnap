@@ -10,13 +10,18 @@ import {
   EVENT_CHANNELS,
   type CaptureEnrichment,
   type CaptureRecord,
-  type FloatOverOverflowChoice,
   type Settings,
   type VideoRange
 } from "@pwrsnap/shared";
 import { FloatOver } from "../FloatOver";
+import { FloatOverDockPeek } from "../FloatOverDockPeek";
 import { FloatOverHost } from "../FloatOverHost";
-import { DOCK_TUCK_COUNTDOWN_MS, FIRST_RUN_GRACE_MS } from "../float-over-dock-model";
+import {
+  DOCK_RECENT_LIMIT,
+  DOCK_TUCK_COUNTDOWN_MS,
+  FIRST_RUN_GRACE_MS
+} from "../float-over-dock-model";
+import { PEEK_INTENT_MS } from "../float-over-dock-peek";
 
 beforeAll(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -117,6 +122,7 @@ type HostApi = {
   dispatch: ReturnType<typeof vi.fn>;
   resize: ReturnType<typeof vi.fn>;
   passThrough: ReturnType<typeof vi.fn>;
+  ackDockResize: ReturnType<typeof vi.fn>;
   /** What `library:list` serves, newest first. `showSnap` adds to it. */
   library: CaptureRecord[];
   /** Runs of a verb, as `[request]` tuples. */
@@ -130,7 +136,8 @@ function installHostApi(options: {
   byId?: (id: string) => CaptureRecord | null | Promise<CaptureRecord | null>;
   library?: CaptureRecord[];
   pageSize?: number;
-  overflowChoice?: FloatOverOverflowChoice;
+  /** Main refuses `library:delete` (the row stays in the Library). */
+  deleteFails?: boolean;
 } = {}): HostApi {
   const subscribers = new Map<string, Set<EventHandler>>();
   const library: CaptureRecord[] = options.library ?? [];
@@ -138,10 +145,12 @@ function installHostApi(options: {
     switch (name) {
       case "float-over:capabilities":
         return { ok: true, value: { dock: options.dock ?? true } };
+      case "library:delete":
+        return options.deleteFails === true
+          ? { ok: false, error: { kind: "io", code: "delete_failed", message: "busy" } }
+          : { ok: true, value: undefined };
       case "float-over:tuck":
         return { ok: true, value: { docked: options.dock ?? true } };
-      case "float-over:overflowMenu":
-        return { ok: true, value: { choice: options.overflowChoice ?? null } };
       case "settings:read":
         return { ok: true, value: options.settings ?? settings };
       case "settings:refreshCodexDiscovery":
@@ -188,6 +197,7 @@ function installHostApi(options: {
   });
   const resize = vi.fn();
   const passThrough = vi.fn();
+  const ackDockResize = vi.fn();
   window.pwrsnapApi = {
     dispatch,
     on: (channel: string, handler: EventHandler) => {
@@ -201,6 +211,7 @@ function installHostApi(options: {
     requestFloatOverResize: resize,
     requestFloatOverDockDrag: vi.fn(),
     requestFloatOverState: vi.fn(),
+    ackFloatOverDockResize: ackDockResize,
     setFloatOverPassThrough: passThrough,
     startCaptureDrag: vi.fn()
   } as unknown as NonNullable<Window["pwrsnapApi"]>;
@@ -211,6 +222,7 @@ function installHostApi(options: {
     dispatch,
     resize,
     passThrough,
+    ackDockResize,
     library,
     calls: (verb) =>
       dispatch.mock.calls.filter(([name]) => name === verb).map(([, req]) => req)
@@ -605,7 +617,7 @@ describe("FloatOverHost dock", () => {
     expect(api.calls("float-over:dismiss")).toEqual([]);
   });
 
-  test("explicitly dismissing a failed toast clears it", async () => {
+  test("dismissing a failed toast closes it onto the dock, still marked failed", async () => {
     const api = installHostApi({ settings: offlineSettings });
     const el = await mountHost();
     await showSnap(api, "cap_1", "failed");
@@ -613,8 +625,10 @@ describe("FloatOverHost dock", () => {
       el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click();
     });
     await advance(300);
-    expect(api.calls("float-over:dismiss")).toEqual([{}]);
-    expect(api.calls("float-over:tuck")).toEqual([]);
+    expect(api.calls("float-over:dismiss")).toEqual([]);
+    expect(api.calls("float-over:tuck")).toEqual([{}]);
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+    expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("failed");
   });
 
   test("opening a saved failure outside the catalog keeps it available without retrying", async () => {
@@ -713,27 +727,6 @@ describe("FloatOverHost dock", () => {
     expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("reading");
   });
 
-  test("Clear finished removes expired no-run snaps while keeping actual queued and running runs", async () => {
-    vi.setSystemTime(new Date("2026-09-27T10:00:00.000Z"));
-    const api = installHostApi({ overflowChoice: { kind: "clear-finished" } });
-    const el = await mountHost();
-    for (const id of ["no_run_1", "no_run_2", "no_run_3", "no_run_4"]) {
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-loaded", captureId: id, record: record(id) });
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
-    }
-    await showSnap(api, "queued", "queued");
-    await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
-    await showSnap(api, "running", "running");
-    await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
-    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
-    await advance(FIRST_RUN_GRACE_MS);
-
-    await press(el.querySelector(".fod-more")!);
-    expect(api.calls("float-over:overflowMenu").at(-1)).toMatchObject({ canClearFinished: true });
-    expect(Array.from(el.querySelectorAll(".fod-tab"), (tab) => tab.getAttribute("data-status")))
-      .toEqual(["reading", "waiting"]);
-  });
-
   test("a snap still being read tucks to the dock, and opens from it", async () => {
     const api = installHostApi();
     const el = await mountHost();
@@ -776,8 +769,7 @@ describe("FloatOverHost dock", () => {
 
     await push(api, EVENT_CHANNELS.aiRunUpdated, { enrichment: enrichment("cap_1", "completed") });
     expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("ready");
-    // No ⋮ tab until there are more snaps than tabs: a finished snap
-    // leaves by being opened, or by "Clear finished" in that list.
+    // No ⋮ tab until there are more snaps than tabs.
     expect(el.querySelector(".fod-more")).toBeNull();
     // Nothing on a tab counts time.
     expect(el.querySelector(".fod-tab")?.textContent).toBe("");
@@ -799,8 +791,8 @@ describe("FloatOverHost dock", () => {
     expect(items.map((item) => item.classList.contains("is-current"))).toEqual([true, false]);
     expect(api.resize.mock.calls.at(-1)?.[0]).toMatchObject({ mode: "toast" });
 
-    // X on the second toast: the first is still waiting, so the window
-    // becomes the dock rather than going away.
+    // X on the second toast: the window becomes the dock rather than
+    // going away, and both snaps are on it.
     const dismiss = el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]');
     await act(async () => {
       dismiss?.click();
@@ -810,11 +802,8 @@ describe("FloatOverHost dock", () => {
     expect(api.calls("float-over:dismiss")).toEqual([]);
 
     await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
-    // The dismissed snap is gone; the one still being read waits.
-    expect(Array.from(el.querySelectorAll(".fod-tab")).map((tab) => tab.getAttribute("aria-label"))).toEqual([
-      expect.stringContaining("Toaster snap")
-    ]);
-    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+    // The dock is the newest snaps: the dismissed one is still on it.
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
   });
 
   test("leaving the native window through the rail releases its countdown pause", async () => {
@@ -1031,25 +1020,35 @@ describe("FloatOverHost dock", () => {
     expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("ready");
   });
 
-  test("snaps past three fold into the overflow menu", async () => {
+  test("snaps past three fold behind ⋮ +N, which opens the newest of them on the toast", async () => {
     const api = installHostApi();
     const el = await mountHost();
-    for (const id of ["s1", "s2", "s3", "s4"]) {
-      await showSnap(api, id, "running");
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
+    // Older than s5, which showSnap captures at 10:00:00.
+    for (const [i, id] of ["s1", "s2", "s3", "s4"].entries()) {
+      api.library.push(record(id, `2026-09-27T09:59:5${i}.000Z`));
     }
+    await showSnap(api, "s5", "running");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
     await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
     expect(el.querySelectorAll(".fod-tab")).toHaveLength(3);
 
     const more = el.querySelector(".fod-more");
-    expect(more?.textContent).toContain("+1");
+    expect(more?.textContent).toContain("+2");
     await press(more!);
-    expect(api.calls("float-over:overflowMenu")).toEqual([
-      {
-        items: [{ captureId: "s1", label: expect.stringContaining("reading") }],
-        canClearFinished: false
-      }
-    ]);
+    expect(api.calls("float-over:open")).toEqual([{ captureId: "s2" }]);
+  });
+
+  test("the dock offers the newest twenty snaps, however many the Library holds", async () => {
+    const api = installHostApi();
+    const el = await mountHost();
+    for (let i = 0; i < 30; i += 1) {
+      api.library.push(record(`s${i}`, new Date(Date.UTC(2026, 8, 27, 9, 0, i)).toISOString()));
+    }
+    await showSnap(api, "s30", "completed");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(3);
+    expect(el.querySelector(".fod-more")?.textContent).toContain(`+${DOCK_RECENT_LIMIT - 3}`);
   });
 });
 
@@ -1180,5 +1179,274 @@ describe("FloatOverHost rail: the recent-snaps catalog", () => {
     api.library.splice(api.library.findIndex((row) => row.id === "toast_old"), 1);
     await push(api, EVENT_CHANNELS.capturesChanged, { changedIds: ["toast_old"] });
     expect(el.querySelectorAll(".fo-rail__item")).toHaveLength(2);
+  });
+});
+
+// The peek: rest on a tab and a bigger look at that snap flies out beside
+// the stack, with copy S / M / L, Open full size and Move to Trash.
+describe("FloatOverHost dock peek", () => {
+  async function dockWithTwoSnaps(
+    options: Parameters<typeof installHostApi>[0] = {}
+  ): Promise<{ api: HostApi; el: HTMLDivElement }> {
+    const api = installHostApi(options);
+    const el = await mountHost();
+    await showSnap(api, "cap_1", "completed");
+    await showSnap(api, "cap_2", "completed");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+    await push(api, EVENT_CHANNELS.floatOverDockRoom, { above: 400, below: 400 });
+    return { api, el };
+  }
+  async function hover(target: Element): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+    });
+  }
+  const tab = (el: HTMLElement, i: number): Element => el.querySelectorAll(".fod-tab")[i]!;
+  const peek = (el: HTMLElement): HTMLElement | null =>
+    el.querySelector<HTMLElement>('[data-testid="float-over-dock-peek"]');
+
+  test("opens after the pointer rests on a tab, and the window grows beside and below the stack", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS - 50);
+    expect(peek(el)).toBeNull();
+    await advance(60);
+    expect(peek(el)?.dataset.captureId).toBe("cap_2");
+    // The post tells main where the stack is inside the taller window.
+    const last = api.resize.mock.calls.at(-1)?.[0] as { mode: string; stackTop?: number; stackHeight?: number };
+    expect(last.mode).toBe("dock");
+    expect(last.stackHeight).toBe(2 * 54 + 6);
+    // Room below the stack's top: the window does not grow above it, so
+    // the tabs cannot jump while main catches up.
+    expect(last.stackTop).toBe(0);
+  });
+
+  test("copy M from the card copies the Med preset of that snap", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 1));
+    await advance(PEEK_INTENT_MS + 10);
+    const sizes = peek(el)!.querySelectorAll<HTMLButtonElement>(".fod-peek__size");
+    expect(Array.from(sizes, (b) => b.querySelector("b")?.textContent)).toEqual(["S", "M", "L"]);
+    await act(async () => {
+      sizes[1]!.click();
+    });
+    await flush();
+    expect(api.calls("clipboard:copy")).toEqual([{ captureId: "cap_1", preset: "med" }]);
+    expect(sizes[1]!.textContent).toBe("Copied");
+  });
+
+  test("Open full size hands the snap to the Library and leaves it on the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    await act(async () => {
+      peek(el)!.querySelector<HTMLButtonElement>(".fod-peek__open")!.click();
+    });
+    await flush();
+    expect(api.calls("library:openInLibrary")).toEqual([{ captureId: "cap_2" }]);
+    expect(peek(el)).toBeNull();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
+  });
+
+  test("Trash takes two clicks, then moves the snap to Trash and off the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    const trash = peek(el)!.querySelector<HTMLButtonElement>('[data-testid="float-over-dock-peek-trash"]')!;
+    await act(async () => {
+      trash.click();
+    });
+    expect(api.calls("library:delete")).toEqual([]);
+    await act(async () => {
+      trash.click();
+    });
+    await flush();
+    expect(api.calls("library:delete")).toEqual([{ id: "cap_2" }]);
+    expect(api.calls("library:purge")).toEqual([]);
+    expect(peek(el)).toBeNull();
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+  });
+
+  test("a Trash that main refuses puts the snap back on the dock", async () => {
+    const { api, el } = await dockWithTwoSnaps({ deleteFails: true });
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    const trash = peek(el)!.querySelector<HTMLButtonElement>('[data-testid="float-over-dock-peek-trash"]')!;
+    await act(async () => {
+      trash.click();
+    });
+    await act(async () => {
+      trash.click();
+    });
+    await flush();
+    expect(api.calls("library:delete")).toEqual([{ id: "cap_2" }]);
+    // The row is still in the Library, so the dock reads it back.
+    expect(api.calls("library:listByIds")).toEqual([{ ids: ["cap_2"] }]);
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
+  });
+
+  test("a press on a tab closes the card and still opens the toast", async () => {
+    const { api, el } = await dockWithTwoSnaps();
+    await hover(tab(el, 0));
+    await advance(PEEK_INTENT_MS + 10);
+    expect(peek(el)).not.toBeNull();
+    await press(tab(el, 0));
+    expect(peek(el)).toBeNull();
+    expect(api.calls("float-over:open")).toEqual([{ captureId: "cap_2" }]);
+  });
+
+  test("acknowledges floatOverDockResizeSync after the requested animation frames", async () => {
+    const rafQueue: Array<FrameRequestCallback> = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+    try {
+      const api = installHostApi();
+      await mountHost();
+
+      await push(api, EVENT_CHANNELS.floatOverDockResizeSync, { token: 7, frames: 2 });
+      expect(api.ackDockResize).not.toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!(16);
+      expect(api.ackDockResize).not.toHaveBeenCalled();
+      expect(rafQueue).toHaveLength(1);
+
+      rafQueue.shift()!(32);
+      expect(api.ackDockResize).toHaveBeenCalledTimes(1);
+      expect(api.ackDockResize).toHaveBeenCalledWith(7);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  test("unloaded snap (record: null) shows neutral copy note, not video GIF/MP4 instructions", async () => {
+    installHostApi();
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const peekRoot = createRoot(el);
+    try {
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_loading",
+              addedAt: 1,
+              record: null,
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      const note = el.querySelector(".fod-peek__note")?.textContent;
+      expect(note).toBe("Click the tab to copy.");
+      expect(note).not.toMatch(/GIF|MP4/i);
+
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_vid",
+              addedAt: 2,
+              record: { ...record("cap_vid"), kind: "video" } as CaptureRecord,
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      expect(el.querySelector(".fod-peek__note")?.textContent).toBe(
+        "Click the tab to copy as GIF or MP4."
+      );
+    } finally {
+      await act(async () => peekRoot.unmount());
+      el.remove();
+    }
+  });
+
+  test("PeekCopyRow ignores async copy completion after unmount without leaking timers", async () => {
+    let resolveCopy!: (value: { ok: boolean; value: undefined }) => void;
+    const copyPending = new Promise<{ ok: boolean; value: undefined }>((resolve) => {
+      resolveCopy = resolve;
+    });
+    const api = installHostApi();
+    const baseDispatch = api.dispatch.getMockImplementation() as (
+      name: string,
+      req: Record<string, unknown>
+    ) => Promise<unknown>;
+    api.dispatch.mockImplementation((name: string, req: Record<string, unknown>) =>
+      name === "clipboard:copy" ? copyPending : baseDispatch(name, req)
+    );
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const peekRoot = createRoot(el);
+    try {
+      await act(async () => {
+        peekRoot.render(
+          createElement(FloatOverDockPeek, {
+            item: {
+              captureId: "cap_copy",
+              addedAt: 1,
+              record: record("cap_copy"),
+              enrichment: null,
+              awaitingFirstRun: false
+            },
+            side: "right",
+            strategy: "legacy",
+            top: 0,
+            nubTop: 24,
+            inset: 92,
+            onPointerEnter: () => undefined,
+            onPointerLeave: () => undefined,
+            onOpenFull: () => undefined,
+            onTrash: () => undefined
+          })
+        );
+      });
+      await flush();
+
+      const medSize = el.querySelectorAll<HTMLButtonElement>(".fod-peek__size")[1]!;
+      await act(async () => {
+        medSize.click();
+      });
+      expect(api.calls("clipboard:copy")).toEqual([{ captureId: "cap_copy", preset: "med" }]);
+
+      // Unmount before clipboard:copy settles (user closed peek or switched tabs).
+      await act(async () => peekRoot.unmount());
+      const timersBeforeResolve = vi.getTimerCount();
+
+      await act(async () => {
+        resolveCopy({ ok: true, value: undefined });
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(timersBeforeResolve);
+    } finally {
+      el.remove();
+    }
   });
 });

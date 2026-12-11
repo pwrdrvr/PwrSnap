@@ -87,3 +87,9 @@ __pycache__/
 # Rust transport build output
 **/target/
 apps/desktop/build/mcp/
+
+# Portfolio screenshot harness (apps/desktop/e2e/portfolio-shots.spec.ts):
+# generated fixture media and the captured PNGs. Rebuilt on demand.
+apps/desktop/e2e/fixtures/portfolio/assets/
+apps/desktop/e2e/fixtures/portfolio/.scratch/
+apps/desktop/portfolio-shots/

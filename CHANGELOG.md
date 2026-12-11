@@ -1,5 +1,84 @@
 # Changelog
 
+## v1.4.11 - 2026-12-07
+
+- Capture Repair - Fixed older snaps whose saved source no longer matched
+  the image used by the editor. The repair dialog now lists snaps that
+  failed during a re-run and lets you reveal them in the Library.
+- Float-Over - Fixed the preview closing while the pointer is still over
+  the recent snaps rail after opening another snap from it.
+- Security - Updated dependencies to address reported vulnerabilities.
+
+## v1.4.10 - 2026-12-05
+
+- Tray - Added a Recent strip and grouped capture controls around Quick
+  Capture and Record. All Screens has separate buttons for a stitched image
+  and a Library group with one snap per display.
+- Snap Previews - Added full-size Open and Move to Trash actions to snap
+  previews. Hover over an edge tab to peek at the snap and copy it at your
+  chosen size.
+- Multi-Display Capture - Fixed the tray opening on the wrong display and
+  overlapping screen grabs sometimes including the previous grab's preview.
+
+## v1.4.9 - 2026-12-04
+
+- Library Groups - Added stacked cards for related snaps in Grid and Reel.
+  Browse members in a filmstrip, detach individual snaps, or trash and
+  restore the whole group together.
+- Multi-Snap Capture - Separate multi-picks now appear together in the
+  Library. Burst Review defaults to keeping multiple snaps as a group,
+  and the Cart can save snaps as a group.
+- Group Exports - Copy or drag all snaps in a group, export them as a ZIP,
+  or create a contact sheet directly from the Library.
+
+## v1.4.8 - 2026-12-02
+
+- Burst Review - Added culling with undo and redo, plus a live contact sheet
+  preview for selected frames.
+- Burst Exports - Added direct copy and drag for selected frames, plus ZIP
+  and contact sheet exports from Burst Review. You can also save the contact
+  sheet as a single snap in the Library.
+
+## v1.4.7 - 2026-12-02
+
+- Video Editing - Added optional on-device filler-word cut suggestions on
+  macOS 26 and later. Review the suggested cuts and apply the ones you want.
+- MP4 Export - Added a warning when your export settings would leave out
+  recorded audio, with a shortcut to turn audio back on.
+
+## v1.4.6 - 2026-12-01
+
+- Video Editing - Improved editing long recordings with timeline zoom and pan,
+  direct range cuts, and a preview that plays across cut joins. You can jump
+  between edits with the keyboard and undo up to 300 steps.
+- Video Exports - Added a render queue in the Library so you can start exports
+  explicitly and follow their progress while continuing to edit.
+- Video Playback and Export - Fixed timing across cuts to keep picture and
+  sound aligned. Pressing Play after a media error now retries the source.
+
+## v1.4.5 - 2026-11-29
+
+- Cart Exports - Added Copy All to put multiple snaps on the clipboard as
+  separate image files. You can also drag them out together, export a ZIP,
+  or make a single contact sheet with a configurable layout and background.
+- Burst Review - Improved the filmstrip so the current snap and the snaps
+  you’ve chosen to keep are easier to tell apart. The strip follows keyboard
+  navigation and keeps clicked thumbnails in view.
+
+## v1.4.4 - 2026-11-24
+
+- Performance Diagnostics - Fixed Chromium trace redaction running on the
+  main process, where it could distort CPU profiles recorded at the same
+  time. Redaction now runs in a separate worker.
+
+## v1.4.3 - 2026-11-24
+
+- AI Settings - Added a Jobs overview that shows which provider and model
+  runs each AI job and which caption fallback is configured. Provider pages
+  also show the jobs they handle.
+- Settings - Improved navigation and made DevTools, logs, and performance
+  monitoring easier to find under Support > Troubleshooting.
+
 ## v1.4.2 - 2026-11-23
 
 - Apple Intelligence Captions - Fixed captioning stopping when the on-device

@@ -29,11 +29,11 @@ export function useNow(active: boolean): number {
   return now;
 }
 
-/** Fixed, failed again, skipped, then the snap in flight (or a held slot
+/** Fixed, failed again, couldn't read, skipped, then the snap in flight (or a held slot
  *  while the job waits out its own pace). */
 export function RepairSplitBar({ job, small }: { job: EnrichmentRepairJob; small?: boolean }): ReactElement {
   const seg = repairBarSegments(job);
-  const pct = Math.floor(Math.min(1, seg.ok + seg.bad + seg.skip) * 100);
+  const pct = Math.floor(Math.min(1, seg.ok + seg.bad + seg.unreadable + seg.skip) * 100);
   const width = (fraction: number): { width: string } => ({ width: `${fraction * 100}%` });
   return (
     <div
@@ -47,6 +47,7 @@ export function RepairSplitBar({ job, small }: { job: EnrichmentRepairJob; small
     >
       {seg.ok > 0 ? <i className="ps-repair-bar__ok" style={width(seg.ok)} /> : null}
       {seg.bad > 0 ? <i className="ps-repair-bar__bad" style={width(seg.bad)} /> : null}
+      {seg.unreadable > 0 ? <i className="ps-repair-bar__unreadable" style={width(seg.unreadable)} /> : null}
       {seg.skip > 0 ? <i className="ps-repair-bar__skip" style={width(seg.skip)} /> : null}
       {seg.live > 0 ? <i className="ps-repair-bar__live" style={width(seg.live)} /> : null}
       {seg.held > 0 ? <i className="ps-repair-bar__held" style={width(seg.held)} /> : null}
@@ -54,8 +55,8 @@ export function RepairSplitBar({ job, small }: { job: EnrichmentRepairJob; small
   );
 }
 
-/** "● 16 fixed  ● 1 failed again  ● 1 skipped" — skipped and failed only
- *  when there are any. */
+/** "● 16 fixed  ● 1 failed again  ● 2 can't read file  ● 1 skipped" — each
+ *  of the last three only when there are any. */
 export function RepairLegend({ job }: { job: EnrichmentRepairJob }): ReactElement {
   return (
     <div className="ps-repair-legend">
@@ -67,6 +68,12 @@ export function RepairLegend({ job }: { job: EnrichmentRepairJob }): ReactElemen
         <span>
           <i className="ps-repair-dot is-bad" aria-hidden="true" />
           <b>{job.failed.toLocaleString()}</b> failed again
+        </span>
+      ) : null}
+      {job.unreadable > 0 ? (
+        <span>
+          <i className="ps-repair-dot is-unreadable" aria-hidden="true" />
+          <b>{job.unreadable.toLocaleString()}</b> can&apos;t read file
         </span>
       ) : null}
       {job.skipped > 0 ? (
@@ -126,7 +133,7 @@ function toastDetail(job: EnrichmentRepairJob, now: number): { text: string; hel
     };
   }
   if (job.state === "stopped") return { text: repairStopReasonText(job.stopReason), held: true };
-  if (job.state === "completed" && job.failed === 0 && job.skipped === 0) return { text: "AI re-run finished", held: false };
+  if (job.state === "completed" && job.failed === 0 && job.unreadable === 0 && job.skipped === 0) return { text: "AI re-run finished", held: false };
   return { text: repairJobTally(job), held: false };
 }
 

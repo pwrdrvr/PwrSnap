@@ -9,6 +9,11 @@ type WindowSpy = {
   restore: ReturnType<typeof vi.fn>;
   focus: ReturnType<typeof vi.fn>;
   show: ReturnType<typeof vi.fn>;
+  showInactive: ReturnType<typeof vi.fn>;
+  destroy: ReturnType<typeof vi.fn>;
+  setAlwaysOnTop: ReturnType<typeof vi.fn>;
+  setVisibleOnAllWorkspaces: ReturnType<typeof vi.fn>;
+  excludedFromShownWindowsMenu: boolean;
   setPosition: ReturnType<typeof vi.fn>;
   loadFile: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
@@ -47,6 +52,11 @@ function makeWindowSpy(options?: Record<string, unknown>): WindowSpy {
     restore: vi.fn(),
     focus: vi.fn(),
     show: vi.fn(),
+    showInactive: vi.fn(),
+    destroy: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
+    excludedFromShownWindowsMenu: false,
     setPosition: vi.fn(),
     loadFile: vi.fn().mockResolvedValue(undefined),
     loadURL: vi.fn().mockResolvedValue(undefined),
@@ -426,5 +436,53 @@ describe("settings window placement", () => {
     });
     expect(documentWindow.setPosition).toHaveBeenCalledWith(2420, 160, false);
     expect(documentWindow.focus).toHaveBeenCalledTimes(1);
+  });
+
+  test("ignores the off-screen focus-sink window when choosing a display for Settings", async () => {
+    const { installFocusSink, disposeFocusSink } = await import("../focus-sink");
+    // Construct a mock focus-sink at (-10000, -10000) and report it as focused,
+    // which is its deliberate state right after the tray popover hides on macOS.
+    installFocusSink();
+    const sinkWindow = electronMock.windows.at(-1)!;
+    electronMock.getFocusedWindow.mockReturnValue(sinkWindow);
+    electronMock.getPrimaryDisplay.mockReturnValue({
+      workArea: { x: 1920, y: 25, width: 1920, height: 1055 }
+    });
+    // If sourceDisplayForWindow mistakenly queries getDisplayMatching with the
+    // sink's (-10000, -10000) bounds, it would return this wrong display.
+    electronMock.getDisplayMatching.mockReturnValue({
+      workArea: { x: -1920, y: 0, width: 1920, height: 1080 }
+    });
+
+    try {
+      const { createSettingsWindow } = await import("../window");
+      createSettingsWindow();
+
+      expect(electronMock.getDisplayMatching).not.toHaveBeenCalled();
+      expect(electronMock.constructedOptions.at(-1)).toMatchObject({
+        x: 2160,
+        y: 123
+      });
+    } finally {
+      disposeFocusSink();
+    }
+  });
+
+  test("ignores degenerate zero-sized sourceBounds instead of anchoring to origin", async () => {
+    electronMock.getFocusedWindow.mockReturnValue(null);
+    electronMock.getPrimaryDisplay.mockReturnValue({
+      workArea: { x: 1920, y: 25, width: 1920, height: 1055 }
+    });
+
+    const { createSettingsWindow } = await import("../window");
+    createSettingsWindow(undefined, {
+      sourceBounds: { x: 0, y: 0, width: 0, height: 0 }
+    });
+
+    expect(electronMock.getDisplayMatching).not.toHaveBeenCalled();
+    expect(electronMock.constructedOptions.at(-1)).toMatchObject({
+      x: 2160,
+      y: 123
+    });
   });
 });

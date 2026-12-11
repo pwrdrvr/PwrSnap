@@ -41,7 +41,7 @@ vi.mock("../../sizzle/sizzle-close-barrier", () => ({
 }));
 
 const { openBurstReviewWindow } = await import("../burst-review-window");
-const { BURST_TEMP_PREFIX, getBurstSessionView, openBurstSession } = await import("../burst-session");
+const { BURST_TEMP_PREFIX, getBurstSessionView, markBurstExported, openBurstSession } = await import("../burst-session");
 
 const roots: string[] = [];
 
@@ -104,5 +104,14 @@ describe("burst review window lifecycle", () => {
     fire("will-quit");
     expect(existsSync(b.rootDir)).toBe(false);
     for (const l of h.quitCancelled) l();
+  });
+
+  test("once a burst has been exported, closing skips the discard confirm and deletes its stills", async () => {
+    const a = burst();
+    expect(h.guards.get(a.id)!.needsConfirm()).toBe(true);
+    markBurstExported(a.id);
+    expect(h.guards.get(a.id)!.needsConfirm()).toBe(false);
+    h.guards.get(a.id)!.onClosed();
+    await vi.waitFor(() => expect(existsSync(a.rootDir)).toBe(false));
   });
 });

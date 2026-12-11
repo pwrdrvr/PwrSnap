@@ -13,3 +13,17 @@ export function stagedPnpmConfigEnv(stageDir) {
     PNPM_CONFIG_GLOBAL_PNPMFILE: hookPath
   };
 }
+
+export function macosProductionDeployArgs(stageDir) {
+  // The workspace already used the patched build tools. Production staging
+  // omits them, so unused patches are allowed for this deploy alone.
+  return [
+    "deploy",
+    "--filter",
+    "@pwrsnap/desktop",
+    "--prod",
+    "--legacy",
+    "--config.allow-unused-patches=true",
+    stageDir
+  ];
+}

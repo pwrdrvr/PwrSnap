@@ -48,11 +48,25 @@ picks), Box (the union box, opaque), and Separate, which saves one
 ordinary capture per pick. A set has no record kind and no bundle concept
 of its own: each item is a normal v2 bundle with its own source app, window
 title, pixel density and (for at most one item) cursor layer, cropped exactly
-as a lone pick of the same rect would be. That keeps the clipboard, editor,
-export and enrichment paths unaware that sets exist. The float-over opens on
-the first pick and the rest wait in its recent-snaps rail. Linking set
-members in the index and manifest (a `set_id` beside `family_id`) is a
-deliberate later step, not a precondition.
+as a lone pick of the same rect would be. When 2+ items are saved together
+(from Multi-pick Separate, Burst Review's default **Keep as group**, or
+Cart's **Save as group**), they share a nullable non-FK `set_id` and 0-based
+`set_index` in SQLite (migration `0040_capture_sets.sql`) and in
+`BundleManifestV2`, so `.pwrsnap` import and the boot filename maintenance
+pass recover groups if the SQLite index is rebuilt. The clipboard, editor,
+and enrichment paths stay unaware that sets exist; the float-over opens on
+the first pick and the rest wait in its recent-snaps rail. In the Library
+Grid and Reel, `library:list` (`collapseSets: true`) collapses live captures
+sharing a `set_id` into one stacked card (represented by its newest live
+member, preserving O(log N) keyset pagination via `idx_captures_recency` +
+covering `idx_captures_set_member`, with `set_count` and up to 3 ordered
+preview thumbnails). Selecting a group shows an inline member filmstrip on
+the stage to inspect, edit, detach (`library:removeFromSet`), or trash
+individual members without cluttering the main reel, and reuses
+`CartExportPanel` in `DetailRail` for Copy all, Zip, and Contact Sheet
+export. Trashing a group moves all members to Trash as one undoable batch;
+removing or trashing down to one remaining member unwraps it back into a
+plain snap (and 1-click Undo restores the group).
 
 Two things it is **not**:
 
@@ -249,7 +263,21 @@ already found. A stretch counts as still only if the picture holds AND the
 recorded audio stays below speech level, because a static screen with someone
 talking over it is content, not idle. One cached ffmpeg pass per capture
 (`recording/video-activity.ts`), a derived-cache lane like the filmstrip
-and waveform.
+and waveform. Optional speech-to-text filler cut suggestions
+(`video:fillerSuggestions`, `recording/video-fillers.ts`) layer cleanly on top
+of the same non-destructive segment model: manual editing never depends on
+transcription, nothing runs automatically on open, and nothing cuts speech
+until the user accepts a proposal (every accept or batch apply commits through
+`video:edit` and reverts with `⌘Z`). On macOS 26+ the bundled
+`PwrSnapSpeechTranscriber` helper runs on-device Apple `SpeechAnalyzer`
+transcription (preferring the microphone track when present) and verifies
+contextual discourse fillers and false starts with a fresh, tool-less Apple
+Foundation Models (`SystemLanguageModel.default`) before/after grammar check,
+degrading cleanly to deterministic hesitation and stutter detection when Apple
+Intelligence is unavailable. Off-device OpenAI Whisper transcription is never
+triggered automatically and requires explicit operator opt-in. Derived filler
+analyses cache under `<cacheRoot>/video/<id>/` through the derived-cache
+admission gate.
 
 **A frame of a video becomes an ordinary snap.** Copy Frame and Save Frame
 as Snap (the video stage's right-click menu and the export panel's FRAME
@@ -275,12 +303,20 @@ Cursor layer a screenshot has. It records no sound or camera,
 and `recording:start` refuses a burst that asks for them. At Stop the
 recording service hands the temp directory to a burst session
 (`burst/burst-session.ts`), which owns it from then on. The Burst Review
-window shows the stills from that directory. Keep turns the chosen ones into
-ordinary snaps: each is captured at its frame's own time and tagged `burst`.
-Optionally it gets a removable text layer giving that time and the offset
-from the first kept still, as data, not pixels. Everything not kept is
-deleted, because a burst is a way to catch a moment, not a new kind of
-capture. Bursts are macOS-only (`outputs.burst` in the recording
+window shows the stills from that directory, lets the user cull unwanted
+stills with undo/redo, preview the chosen stills as a live contact sheet, and
+export them directly (contact sheet copy/save/drag, multi-file clipboard
+copy/drag, or Zip) without saving anything to the Library. Exported clipboard
+files stage outside the burst temp directory (`pwrsnap-burst-clipboard`) so
+pasting survives closing the burst, and once exported, Done/closing discards
+the burst without a confirmation prompt. Keep defaults to **Keep as group**
+when 2+ stills are chosen (ordinary snaps tagged `burst`, linked by a shared
+`set_id` and capture-order `set_index` so they land as one stacked Library
+card), while also offering **Save as 1 contact sheet** (tagged `burst` and
+`contact-sheet`) and **Keep N individual snaps** (each captured at its
+frame's own time, with optional removable time-label and Cursor layers). Everything not
+kept is deleted, because a burst is a way to catch a moment, not a new kind
+of capture. Bursts are macOS-only (`outputs.burst` in the recording
 capabilities) until another backend can write stills.
 
 **A duplicate is an independent capture; the family is only a label.**

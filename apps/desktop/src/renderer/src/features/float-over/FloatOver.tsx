@@ -23,6 +23,7 @@ import { useFieldEditor } from "../shared/useFieldEditor";
 import { HoverAutoplayVideo } from "../shared/HoverAutoplayVideo";
 import { SourceChip } from "../shared/SourceChip";
 import { AppUpdateRow } from "../update/AppUpdateRow";
+import { TrashArmButton } from "../shared/TrashArmButton";
 import type { PresetMetricMap } from "../shared/usePresetRenderMetrics";
 import {
   VideoExportPresetsPanel,
@@ -406,7 +407,7 @@ export function FloatOver({
   sidebarVisible = true,
   externalHover = false,
   onEdit,
-  onReveal,
+  onTrash,
   onCopy,
   onCopyPath,
   onDragFile,
@@ -496,13 +497,15 @@ export function FloatOver({
    *  toast (the rail beside it), or its menu is open. Pauses the
    *  countdown exactly as hovering the toast does. */
   externalHover?: boolean;
+  /** Open the snap full size: the footer's Open, the Open chip on the
+   *  preview, and a click on the picture itself. The parent dispatches
+   *  `library:openInLibrary`, where the snap shows big and can be marked
+   *  up. Without it the Open controls render disabled, never as live
+   *  no-ops. */
   onEdit?: () => void;
-  /** Fired from the folder button on the image preview's hover row.
-   *  Parent dispatches `library:openInLibrary` so the toast's capture
-   *  is showing in the Library when attention transfers there. Without
-   *  this prop wired (which was the original bug), the button rendered
-   *  fully enabled and did nothing at all on click. */
-  onReveal?: () => void;
+  /** Move this snap to the Library's Trash (two clicks, see
+   *  TrashArmButton). Image snaps only: a recording has Discard. */
+  onTrash?: () => void;
   /** Fired when the user clicks Low / Med / High in the toast. The
    *  parent dispatches `clipboard:copy` with the preset; this
    *  component just animates the "copied" badge. Without this prop
@@ -1203,10 +1206,16 @@ export function FloatOver({
               range={videoTrim.range}
             />
           ) : (
+            // The picture is the door: a click opens it full size (a drag
+            // still drags the PNG out). The Open chip below is the same
+            // action as a real button, for the keyboard and for anyone
+            // who would not think to click a picture.
             <img
               src={visibleSrc}
               alt="capture preview"
+              className={onEdit !== undefined ? "fo__preview-open" : undefined}
               draggable
+              onClick={() => onEdit?.()}
               onDragStart={dragFile}
               onLoad={() => {
                 if (visibleSrc === src) setSourceLoaded(true);
@@ -1236,27 +1245,24 @@ export function FloatOver({
                   <FoIcon name="hand" size={11} /> Drag
                 </button>
               </div>
-              <div className="fo__preview-actions-r">
-                <button
-                  className="fo__hover-btn"
-                  title="Open in editor"
-                  onClick={() => onEdit?.()}
-                  disabled={onEdit === undefined}
-                >
-                  <FoIcon name="pen-line" size={11} /> Edit
-                </button>
-                <button
-                  className="fo__hover-btn"
-                  type="button"
-                  data-tip="Reveal in library"
-                  onClick={() => onReveal?.()}
-                  disabled={onReveal === undefined}
-                >
-                  <FoIcon name="folder-open" size={11} />
-                  <span className="sr-only">Reveal in library</span>
-                </button>
-              </div>
             </div>
+          )}
+          {asset?.kind !== "video" && (
+            // Always on screen, so "you can see this bigger" is visible
+            // before any hover; it grows its label while the preview is
+            // hovered (CSS).
+            <button
+              className="fo__open"
+              type="button"
+              data-tip="Open full size"
+              data-tip-detail="View, mark up, crop"
+              aria-label="Open full size"
+              onClick={() => onEdit?.()}
+              disabled={onEdit === undefined}
+            >
+              <FoIcon name="expand" size={11} />
+              <span className="fo__open-label" aria-hidden="true">Open full size</span>
+            </button>
           )}
         </div>
 
@@ -1605,17 +1611,29 @@ export function FloatOver({
                 Discard
               </button>
             )}
+            {asset?.kind !== "video" && onTrash !== undefined ? (
+              <TrashArmButton
+                className="fo__foot-btn fo__foot-btn--icon"
+                onConfirm={onTrash}
+                testId="fo-trash"
+              />
+            ) : null}
             <button className="fo__foot-btn" onClick={dismissNow}>
               Dismiss
             </button>
+            {/* Open, not Edit: most people want to SEE the snap bigger,
+                and "Edit" promised work they had not come to do. Same
+                place either way — the Library, full size, where it can
+                also be marked up. */}
             <button
               className="fo__foot-btn is-primary"
               type="button"
               onClick={() => onEdit?.()}
               disabled={onEdit === undefined}
-              title="Open in Library editor"
+              data-tip="Open full size"
+              data-tip-detail="View, mark up, crop"
             >
-              <FoIcon name="pen-line" size={11} /> Edit
+              <FoIcon name="expand" size={11} /> Open
             </button>
           </div>
         </div>

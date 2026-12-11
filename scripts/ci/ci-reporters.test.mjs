@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import VitestReporter from "./vitest-ci-reporter.mjs";
 import PlaywrightReporter from "./playwright-ci-reporter.mjs";
+import { unitSelection } from "./run-unit-selection.mjs";
 
 const directories = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   delete process.env.PWRSNAP_CI_TEST_REPORT;
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
@@ -19,11 +21,25 @@ function reportFile() {
 }
 
 describe("CI completion reporters", () => {
+  it("reports the discovery method chosen for an empty, related, unsupported or oversized change set", () => {
+    for (const [files, mode] of [
+      [[], "full"], [["packages/shared/src/ipc.ts"], "related"], [["apps/desktop/e2e/input.ts"], "full-fallback"],
+      [["apps/desktop/src/main/" + "x".repeat(28000) + ".ts"], "full-fallback"],
+    ]) {
+      const selection = unitSelection(files);
+      expect(selection.mode).toBe(mode);
+      expect(selection.args[0]).toBe(mode === "related" ? "related" : "run");
+    }
+  });
+
   it("requires exactly the Vitest modules selected by the lane's sequencer", async () => {
+    vi.stubEnv("PWRSNAP_UNIT_SELECTION", "related");
+    vi.stubEnv("PWRSNAP_UNIT_SCOPE", JSON.stringify({ changedInputs: 1 }));
+    vi.stubEnv("PWRSNAP_WINDOWS_NATIVE_CLIPBOARD_SMOKE", "0");
     for (let mask = 1; mask < 16; mask++) {
       const destination = reportFile();
       const project = { name: "desktop-main" };
-      const all = Array.from({ length: 4 }, (_, i) => ({ project, moduleId: `/test-${i}` }));
+      const all = Array.from({ length: 4 }, (_, i) => ({ project, moduleId: path.resolve("specs", `test-${i}`) }));
       const selected = all.filter((_, i) => mask & (1 << i));
       class Sequencer {
         async shard() { return selected; }
@@ -41,10 +57,30 @@ describe("CI completion reporters", () => {
         reporter.onTestModuleEnd(module);
       }
       reporter.onTestRunEnd(modules, [], "passed");
-      expect(JSON.parse(readFileSync(destination, "utf8")).complete).toBe(true);
+      const report = JSON.parse(readFileSync(destination, "utf8"));
+      expect(report.complete).toBe(true);
+      expect(report.selection).toEqual({ mode: "related", changedInputs: 1, files: selected.map((s) => "specs/" + path.basename(s.moduleId)) });
       reporter.finished.pop();
       reporter.onTestRunEnd(modules, [], "passed");
       expect(JSON.parse(readFileSync(destination, "utf8")).complete).toBe(false);
+    }
+  });
+
+  it("rejects an exact-suite filter that discovered a different inventory", async () => {
+    vi.stubEnv("PWRSNAP_UNIT_SELECTION", "suites");
+    const file = "apps/desktop/scripts/staged-pnpm-config.test.mjs";
+    const spec = { moduleId: path.resolve(file), project: { name: "desktop-main" } };
+    for (const expected of [[file], [], [file, "missing.test.mjs"]]) {
+      vi.stubEnv("PWRSNAP_RELATED_FILES", JSON.stringify(expected));
+      const reporter = new VitestReporter();
+      reporter.onInit({ config: {} });
+      await reporter.onTestRunStart([spec]);
+      const module = { ...spec, errors: () => [], children: { allSuites: () => [], allTests: () => [] } };
+      reporter.onTestModuleCollected(module);
+      reporter.onTestModuleEnd(module);
+      const destination = reportFile();
+      reporter.onTestRunEnd([module], [], "passed");
+      expect(JSON.parse(readFileSync(destination, "utf8")).complete).toBe(expected.length === 1);
     }
   });
 
@@ -58,11 +94,14 @@ describe("CI completion reporters", () => {
     ]) {
       const destination = reportFile();
       const reporter = new PlaywrightReporter();
-      reporter.onBegin({}, { allTests: () => [{
+      reporter.onBegin({ rootDir: path.resolve("specs"), metadata: { ciSelection: "specs" } }, { allTests: () => [{
+        location: { file: path.resolve("specs", "example.spec.ts") },
         id: "test", titlePath: () => ["test"], outcome: () => outcome, expectedStatus, results,
       }] });
       reporter.onEnd({ status: "failed" });
-      expect(JSON.parse(readFileSync(destination, "utf8")).complete).toBe(complete);
+      const report = JSON.parse(readFileSync(destination, "utf8"));
+      expect(report.complete).toBe(complete);
+      expect(report.selection).toEqual({ mode: "specs", files: ["example.spec.ts"] });
     }
   });
 
@@ -155,10 +194,11 @@ describe("CI completion reporters", () => {
   it("compares Playwright's selected test IDs before and after execution", () => {
     for (const change of ["none", "reorder", "missing", "extra", "replace", "duplicate"]) {
       const destination = reportFile();
-      const makeTest = (id) => ({ id, titlePath: () => [id], outcome: () => "expected", expectedStatus: "passed", results: [{ status: "passed" }] });
+      const makeTest = (id) => ({ id, location: { file: path.resolve("example.spec.ts") }, titlePath: () => [id],
+        outcome: () => "expected", expectedStatus: "passed", results: [{ status: "passed" }] });
       let tests = [makeTest("a"), makeTest("b")];
       const reporter = new PlaywrightReporter();
-      reporter.onBegin({}, { allTests: () => tests });
+      reporter.onBegin({ rootDir: process.cwd() }, { allTests: () => tests });
       if (change === "reorder") tests = tests.toReversed();
       if (change === "missing") tests.pop();
       if (change === "extra") tests.push(makeTest("c"));

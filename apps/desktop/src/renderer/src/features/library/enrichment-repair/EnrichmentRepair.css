@@ -728,6 +728,10 @@
   background: var(--danger);
 }
 
+.ps-repair-bar__unreadable {
+  background: repeating-linear-gradient(135deg, var(--danger) 0 3px, transparent 3px 6px);
+}
+
 .ps-repair-bar__skip {
   background: var(--text-muted);
   opacity: 0.55;
@@ -787,6 +791,11 @@
 
 .ps-repair-dot.is-bad {
   background: var(--danger);
+}
+
+.ps-repair-dot.is-unreadable {
+  border: 1.5px solid var(--danger);
+  background: transparent;
 }
 
 .ps-repair-dot.is-live {
@@ -1025,3 +1034,119 @@
   gap: 6px;
 }
 
+
+/* Which snaps failed or could not be read, and why. */
+.ps-repair-fails {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-repair-fails__toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-bright);
+  font: 500 12px/1.2 var(--font-sans);
+  cursor: pointer;
+}
+
+.ps-repair-fails__toggle:focus-visible {
+  outline-offset: 2px;
+}
+
+.ps-repair-fails__chev {
+  transition: transform 120ms ease;
+}
+
+.ps-repair-fails__toggle[aria-expanded="true"] .ps-repair-fails__chev {
+  transform: rotate(90deg);
+}
+
+.ps-repair-fails__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  list-style: none;
+}
+
+.ps-repair-fail {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 3px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 400 12px/1.3 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-repair-fail:hover:not(:disabled) {
+  background: var(--bg-panel-hover);
+  color: var(--text-primary);
+}
+
+.ps-repair-fail:focus-visible {
+  outline-offset: -2px;
+}
+
+.ps-repair-fail:disabled {
+  cursor: default;
+}
+
+.ps-repair-fail__reason {
+  grid-row: span 3;
+  align-self: start;
+  padding: 2px 6px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-pill);
+  color: var(--danger);
+  font: 600 10.5px/1.2 var(--font-sans);
+  white-space: nowrap;
+}
+
+.ps-repair-fail__reason.is-unreadable {
+  border-style: dashed;
+}
+
+.ps-repair-fail__snap {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ps-repair-fail__win {
+  overflow: hidden;
+  color: var(--text-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ps-repair-fail__msg {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.ps-repair-fails__more {
+  padding: 6px 8px;
+  color: var(--text-muted);
+  font: 400 12px/1.3 var(--font-sans);
+}

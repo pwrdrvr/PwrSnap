@@ -159,6 +159,136 @@ export function pxToSec(px: number, durationSec: number, widthPx: number): numbe
   return clampTime((px / widthPx) * durationSec, durationSec);
 }
 
+/** Visible window of a zoomable timeline strip, in source seconds. */
+export type TimelineViewport = {
+  zoom: number;
+  startSec: number;
+  endSec: number;
+};
+
+/** Maximum timeline density (CSS px per source second). Keeps short
+ *  clips from over-zooming while letting 5-minute recordings zoom to
+ *  ~32× (where a 0.4 s speech filler is ~45 px wide). */
+export const TIMELINE_MAX_PX_PER_SEC = 120;
+
+export const TIMELINE_ZOOM_STEPS: readonly number[] = [1, 2, 4, 8, 16, 32, 64];
+
+/** Highest useful zoom multiplier for a clip of `durationSec` on a
+ *  strip of `widthPx`. Returns `1` when Fit is already at or above
+ *  `TIMELINE_MAX_PX_PER_SEC`. */
+export function maxTimelineZoom(durationSec: number, widthPx: number): number {
+  if (!(durationSec > 0) || !(widthPx > 0)) return 1;
+  const raw = (durationSec * TIMELINE_MAX_PX_PER_SEC) / widthPx;
+  return Math.max(1, Math.min(64, raw));
+}
+
+/** Next discrete zoom step up (`1`) or down (`-1`), bounded by `[1, maxZoom]`. */
+export function nextTimelineZoom(currentZoom: number, direction: -1 | 1, maxZoom: number): number {
+  const cap = Math.max(1, maxZoom);
+  const cur = Math.min(Math.max(1, currentZoom), cap);
+  if (direction === 1) {
+    for (const step of TIMELINE_ZOOM_STEPS) {
+      if (step > cur + 1e-6 && step <= cap + 1e-6) return step;
+    }
+    return cap > cur + 0.25 ? Math.round(cap * 10) / 10 : cur;
+  }
+  for (let i = TIMELINE_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    const step = TIMELINE_ZOOM_STEPS[i]!;
+    if (step < cur - 1e-6) return step;
+  }
+  return 1;
+}
+
+/** Clamp a zoom + start time into `[0, durationSec]`. */
+export function clampTimelineViewport(
+  durationSec: number,
+  zoom: number,
+  startSec: number
+): TimelineViewport {
+  const d = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
+  const z = Math.max(1, Number.isFinite(zoom) ? zoom : 1);
+  if (d <= 0 || z <= 1 + 1e-6) return { zoom: 1, startSec: 0, endSec: d };
+  const span = d / z;
+  const maxStart = Math.max(0, d - span);
+  const start = Math.min(Math.max(Number.isFinite(startSec) ? startSec : 0, 0), maxStart);
+  return { zoom: z, startSec: start, endSec: Math.min(d, start + span) };
+}
+
+/** Zoom to `nextZoom` while keeping `anchorSec` pinned at its current
+ *  screen position (or at `anchorRatio`, defaulting to centre when the
+ *  anchor is off-screen). */
+export function zoomTimelineViewport(
+  viewport: TimelineViewport,
+  durationSec: number,
+  nextZoom: number,
+  anchorSec: number,
+  anchorRatio?: number
+): TimelineViewport {
+  const d = Math.max(0, durationSec);
+  const z = Math.max(1, nextZoom);
+  if (d <= 0 || z <= 1 + 1e-6) return { zoom: 1, startSec: 0, endSec: d };
+  const clampedAnchor = clampTime(anchorSec, d);
+  const curSpan = viewport.endSec - viewport.startSec;
+  let ratio: number;
+  if (anchorRatio !== undefined && Number.isFinite(anchorRatio)) {
+    ratio = Math.min(1, Math.max(0, anchorRatio));
+  } else if (curSpan > 0 && clampedAnchor >= viewport.startSec && clampedAnchor <= viewport.endSec) {
+    ratio = (clampedAnchor - viewport.startSec) / curSpan;
+  } else {
+    ratio = 0.5;
+  }
+  const nextSpan = d / z;
+  return clampTimelineViewport(d, z, clampedAnchor - ratio * nextSpan);
+}
+
+/** Scroll a zoomed viewport only if `targetSec` falls outside the
+ *  comfortable interior margin. Keeps playback and jumps on screen
+ *  without disturbing manual framing when already visible. */
+export function revealTimeInViewport(
+  viewport: TimelineViewport,
+  durationSec: number,
+  targetSec: number,
+  options: { marginRatio?: number; landRatio?: number } = {}
+): TimelineViewport {
+  if (viewport.zoom <= 1 + 1e-6 || durationSec <= 0) return viewport;
+  const span = viewport.endSec - viewport.startSec;
+  if (span <= 0) return viewport;
+  const margin = span * Math.min(0.45, Math.max(0, options.marginRatio ?? 0.08));
+  const t = clampTime(targetSec, durationSec);
+  if (t >= viewport.startSec + margin && t <= viewport.endSec - margin) return viewport;
+  const landRatio =
+    options.landRatio ?? (t > viewport.endSec - margin ? 0.2 : 0.5);
+  return clampTimelineViewport(durationSec, viewport.zoom, t - span * landRatio);
+}
+
+export function secToViewPx(
+  sec: number,
+  viewStartSec: number,
+  viewEndSec: number,
+  widthPx: number
+): number {
+  const span = viewEndSec - viewStartSec;
+  if (span <= 0 || widthPx <= 0) return 0;
+  return ((sec - viewStartSec) / span) * widthPx;
+}
+
+export function viewPxToSec(
+  px: number,
+  viewStartSec: number,
+  viewEndSec: number,
+  widthPx: number,
+  durationSec: number
+): number {
+  const span = viewEndSec - viewStartSec;
+  if (span <= 0 || widthPx <= 0) return 0;
+  return clampTime(viewStartSec + (px / widthPx) * span, durationSec);
+}
+
+export function formatZoomLabel(zoom: number): string {
+  if (zoom <= 1 + 1e-6) return "Fit";
+  return Number.isInteger(zoom) ? `${zoom}×` : `${zoom.toFixed(1)}×`;
+}
+
 export type TickMark = { sec: number; major: boolean; label: string | null };
 
 /**
@@ -193,6 +323,56 @@ export function tickMarks(durationSec: number, widthPx: number): TickMark[] {
     const sec = i * minor;
     const isMajor = Math.abs((sec / major) - Math.round(sec / major)) < 1e-6;
     out.push({ sec, major: isMajor, label: isMajor ? formatTimecodeShort(sec) : null });
+  }
+  return out;
+}
+
+/**
+ * Tick marks for a zoomed viewport `[viewStartSec, viewEndSec]`.
+ * Includes sub-second ladders so zoomed-in speech editing labels every
+ * 0.5 s / 1 s / 2 s cleanly without generating off-screen ticks.
+ */
+export function tickMarksInRange(
+  viewStartSec: number,
+  viewEndSec: number,
+  widthPx: number
+): TickMark[] {
+  const span = viewEndSec - viewStartSec;
+  if (span <= 0 || widthPx <= 0) return [];
+  const pxPerSec = widthPx / span;
+  const ladders: ReadonlyArray<readonly [number, number]> = [
+    [0.1, 0.5],
+    [0.2, 1],
+    [0.5, 2],
+    [1, 5],
+    [1, 10],
+    [5, 30],
+    [10, 60],
+    [30, 300],
+    [60, 600]
+  ];
+  let minor = 60;
+  let major = 600;
+  for (const [mi, ma] of ladders) {
+    if (ma * pxPerSec >= 56 && mi * pxPerSec >= 5) {
+      minor = mi;
+      major = ma;
+      break;
+    }
+  }
+  const firstIndex = Math.ceil(viewStartSec / minor - 1e-6);
+  const lastIndex = Math.floor(viewEndSec / minor + 1e-6);
+  const showTenths = major < 1;
+  const out: TickMark[] = [];
+  for (let i = firstIndex; i <= lastIndex; i += 1) {
+    const sec = roundTime(i * minor);
+    if (sec < viewStartSec - 1e-6 || sec > viewEndSec + 1e-6) continue;
+    const isMajor = Math.abs(sec / major - Math.round(sec / major)) < 1e-4;
+    out.push({
+      sec,
+      major: isMajor,
+      label: isMajor ? (showTenths ? formatTimecode(sec) : formatTimecodeShort(sec)) : null
+    });
   }
   return out;
 }

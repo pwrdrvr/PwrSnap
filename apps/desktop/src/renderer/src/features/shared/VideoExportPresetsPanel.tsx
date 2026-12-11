@@ -17,15 +17,23 @@
 // — same shape as `useVideoExportPresets` accepting a null input, so
 // the panel is safe to mount even before a video selection lands.
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type {
+  CaptureRecord,
   FloatOverVideoCopyShortcutEvent,
   ShortcutPlatform,
   VideoRange
 } from "@pwrsnap/shared";
 import { useMp4ExportAudio, type RecordedAudioTracks } from "./useMp4ExportAudio";
+import { useLibraryVideoExportBinding } from "./useLibraryVideoExportMode";
 import { useVideoExportPresets } from "./useVideoExportPresets";
-import { useVideoPresetMetrics } from "./useVideoPresetMetrics";
+import { useVideoPresetMetrics, videoPresetKey } from "./useVideoPresetMetrics";
+import {
+  videoCaptureLabel,
+  videoHasActivePresenter,
+  videoPresenterRevision,
+  type VideoExportContextMeta
+} from "./video-export-card-mode";
 import {
   VideoExportPresetGrid,
   type FormatSwitch,
@@ -42,6 +50,11 @@ export type VideoExportPresetsPanelProps = {
    *  export call and re-keys the metrics). Omitted → main falls back
    *  to the record's persisted `defaultRange`. */
   readonly range?: VideoRange | undefined;
+  /** Export spans when the edit has cuts. */
+  readonly segments?: readonly VideoRange[] | undefined;
+  /** Optional capture record when mounted inside the Library window. Enables
+   *  the 1-second render-first threshold and Render Queue Toast integration. */
+  readonly record?: CaptureRecord | undefined;
   /** Monotonic renderer-side signal for a native/global shortcut. The
    *  sequence prevents a range update from replaying the same shortcut
    *  when `triggerCopy` is recreated with the new live range. */
@@ -64,14 +77,69 @@ export function VideoExportPresetsPanel({
   captureId,
   audioTracks,
   range,
+  segments,
+  record,
   copyShortcut,
   shortcutPlatform,
   showShortcutHints
 }: VideoExportPresetsPanelProps): ReactElement {
   const { audio, control } = useMp4ExportAudio(audioTracks);
+  const [metricsRefreshSeq, setMetricsRefreshSeq] = useState(0);
+  const bumpMetricsRefresh = useCallback(() => {
+    setMetricsRefreshSeq((n) => n + 1);
+  }, []);
   const { states, triggerCopy, triggerCopyPath, triggerDrag } =
-    useVideoExportPresets(captureId === null ? null : { captureId, range, audio });
-  const metrics = useVideoPresetMetrics(captureId, range, undefined, audio);
+    useVideoExportPresets(
+      captureId === null
+        ? null
+        : { captureId, range, segments, audio, onExportSuccess: bumpMetricsRefresh }
+    );
+  const presenterRevision = videoPresenterRevision(
+    record?.kind === "video" ? record.video : undefined
+  );
+  const metrics = useVideoPresetMetrics(
+    captureId,
+    range,
+    segments,
+    audio,
+    metricsRefreshSeq,
+    presenterRevision
+  );
+  const videoContext = useMemo<VideoExportContextMeta | null>(() => {
+    if (captureId === null || record === undefined || record.kind !== "video" || !record.video) {
+      return null;
+    }
+    return {
+      captureId,
+      captureLabel: videoCaptureLabel(record),
+      sourceWidthPx: record.width_px,
+      sourceHeightPx: record.height_px,
+      durationSec: record.video.durationSec,
+      range: range ?? record.video.defaultRange,
+      segments,
+      audio,
+      hasRecordedAudio: audioTracks.microphone || audioTracks.systemAudio,
+      recordedAudio: {
+        microphone: audioTracks.microphone,
+        systemAudio: audioTracks.systemAudio
+      },
+      hasPresenter: videoHasActivePresenter(record.video),
+      presenterRevision
+    };
+  }, [
+    audio,
+    audioTracks.microphone,
+    audioTracks.systemAudio,
+    captureId,
+    presenterRevision,
+    range,
+    record,
+    segments
+  ]);
+  const { modes, queueStates, onRender, onOpenQueue } = useLibraryVideoExportBinding(
+    videoContext,
+    metrics
+  );
   const [format, setFormatState] = useState<VideoExportFormat>(lastFormat);
   const setFormat = useCallback((next: VideoExportFormat): void => {
     lastFormat = next;
@@ -92,15 +160,24 @@ export function VideoExportPresetsPanel({
     // A chord for the format the compact switch is hiding brings that row
     // forward, so the card's "Copied" feedback is on screen.
     setFormat(copyShortcut.format);
+    const key = videoPresetKey(copyShortcut.format, copyShortcut.preset);
+    if (modes?.[key] === "render-first" && onRender !== undefined) {
+      onRender(copyShortcut.format, copyShortcut.preset);
+      return;
+    }
     triggerCopy(copyShortcut.format, copyShortcut.preset);
-  }, [captureId, copyShortcut, setFormat, triggerCopy]);
+  }, [captureId, copyShortcut, modes, onRender, setFormat, triggerCopy]);
   return (
     <VideoExportPresetGrid
       metrics={metrics}
       states={states}
+      modes={modes}
+      queueStates={queueStates}
       onCopy={triggerCopy}
       onCopyPath={triggerCopyPath}
       onDrag={triggerDrag}
+      onRender={onRender}
+      onOpenQueue={onOpenQueue}
       mp4Audio={control}
       formatSwitch={formatSwitch}
       {...(shortcutPlatform === undefined ? {} : { shortcutPlatform })}

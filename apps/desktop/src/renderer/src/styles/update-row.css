@@ -60,8 +60,8 @@
    emphasis step and resolves to #d96d00 in the light theme, which is
    3.42:1 on this near-white row — under the 4.5:1 AA floor for 11px
    bold. `--accent` is #c45200 there (4.60:1) and is what every other
-   accent-colored label in the app uses (`.ps-tray__quick--video`'s
-   eyebrow, for one). The icon takes the same tone so the two do not
+   accent-colored label in the app uses (`.ps-tray__record`'s
+   label, for one). The icon takes the same tone so the two do not
    read as two different oranges side by side. */
 .psu__title {
   font: 700 11px/1.1 var(--font-display);
@@ -98,7 +98,7 @@
 }
 
 /* An accent OUTLINE, not an accent fill — the idiom
-   `.ps-tray__quick--video` already uses one row below this in the tray.
+   `.ps-tray__record` already uses one row below this in the tray.
    A solid tangerine pill here put a second call-to-action 46px above
    Quick Capture's solid fill, and inline with the toast footer's solid
    `Edit`; each surface should have exactly one, and it should be the

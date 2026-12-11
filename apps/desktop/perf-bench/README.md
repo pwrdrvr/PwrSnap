@@ -20,8 +20,11 @@ has its own harness — [`playhead-cpu/`](playhead-cpu/README.md) — which
 runs the real Electron binary against a real recording and samples
 per-process CPU.
 
+Follow the [toolchain guide](../../../docs/agents/toolchain.md#node--native-module-abi-hygiene)
+for the one-time Node check and conditional `PATH` recovery.
+Run the benchmark commands from `apps/desktop`.
+
 ```bash
-source ~/.nvm/nvm.sh && nvm use
 npx playwright install chromium              # once
 
 npx vite build --config perf-bench/vite.config.ts

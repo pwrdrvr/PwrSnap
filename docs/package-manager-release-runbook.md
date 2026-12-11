@@ -183,35 +183,25 @@ require editing the tap's local Homebrew checkout.
 
 Repeat the remote baseline even for a prerelease. For an eligible channel target,
 set `version` to the selected bare SemVer; do not infer it from the local desktop
-package (which may already be on a newer train). Inspect release state first:
+package (which may already be on a newer train). Use the
+[retained Actions artifacts](desktop-release-runbook.md#verify-published-assets)
+for that stable tag and verify them against the current GitHub Release metadata.
+That procedure sets `verify_dir`, `mac_dir`, and `win_dir`. Confirm promotion
+and check the channel hashes using those files:
 
 ```bash
-version=<eligible-version>
-tag="v${version}"
-gh api "repos/pwrdrvr/PwrSnap/releases/tags/${tag}" \
-  --jq '{tag_name, draft, prerelease, html_url,
-    assets: [.assets[] | {name, size, digest, browser_download_url}]}'
-asset_dir=".local/package-channels/${tag}"
-mkdir -p "$asset_dir"
-base_url="https://github.com/pwrdrvr/PwrSnap/releases/download/${tag}"
-curl --fail --location --retry 3 \
-  "$base_url/PwrSnap-${version}-windows-x64-setup.exe" \
-  --output "$asset_dir/PwrSnap-${version}-windows-x64-setup.exe"
-curl --fail --location --retry 3 "$base_url/PwrSnap-windows-SHA256SUMS" \
-  --output "$asset_dir/PwrSnap-windows-SHA256SUMS"
-curl --fail --location --retry 3 "$base_url/PwrSnap-${version}-universal.dmg" \
-  --output "$asset_dir/PwrSnap-${version}-universal.dmg"
-(cd "$asset_dir" && shasum -a 256 --check PwrSnap-windows-SHA256SUMS)
-shasum -a 256 "$asset_dir/PwrSnap-${version}-universal.dmg"
+jq -e --arg tag "v$version" \
+  '.tag_name == $tag and .draft == false and .prerelease == false' \
+  "$verify_dir/metadata.json"
+(cd "$win_dir" && shasum -a 256 --check PwrSnap-windows-SHA256SUMS)
+shasum -a 256 "$mac_dir/dist/PwrSnap-${version}-universal.dmg"
 ```
 
-Require successful downloads through the exact versioned HTTPS URLs. Compare the
-Windows digest with both the signed-release checksum file and manifest
-`InstallerSha256`; compare the universal DMG digest with the cask `sha256`.
-Also compare downloaded hashes to the GitHub asset `sha256:` digests when
-present. macOS does not currently ship a DMG SHA256SUMS file; do not invent one
-or substitute the ZIP's updater SHA-512. Record hash and byte count. Missing
-assets, differing hashes, invalid signatures, or failed smoke checks block the
+Compare the Windows digest with both the signed-release checksum file and
+manifest `InstallerSha256`. Compare the universal DMG digest with the cask
+`sha256`. Record the exact versioned HTTPS URLs, hashes, and byte counts from
+the verified release metadata. Missing assets, differing hashes, invalid
+signatures, or failed smoke checks block the
 channel update. Never bypass hash verification, use `sha256 :no_check`, or pin a
 moving `releases/latest/download/` alias. The ARM64-only DMG is not this cask's
 payload; changing that requires separate architecture-specific URL/hash work.
@@ -232,15 +222,14 @@ the [full Windows checklist](windows/winget/README.md) and reuse its
   parse and generate the next version, then inspect its output. Do not use
   `--submit` until validation is complete; do not replace old version manifests.
 
-On Windows, substitute the chosen version and actual generated directory:
+On Windows, use the verified installer from the artifact directory above and
+substitute the chosen version and actual generated manifest directory:
 
 ```powershell
 $version = '<eligible-version>'
 $url = "https://github.com/pwrdrvr/PwrSnap/releases/download/v$version/PwrSnap-$version-windows-x64-setup.exe"
-$assetDir = ".local\package-channels\v$version"
-New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
+$assetDir = '<verified windows-installer artifact directory>'
 $installer = Join-Path $assetDir "PwrSnap-$version-windows-x64-setup.exe"
-Invoke-WebRequest -Uri $url -OutFile $installer -ErrorAction Stop
 # Existing remote package only; not usable before the first submission merges.
 wingetcreate update PwrDrvr.PwrSnap --version $version --urls $url --out .local\winget
 $manifestDir = ".local\winget\manifests\p\PwrDrvr\PwrSnap\$version"
@@ -252,7 +241,7 @@ Get-FileHash $installer -Algorithm SHA256
 ```
 
 Require `Valid` Authenticode and PwrDrvr LLC identity on the downloaded installer.
-Both checks use the explicitly downloaded `$installer`; WingetCreate's temporary
+Both checks use the artifact-backed `$installer`. WingetCreate's temporary
 download cache and manifest `--out` directory are not installer locations.
 Run `Tools\SandboxTest.ps1` from a scoped `microsoft/winget-pkgs` checkout where
 Windows Sandbox is supported. Otherwise record the unsupported environment and

@@ -33,17 +33,33 @@ import {
   type ReactElement
 } from "react";
 import {
+  adjacentVideoEditPoint,
+  adjustSuggestionBounds,
+  applySuggestionCut,
+  applySuggestionsBatch,
+  auditionPlanForSuggestion,
+  auditionWindowForVideoCut,
+  cutVideoSegments,
+  effectiveSuggestionStatus,
   nextPlayableVideoTime,
+  restoreSuggestionRange,
   splitVideoSegmentsAt,
-  videoEditPlaybackStep,
   toggleVideoPiece,
+  videoCuts,
+  videoEditPlaybackStep,
   videoExportSpans,
+  videoJoinForAudition,
   videoPieceAt,
   videoSegmentsEqual,
   type CaptureRecord,
-  type VideoCaptureMetadata
+  type VideoCaptureMetadata,
+  type VideoFillerAnalysisResult,
+  type VideoRange
 } from "@pwrsnap/shared";
 import { registerEditorUndoRedo } from "../../lib/editMenuBridge";
+import { dispatch } from "../../lib/pwrsnap";
+import { rendererShortcutPlatform } from "../../lib/shortcut-platform";
+import { isPrimaryAccel } from "../shared/keyboard";
 import { usePlayheadSource } from "../shared/playhead";
 import { useVideoActivity } from "../shared/useVideoActivity";
 import { useVideoPlaybackSrc } from "../shared/useVideoPlaybackSrc";
@@ -52,13 +68,23 @@ import { useVideoTimelineAssets } from "../shared/useVideoTimelineAssets";
 import type { UseVideoTrimRange } from "../shared/useVideoTrimRange";
 import {
   clampTime,
+  clampTimelineViewport,
   DEFAULT_FRAME_STEP_SEC,
   formatTimecode,
+  maxTimelineZoom,
   MIN_RANGE_SEC,
+  nextTimelineZoom,
+  revealTimeInViewport,
   roundTime,
-  stepTime
+  stepTime,
+  zoomTimelineViewport,
+  type TimelineViewport
 } from "../shared/video-range";
 import { VideoTransport } from "./VideoTransport";
+import {
+  FillerSuggestionsPanel,
+  type AnnotatedFillerSuggestion
+} from "./FillerSuggestionsPanel";
 import {
   placeVideoFrameMenu,
   VideoFrameMenu,
@@ -211,9 +237,39 @@ export function VideoStage({
   const [currentTime, setCurrentTime] = useState(0);
   const playhead = usePlayheadSource();
   const [stripWidth, setStripWidth] = useState(0);
+  const stripWidthRef = useRef(stripWidth);
+  stripWidthRef.current = stripWidth;
+  const [timelineViewport, setTimelineViewport] = useState<TimelineViewport>(() =>
+    clampTimelineViewport(durationSec, 1, 0)
+  );
+  const [cutMarkSec, setCutMarkSec] = useState<number | null>(null);
+  const cutMarkRef = useRef<number | null>(null);
+  cutMarkRef.current = cutMarkSec;
+  const splitTrailRef = useRef<{ prev: number | null; last: number | null }>({ prev: null, last: null });
+  const auditionStopRef = useRef<number | null>(null);
+  const auditionSpansRef = useRef<readonly VideoRange[] | null>(null);
+  const [auditioning, setAuditioning] = useState(false);
+  const lastAuditionRef = useRef<{ cutStart: number; cutEnd: number; stopSec: number } | null>(null);
   const shuttleRef = useRef<{ direction: -1 | 1; rate: number; raf: number; last: number } | null>(
     null
   );
+
+  // Optional speech-to-text filler cut suggestions (strictly opt-in via transport button).
+  const hasAudio = video.hasSystemAudio || video.hasMicrophoneAudio;
+  const [fillerPanelOpen, setFillerPanelOpen] = useState(false);
+  const [fillerLoading, setFillerLoading] = useState(false);
+  const [fillerError, setFillerError] = useState<string | null>(null);
+  const [fillerResult, setFillerResult] = useState<VideoFillerAnalysisResult | null>(null);
+  const [fillerOverrides, setFillerOverrides] = useState<
+    Record<string, { startSec: number; endSec: number }>
+  >({});
+  const [dismissedFillerIds, setDismissedFillerIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const [showDismissedFillers, setShowDismissedFillers] = useState(false);
+  const [selectedFillerId, setSelectedFillerId] = useState<string | null>(null);
+  const [hoveredFillerId, setHoveredFillerId] = useState<string | null>(null);
+  const fillerReqSeqRef = useRef(0);
 
   const { range, setRange, segments, setSegments } = trim;
   const rangeRef = useRef(range);
@@ -267,8 +323,12 @@ export function VideoStage({
   // still gets it; anything hand-trimmed falls to the wrap + the
   // `ended` recovery below.
   //
-  // And never with cuts: the element's loop plays straight through them.
-  const nativeLoop = loopInRange && !hasCuts && range.start <= 0 && range.end >= durationSec;
+  // And never with cuts or an active join/filler audition: the element's
+  // native loop plays straight through cuts and wraps at EOF without firing
+  // `ended`, preventing an audition near the end of an uncut clip from
+  // auto-stopping.
+  const nativeLoop =
+    !auditioning && loopInRange && !hasCuts && range.start <= 0 && range.end >= durationSec;
   const nativeLoopRef = useRef(nativeLoop);
   nativeLoopRef.current = nativeLoop;
 
@@ -313,17 +373,51 @@ export function VideoStage({
     publishTime(el.currentTime);
   }, [publishTime]);
 
+  const revealInTimeline = useCallback(
+    (sec: number, landRatio?: number): void => {
+      setTimelineViewport((prev) =>
+        revealTimeInViewport(prev, durationSec, sec, landRatio === undefined ? {} : { landRatio })
+      );
+    },
+    [durationSec]
+  );
+
+  const zoomTimeline = useCallback(
+    (direction: -1 | 0 | 1): void => {
+      const anchor = videoRef.current?.currentTime ?? playhead.get();
+      if (direction === 0) {
+        setTimelineViewport(clampTimelineViewport(durationSec, 1, 0));
+        return;
+      }
+      const maxZoom = maxTimelineZoom(durationSec, stripWidthRef.current);
+      setTimelineViewport((prev) => {
+        const nextZoom = nextTimelineZoom(prev.zoom, direction, maxZoom);
+        return zoomTimelineViewport(prev, durationSec, nextZoom, anchor);
+      });
+    },
+    [durationSec, playhead]
+  );
+
+  const clearAudition = useCallback((): void => {
+    auditionStopRef.current = null;
+    auditionSpansRef.current = null;
+    setAuditioning(false);
+  }, []);
+
   const seek = useCallback(
-    (sec: number): void => {
+    (sec: number, options?: { reveal?: boolean }): void => {
+      clearAudition();
       const el = videoRef.current;
       const t = roundTime(clampTime(sec, durationSec));
       if (el !== null) el.currentTime = t;
       publishTime(t);
+      if (options?.reveal === true) revealInTimeline(t, 0.5);
     },
-    [durationSec, publishTime]
+    [clearAudition, durationSec, publishTime, revealInTimeline]
   );
 
   const pause = useCallback((): void => {
+    clearAudition();
     stopShuttle();
     const el = videoRef.current;
     if (el !== null) {
@@ -332,9 +426,10 @@ export function VideoStage({
     }
     setPlaying(false);
     settleTime();
-  }, [settleTime, stopShuttle]);
+  }, [clearAudition, settleTime, stopShuttle]);
 
   const play = useCallback((): void => {
+    clearAudition();
     stopShuttle();
     const el = videoRef.current;
     if (el === null) return;
@@ -347,22 +442,227 @@ export function VideoStage({
         ? null
         : nextPlayableVideoTime(segmentsRef.current, el.currentTime);
     const target = next ?? r.start;
+    // A network or decoder error sticks to this resource selection.
+    // Retry on an explicit Play, carrying the edited position across load().
+    if (el.error) el.load();
     if (target !== el.currentTime) el.currentTime = target;
     el.playbackRate = 1;
-    // Publish the snap BEFORE handing off to the element. If `play()`
-    // rejects — a decode failure on a damaged capture, an autoplay
-    // block — no `play` event fires, neither frame loop below starts,
-    // and nothing else would ever correct the head; the transport would
-    // go on reading the pre-snap position while the element sits at the
-    // in-point.
-    //
-    // Straight through `settleTime`, not the loop's throttled
-    // `publish`: that rate limit is scoped to the playback effect and
-    // governs continuous motion. A discrete jump must never be
-    // swallowed.
     settleTime();
     void el.play().catch(() => undefined);
-  }, [settleTime, stopShuttle]);
+  }, [clearAudition, settleTime, stopShuttle]);
+
+  /** Audition the active or nearest cut join: plays 1.5 s of kept audio
+   *  leading into the cut, skips across the cut, plays 1.5 s after, and
+   *  auto-pauses so the user can judge and tweak the join immediately. */
+  const auditionJoin = useCallback((): void => {
+    stopShuttle();
+    const el = videoRef.current;
+    if (el === null) return;
+    const current = segmentsRef.current;
+    const now = el.currentTime;
+    const last = lastAuditionRef.current;
+    const existingCuts = videoCuts(current, durationSec, { outer: false });
+    const repeatedCut =
+      last !== null && Math.abs(now - last.stopSec) <= 0.2
+        ? existingCuts.find(
+            (c) => Math.abs(c.start - last.cutStart) <= 0.01 && Math.abs(c.end - last.cutEnd) <= 0.01
+          ) ?? null
+        : null;
+    const cut = repeatedCut ?? videoJoinForAudition(current, durationSec, now);
+    if (cut === null) return;
+    const win = auditionWindowForVideoCut(current, cut, { preRollSec: 1.5, postRollSec: 1.5 });
+    if (win === null) return;
+    const start = roundTime(clampTime(win.startSec, durationSec));
+    const stop = roundTime(clampTime(win.stopSec, durationSec));
+    auditionStopRef.current = stop;
+    auditionSpansRef.current = null;
+    setAuditioning(true);
+    lastAuditionRef.current = { cutStart: cut.start, cutEnd: cut.end, stopSec: stop };
+    if (el.error) el.load();
+    el.loop = false;
+    el.currentTime = start;
+    el.playbackRate = 1;
+    publishTime(start);
+    revealInTimeline(cut.start, 0.5);
+    void el.play().catch(() => {
+      clearAudition();
+    });
+  }, [clearAudition, durationSec, publishTime, revealInTimeline, stopShuttle]);
+
+  // ── speech-to-text filler suggestions ──────────────────────────────
+
+  const runFillerScan = useCallback(
+    (opts?: { force?: boolean; allowCloudTranscription?: boolean }): void => {
+      const seq = ++fillerReqSeqRef.current;
+      setFillerLoading(true);
+      setFillerError(null);
+      void dispatch("video:fillerSuggestions", {
+        captureId,
+        ...(opts?.force === true ? { force: true } : {}),
+        ...(opts?.allowCloudTranscription === true ? { allowCloudTranscription: true } : {})
+      }).then(
+        (res) => {
+          if (seq !== fillerReqSeqRef.current) return;
+          setFillerLoading(false);
+          if (res === undefined) {
+            setFillerError("Could not analyze speech fillers.");
+            return;
+          }
+          if (!res.ok) {
+            setFillerError(res.error.message);
+            return;
+          }
+          setFillerResult(res.value);
+          if (opts?.force === true) {
+            setFillerOverrides({});
+            setDismissedFillerIds(new Set());
+          }
+        },
+        () => {
+          if (seq !== fillerReqSeqRef.current) return;
+          setFillerLoading(false);
+          setFillerError("Could not analyze speech fillers.");
+        }
+      );
+    },
+    [captureId]
+  );
+
+  const toggleFillerPanel = useCallback((): void => {
+    const next = !fillerPanelOpen;
+    setFillerPanelOpen(next);
+    if (next && fillerResult === null && !fillerLoading) {
+      runFillerScan();
+    }
+  }, [fillerLoading, fillerPanelOpen, fillerResult, runFillerScan]);
+
+  const annotatedFillers = useMemo<AnnotatedFillerSuggestion[]>(() => {
+    if (fillerResult === null || fillerResult.status !== "ok") return [];
+    return fillerResult.suggestions.map((raw) => {
+      const override = fillerOverrides[raw.id];
+      const item =
+        override !== undefined
+          ? { ...raw, startSec: override.startSec, endSec: override.endSec }
+          : raw;
+      return {
+        ...item,
+        status: effectiveSuggestionStatus(item, segments, dismissedFillerIds)
+      };
+    });
+  }, [dismissedFillerIds, fillerOverrides, fillerResult, segments]);
+
+  const pendingFillerCount = useMemo(
+    () => annotatedFillers.filter((s) => s.status === "pending").length,
+    [annotatedFillers]
+  );
+
+  const activeFillerId = hoveredFillerId ?? selectedFillerId;
+
+  const selectFiller = useCallback(
+    (id: string): void => {
+      const found = annotatedFillers.find((s) => s.id === id);
+      if (found === undefined) return;
+      setSelectedFillerId(id);
+      pause();
+      seek(found.startSec, { reveal: true });
+    },
+    [annotatedFillers, pause, seek]
+  );
+
+  const previewFiller = useCallback(
+    (suggestion: AnnotatedFillerSuggestion): void => {
+      stopShuttle();
+      setSelectedFillerId(suggestion.id);
+      const el = videoRef.current;
+      if (el === null) return;
+      const plan = auditionPlanForSuggestion(segmentsRef.current, suggestion, durationSec, {
+        preRollSec: 1.5,
+        postRollSec: 1.5
+      });
+      if (plan === null) {
+        seek(suggestion.startSec, { reveal: true });
+        return;
+      }
+      auditionSpansRef.current = videoExportSpans(plan.previewSegments);
+      auditionStopRef.current = plan.stopSec;
+      setAuditioning(true);
+      if (el.error) el.load();
+      el.loop = false;
+      el.currentTime = plan.startSec;
+      el.playbackRate = 1;
+      publishTime(plan.startSec);
+      revealInTimeline(suggestion.startSec, 0.5);
+      void el.play().catch(() => {
+        clearAudition();
+      });
+    },
+    [clearAudition, durationSec, publishTime, revealInTimeline, seek, stopShuttle]
+  );
+
+  const acceptFiller = useCallback(
+    (suggestion: AnnotatedFillerSuggestion): void => {
+      const current = segmentsRef.current;
+      const next = applySuggestionCut(current, suggestion, durationSec);
+      if (videoSegmentsEqual(next, current)) return;
+      setSegments(next, true);
+      setSelectedFillerId(suggestion.id);
+      pause();
+      seek(suggestion.startSec, { reveal: true });
+    },
+    [durationSec, pause, seek, setSegments]
+  );
+
+  const restoreAppliedFiller = useCallback(
+    (suggestion: AnnotatedFillerSuggestion): void => {
+      const current = segmentsRef.current;
+      const next = restoreSuggestionRange(current, suggestion, durationSec);
+      if (videoSegmentsEqual(next, current)) return;
+      setSegments(next, true);
+      setSelectedFillerId(suggestion.id);
+    },
+    [durationSec, setSegments]
+  );
+
+  const applyAllPendingFillers = useCallback((): void => {
+    const pending = annotatedFillers.filter((s) => s.status === "pending");
+    if (pending.length === 0) return;
+    const current = segmentsRef.current;
+    const next = applySuggestionsBatch(current, pending, durationSec);
+    if (videoSegmentsEqual(next, current)) return;
+    setSegments(next, true);
+    pause();
+  }, [annotatedFillers, durationSec, pause, setSegments]);
+
+  const dismissFiller = useCallback((id: string): void => {
+    setDismissedFillerIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const undismissFiller = useCallback((id: string): void => {
+    setDismissedFillerIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const adjustFiller = useCallback(
+    (id: string, patch: { startSec?: number; endSec?: number }): void => {
+      const found = annotatedFillers.find((s) => s.id === id);
+      if (found === undefined) return;
+      const adjusted = adjustSuggestionBounds(found, patch, durationSec);
+      setFillerOverrides((prev) => ({
+        ...prev,
+        [id]: { startSec: adjusted.startSec, endSec: adjusted.endSec }
+      }));
+      setSelectedFillerId(id);
+    },
+    [annotatedFillers, durationSec]
+  );
 
   // Scrubbing the timeline (body scrub or a trim handle) pauses for the
   // duration of the gesture and restores playback on release. Without
@@ -444,6 +744,22 @@ export function VideoStage({
     [playhead, playing, settleTime, stopShuttle]
   );
 
+  const commitMarkedCut = useCallback(
+    (markStart: number, markEnd: number): void => {
+      setCutMarkSec(null);
+      const start = roundTime(Math.min(markStart, markEnd));
+      const end = roundTime(Math.max(markStart, markEnd));
+      if (end - start < MIN_RANGE_SEC) return;
+      const current = segmentsRef.current;
+      const next = cutVideoSegments(current, [{ start, end }], durationSec);
+      if (videoSegmentsEqual(next, current)) return;
+      setSegments(next, true);
+      pause();
+      seek(start, { reveal: true });
+    },
+    [durationSec, pause, seek, setSegments]
+  );
+
   const runIntent = useCallback(
     (intent: TransportIntent): void => {
       const el = videoRef.current;
@@ -459,17 +775,17 @@ export function VideoStage({
           pause();
           return;
         case "shuttle":
+          clearAudition();
           shuttle(intent.direction);
           return;
         case "step":
           pause();
-          seek(stepTime(now, intent.frames * DEFAULT_FRAME_STEP_SEC, durationSec));
+          seek(stepTime(now, intent.frames * DEFAULT_FRAME_STEP_SEC, durationSec), { reveal: true });
           return;
         case "seekBy":
-          seek(stepTime(now, intent.seconds, durationSec));
+          seek(stepTime(now, intent.seconds, durationSec), { reveal: true });
           return;
         case "setIn": {
-          // In past the current out drags out along (keeps MIN gap).
           const start = roundTime(now);
           setRange({ start, end: Math.max(rangeRef.current.end, start + MIN_RANGE_SEC) }, true);
           return;
@@ -479,32 +795,101 @@ export function VideoStage({
           setRange({ start: Math.min(rangeRef.current.start, end - MIN_RANGE_SEC), end }, true);
           return;
         }
+        case "markCut": {
+          const t = roundTime(now);
+          if (cutMarkRef.current === null) {
+            setCutMarkSec(t);
+          } else {
+            commitMarkedCut(cutMarkRef.current, t);
+          }
+          return;
+        }
         case "split": {
+          const t = roundTime(now);
           const current = segmentsRef.current;
-          const next = splitVideoSegmentsAt(current, roundTime(now));
-          if (next.length !== current.length) setSegments(next, true);
+          const next = splitVideoSegmentsAt(current, t);
+          if (next.length !== current.length) {
+            splitTrailRef.current = { prev: splitTrailRef.current.last, last: t };
+            setSegments(next, true);
+          }
           return;
         }
         case "toggleCut": {
+          if (cutMarkRef.current !== null) {
+            commitMarkedCut(cutMarkRef.current, roundTime(now));
+            return;
+          }
           const current = segmentsRef.current;
-          const piece = videoPieceAt(current, durationSec, now);
+          // Guard the `S` (start) → `S` (end) → `X` trap: when the user
+          // places two splits and immediately presses X while still on
+          // the second split, cut the freshly bracketed piece rather
+          // than the entire remainder of the recording.
+          const trail = splitTrailRef.current;
+          let piece = videoPieceAt(current, durationSec, now);
+          let moveHeadToStart = false;
+          if (
+            trail.prev !== null &&
+            trail.last !== null &&
+            Math.abs(now - trail.last) <= 0.01 &&
+            trail.last > trail.prev
+          ) {
+            const bracketIdx = current.findIndex(
+              (seg) => Math.abs(seg.start - trail.prev!) <= 0.01 && Math.abs(seg.end - trail.last!) <= 0.01
+            );
+            if (bracketIdx >= 0) {
+              const seg = current[bracketIdx]!;
+              piece = { kind: "kept", index: bracketIdx, start: seg.start, end: seg.end };
+              moveHeadToStart = true;
+            }
+          }
+          splitTrailRef.current = { prev: null, last: null };
           if (piece === null) return;
           const next = toggleVideoPiece(current, durationSec, piece);
-          if (!videoSegmentsEqual(next, current)) setSegments(next, true);
+          if (!videoSegmentsEqual(next, current)) {
+            setSegments(next, true);
+            if (moveHeadToStart) seek(piece.start, { reveal: true });
+          }
           return;
         }
+        case "auditionJoin":
+          auditionJoin();
+          return;
+        case "jumpEdit": {
+          const target = adjacentVideoEditPoint(segmentsRef.current, now, intent.direction);
+          if (target === null) return;
+          pause();
+          seek(target.time, { reveal: true });
+          return;
+        }
+        case "zoomTimeline":
+          zoomTimeline(intent.direction);
+          return;
         case "seekStart":
-          seek(0);
+          seek(0, { reveal: true });
           return;
         case "seekEnd":
           pause();
-          seek(durationSec);
+          seek(durationSec, { reveal: true });
           return;
         default:
           return;
       }
     },
-    [currentTime, durationSec, pause, play, playing, seek, setRange, setSegments, shuttle]
+    [
+      auditionJoin,
+      clearAudition,
+      commitMarkedCut,
+      currentTime,
+      durationSec,
+      pause,
+      play,
+      playing,
+      seek,
+      setRange,
+      setSegments,
+      shuttle,
+      zoomTimeline
+    ]
   );
 
   const presenterTimeline = useMemo(
@@ -519,8 +904,43 @@ export function VideoStage({
   );
   const presenter = usePresenter(record, presenterTimeline);
 
+  // Escape while a cut mark is armed cancels the mark without closing
+  // Focus mode (same capture-phase contract as VideoTimeline mid-drag).
+  useEffect(() => {
+    if (cutMarkSec === null) return;
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setCutMarkSec(null);
+    };
+    window.addEventListener("keydown", onEscape, { capture: true });
+    return () => window.removeEventListener("keydown", onEscape, { capture: true });
+  }, [cutMarkSec]);
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (isTextEntryTarget(e.target)) return;
+    // Primary+ / Primary− / Primary0 zoom the timeline (matches SizzleTimeline).
+    if (isPrimaryAccel(e.nativeEvent, rendererShortcutPlatform()) && !e.altKey) {
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        e.stopPropagation();
+        zoomTimeline(1);
+        return;
+      }
+      if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        e.stopPropagation();
+        zoomTimeline(-1);
+        return;
+      }
+      if (e.key === "0") {
+        e.preventDefault();
+        e.stopPropagation();
+        zoomTimeline(0);
+        return;
+      }
+    }
     if (presenter !== null) {
       const action = presenterKeyAction(e, presenter.selected);
       if (action !== null) {
@@ -550,6 +970,16 @@ export function VideoStage({
       settleTime();
     };
     const onEnded = (): void => {
+      // An active join audition must auto-stop at EOF (e.g., when
+      // encoded media duration is shorter than persisted wall-clock
+      // `durationSec`) rather than wrapping back to the in-point.
+      if (auditionStopRef.current !== null) {
+        clearAudition();
+        setPlaying(false);
+        stopShuttle();
+        settleTime();
+        return;
+      }
       // Same drift as above, for a TRIMMED range whose out-point is the
       // clip end: the rAF wrap can't reach `range.end`, so the media
       // ends first and loop-in-range would just stop. Wrap here instead.
@@ -598,7 +1028,7 @@ export function VideoStage({
       el.removeEventListener("ended", onEnded);
       el.removeEventListener("loadedmetadata", onLoaded);
     };
-  }, [captureId, playhead, settleTime, stopShuttle]);
+  }, [captureId, clearAudition, playhead, settleTime, stopShuttle]);
 
   // Smooth playhead: a frame loop while playing (timeupdate is ~4 Hz),
   // plus the loop-in-range wrap.
@@ -625,14 +1055,8 @@ export function VideoStage({
     let raf = 0;
     let vfc = 0;
     let lastPublishMs = Number.NEGATIVE_INFINITY;
-    // Flips on the first `requestVideoFrameCallback`, after which the
-    // rAF loop stops publishing except to cover a gap. Latching on the
-    // callback rather than on feature detection matters: rVFC EXISTS on
-    // every Chromium `HTMLVideoElement` but only FIRES when frames are
-    // actually being presented. Detecting the method and handing it the
-    // job would stall the head wherever it doesn't fire (jsdom, a
-    // suspended surface, an element with no decodable frames).
     let vfcDriving = false;
+    let pendingSeekTarget: number | null = null;
 
     /** Publish unless one landed less than `minGapMs` ago. `0` forces —
      *  used for discrete jumps, which must never be swallowed. */
@@ -644,28 +1068,45 @@ export function VideoStage({
 
     const tick = (nowMs: number): void => {
       const t = el.currentTime;
+      if (pendingSeekTarget !== null && (!el.seeking || t >= pendingSeekTarget - 0.005)) {
+        pendingSeekTarget = null;
+      }
+      const auditionStop = auditionStopRef.current;
+      if (auditionStop !== null && t >= auditionStop - 0.015) {
+        clearAudition();
+        el.pause();
+        return;
+      }
       // A whole-clip native loop wraps in the media pipeline and has no
-      // cuts to skip; everything else follows the edit.
-      const step = nativeLoopRef.current
-        ? ({ kind: "play" } as const)
-        : videoEditPlaybackStep(spansRef.current, t);
+      // cuts to skip; everything else follows the edit (or the tentative
+      // pre-accept suggestion audition spans when previewing a filler).
+      const previewSpans = auditionSpansRef.current;
+      const step =
+        previewSpans === null && nativeLoopRef.current
+          ? ({ kind: "play" } as const)
+          : videoEditPlaybackStep(previewSpans ?? spansRef.current, t);
       if (step.kind === "end") {
+        if (auditionStop !== null) {
+          clearAudition();
+          el.pause();
+          return;
+        }
         const r = rangeRef.current;
         if (!loopRef.current) {
-          // Played once — park on the out-point. The `pause` event
-          // settles React state and ends this loop.
           el.pause();
           return;
         }
         el.currentTime = r.start;
-        // The wrap is a discrete jump, not continuous motion — a
-        // throttled head would keep drawing the far end for a beat
-        // after the picture had already snapped back.
+        pendingSeekTarget = r.start;
         publish(nowMs, r.start, 0);
       } else if (step.kind === "seek") {
-        // Jumping a cut. The same discrete-jump rule as the wrap.
-        el.currentTime = step.sec;
-        publish(nowMs, step.sec, 0);
+        // Jumping a cut. Do not re-issue the exact same seek while
+        // Chromium is still completing it on a slower machine.
+        if (!(el.seeking && pendingSeekTarget === step.sec)) {
+          el.currentTime = step.sec;
+          pendingSeekTarget = step.sec;
+          publish(nowMs, step.sec, 0);
+        }
       } else {
         publish(nowMs, t, vfcDriving ? PLAYHEAD_MAX_GAP_MS : PLAYHEAD_MIN_PUBLISH_MS);
       }
@@ -699,15 +1140,30 @@ export function VideoStage({
         el.cancelVideoFrameCallback(vfc);
       }
     };
-  }, [playhead, playing]);
+  }, [clearAudition, playhead, playing]);
 
   // Capture switch: reset transient state.
   useEffect(() => {
+    clearAudition();
+    lastAuditionRef.current = null;
+    splitTrailRef.current = { prev: null, last: null };
+    fillerReqSeqRef.current += 1;
+    setFillerPanelOpen(false);
+    setFillerLoading(false);
+    setFillerError(null);
+    setFillerResult(null);
+    setFillerOverrides({});
+    setDismissedFillerIds(new Set());
+    setShowDismissedFillers(false);
+    setSelectedFillerId(null);
+    setHoveredFillerId(null);
+    setCutMarkSec(null);
+    setTimelineViewport(clampTimelineViewport(durationSec, 1, 0));
     stopShuttle();
     setPlaying(false);
     setCurrentTime(0);
     playhead.set(0);
-  }, [captureId, playhead, stopShuttle]);
+  }, [captureId, clearAudition, durationSec, playhead, stopShuttle]);
 
   // Focus the stage on mount so the keyboard model is live immediately
   // — Focus mode ONLY. Focus is a single-capture surface with nothing
@@ -850,7 +1306,20 @@ export function VideoStage({
         onVolumeChange={changeVolume}
         onTogglePlay={() => runIntent({ type: "togglePlay" })}
         onToggleLoop={() => setLoopInRange((v) => !v)}
+        onMarkCut={() => runIntent({ type: "markCut" })}
+        cutMarkActive={cutMarkSec !== null}
         onSplit={() => runIntent({ type: "split" })}
+        onAuditionJoin={hasCuts ? () => runIntent({ type: "auditionJoin" }) : undefined}
+        fillers={
+          hasAudio
+            ? {
+                open: fillerPanelOpen,
+                loading: fillerLoading,
+                pendingCount: pendingFillerCount,
+                onToggle: toggleFillerPanel
+              }
+            : undefined
+        }
         presenter={
           presenter === null
             ? undefined
@@ -863,12 +1332,19 @@ export function VideoStage({
         durationSec={durationSec}
         currentTime={currentTime}
         playhead={playhead}
+        playing={playing}
         range={range}
         segments={segments}
         onSegmentsChange={setSegments}
         activity={activity}
         frames={assets.frames}
         audioBlob={assets.audioBlob}
+        viewport={timelineViewport}
+        onViewportChange={setTimelineViewport}
+        cutMarkSec={cutMarkSec}
+        fillerSuggestions={fillerPanelOpen ? annotatedFillers : undefined}
+        activeFillerId={fillerPanelOpen ? activeFillerId : null}
+        onSelectFiller={selectFiller}
         onSeek={(sec) => {
           seek(sec);
         }}
@@ -878,6 +1354,29 @@ export function VideoStage({
         label="Recording timeline"
         cameraLane={presenter?.lane}
       />
+      {fillerPanelOpen && (
+        <FillerSuggestionsPanel
+          loading={fillerLoading}
+          error={fillerError}
+          result={fillerResult}
+          suggestions={annotatedFillers}
+          activeId={activeFillerId}
+          showDismissed={showDismissedFillers}
+          onToggleShowDismissed={() => setShowDismissedFillers((v) => !v)}
+          onSelect={selectFiller}
+          onHover={setHoveredFillerId}
+          onPreview={previewFiller}
+          onAccept={acceptFiller}
+          onRestoreApplied={restoreAppliedFiller}
+          onDismiss={dismissFiller}
+          onUndismiss={undismissFiller}
+          onAdjustBounds={adjustFiller}
+          onApplyAll={applyAllPendingFillers}
+          onRescan={() => runFillerScan({ force: true })}
+          onOptInCloud={() => runFillerScan({ force: true, allowCloudTranscription: true })}
+          onClose={() => setFillerPanelOpen(false)}
+        />
+      )}
       {presenter !== null && presenter.error !== "" && (
         <p className="psl__video-audio-note" role="alert">
           The presenter could not be saved: {presenter.error}

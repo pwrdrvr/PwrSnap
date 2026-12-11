@@ -15,9 +15,14 @@ import { getMainLogger } from "../log";
 import {
   buildCompositeThumbnail,
   manifestLineage,
+  manifestSet,
   packBundleV2,
   scheduleRepack
 } from "../persistence/bundle-store";
+import {
+  setClaimFromManifest,
+  type SetClaim
+} from "../persistence/capture-sets-repo";
 import {
   lineageClaimFromManifest,
   logLineageIssues,
@@ -110,11 +115,17 @@ async function importPwrsnapBundleExclusive(
     if (identity.outcome !== null) return identity.outcome;
 
     const captureId = identity.captureId;
+    const captureIdChanged = captureId !== bundle.manifest.capture_id;
     // Lineage is resolved against the library now so the manifest written
     // below already says what the row will; persistImportedBundle resolves
     // it again inside its transaction and repacks if the answer moved.
     const lineageClaim = lineageClaimFromManifest(bundle.manifest, captureId);
     const lineage = resolveLineageClaim(captureId, lineageClaim);
+    // A remapped duplicate copy (`captureIdChanged`) joins `family_id`, never
+    // the original capture's `set_id` (matching `capture-duplicate.ts`).
+    const setClaim = captureIdChanged
+      ? { setId: null, setIndex: null }
+      : setClaimFromManifest(bundle.manifest);
     const remapped = remapCollidingLayerIds(bundle.document, bundle.layerBytes, {
       captureId,
       contentDigest: bundle.contentDigest,
@@ -132,13 +143,16 @@ async function importPwrsnapBundleExclusive(
     const destinationStem = basename(destinationPath, ".pwrsnap");
     const pairedFilename = `${destinationStem}.png`;
     const now = new Date().toISOString();
-    const captureIdChanged = captureId !== bundle.manifest.capture_id;
     const lineageChanged =
       lineage.familyId !== (bundle.manifest.family_id ?? null) ||
       lineage.duplicatedFrom !== (bundle.manifest.duplicated_from ?? null);
+    const setChanged =
+      setClaim.setId !== (bundle.manifest.set_id ?? null) ||
+      setClaim.setIndex !== (bundle.manifest.set_index ?? null);
     const manifestChanged =
       captureIdChanged ||
       lineageChanged ||
+      setChanged ||
       remapped.remappedCount > 0 ||
       pairedFilename !== bundle.manifest.paired_png_filename;
     const copiedManifest: BundleManifestV2 = {
@@ -151,6 +165,10 @@ async function importPwrsnapBundleExclusive(
       ...manifestLineage({
         family_id: lineage.familyId,
         duplicated_from: lineage.duplicatedFrom
+      }),
+      ...manifestSet({
+        set_id: setClaim.setId,
+        set_index: setClaim.setIndex
       })
     };
 
@@ -204,6 +222,7 @@ async function importPwrsnapBundleExclusive(
           captureId,
           lineageClaim,
           packedLineage: lineage,
+          setClaim,
           bundlePath: destinationPath,
           bundleModifiedAt: copiedManifest.bundle_modified_at,
           document: remapped.document,
@@ -399,6 +418,7 @@ async function reconcilePendingPwrsnapImportsExclusive(): Promise<string[]> {
           familyId: bundle.manifest.family_id ?? null,
           duplicatedFrom: bundle.manifest.duplicated_from ?? null
         },
+        setClaim: setClaimFromManifest(bundle.manifest),
         bundlePath: intent.bundlePath,
         bundleModifiedAt: bundle.manifest.bundle_modified_at,
         document: bundle.document,
@@ -628,6 +648,8 @@ function persistImportedBundle(input: {
   lineageClaim: LineageClaim;
   /** What the published bundle's manifest actually carries. */
   packedLineage: LineageClaim;
+  /** Normalized set membership from the manifest. */
+  setClaim: SetClaim;
   bundlePath: string;
   bundleModifiedAt: string;
   document: BundleDocumentV2;
@@ -671,7 +693,9 @@ function persistImportedBundle(input: {
       sha256: input.baseSourceSha256,
       has_alpha: input.hasAlpha,
       family_id: lineage.familyId,
-      duplicated_from: lineage.duplicatedFrom
+      duplicated_from: lineage.duplicatedFrom,
+      set_id: input.setClaim.setId,
+      set_index: input.setClaim.setIndex
     });
     rootedId = markResolvedRoot(lineage);
     insertImportedLayerTreeForCapture(input.captureId, input.document.layers);

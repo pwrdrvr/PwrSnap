@@ -1,0 +1,32 @@
+/* TrashArmButton (features/shared/TrashArmButton.tsx): the armed state of
+   a surface's own Trash button. The first click arms it — red, "Trash?",
+   and a bar that runs down over TRASH_ARM_MS — and the second click
+   moves the snap to Trash. Each surface keeps its own resting look. */
+/* Zero specificity: a surface that places its button (the tray's sits
+   absolutely in the preview's corner) keeps its own position, and the
+   rest get the containing block the bar needs. */
+:where(.ps-trash-arm) { position: relative; }
+.ps-trash-arm { overflow: hidden; }
+/* The glyph never shrinks: in a 24px icon button it was squeezed to 6px. */
+.ps-trash-arm > svg { flex: none; }
+.ps-trash-arm:hover:not(.is-armed) { color: var(--danger-text); border-color: var(--danger-border); }
+.ps-trash-arm.is-armed,
+.ps-trash-arm.is-armed:hover {
+  gap: 5px;
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+.ps-trash-arm__label { font: 700 10.5px/1 var(--font-sans); white-space: nowrap; }
+.ps-trash-arm__bar {
+  position: absolute; left: 0; bottom: 0; height: 2px; width: 100%;
+  background: rgba(255, 255, 255, 0.85);
+  transform-origin: left;
+  animation-name: ps-trash-arm-run;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@keyframes ps-trash-arm-run { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .ps-trash-arm__bar { animation: none; }
+}

@@ -209,7 +209,7 @@ async function fetchHeadOnce(
   // lists off the same paginated snapshot. At keyset scale this means
   // soft-deleted rows are intermixed with live rows by captured_at;
   // client-side partitioning still works.
-  const req = { limit: 100, includeDeleted: true };
+  const req = { limit: 100, includeDeleted: true, collapseSets: true };
   let result = await dispatch("library:list", req);
   if (result.ok || !isInitial) return result;
   // Initial-load retry — small backoff schedule. Logs each retry so a
@@ -236,7 +236,8 @@ async function loadMore(): Promise<void> {
       const result = await dispatch("library:list", {
         cursor: snapshot.nextCursor ?? undefined,
         limit: 100,
-        includeDeleted: true
+        includeDeleted: true,
+        collapseSets: true
       });
       if (!result.ok) {
         setSnapshot({

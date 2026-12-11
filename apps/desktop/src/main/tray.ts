@@ -73,6 +73,7 @@ import {
   requestRecordingDiscardConfirmation
 } from "./recording/recording-controller";
 import { createTrayWindow, positionTrayWindow } from "./window";
+import { resolveTrayInteractionAnchor, TrayContextMenuAnchor } from "./tray-menu-anchor";
 
 const log = getMainLogger("pwrsnap:tray");
 
@@ -150,7 +151,12 @@ const TRAY_RESIZE_CHANNEL = "tray:resize";
  *  ceiling; the bump is purely for video. The popover is anchored
  *  top-down from the menubar tray icon, so growing taller doesn't
  *  push off-screen — Electron clamps to workArea automatically. */
-const TRAY_HEIGHT_MIN = 200;
+/*  Floor lowered 200 → 120 when the capture section went from Quick
+ *  Capture + Record Video + a three-row mode grid to one headline row and
+ *  one toolbar row: the empty-Library popover measures ~166 CSS px, and a
+ *  floor above the content pads the window below the popover's rounded
+ *  bottom edge. 120 still rejects a measurement collapsed to nothing. */
+const TRAY_HEIGHT_MIN = 120;
 const TRAY_HEIGHT_MAX = 1040;
 /** Largest tray width. The renderer may request the shared compact width
     on a low-resolution work area, but no renderer message may expand the
@@ -159,6 +165,18 @@ const TRAY_WIDTH = TRAY_WIDTH_REGULAR_DIP;
 
 let tray: Tray | null = null;
 let trayWindow: BrowserWindow | null = null;
+const trayContextMenuAnchor = new TrayContextMenuAnchor();
+/**
+ * Resolved tray anchor from the click that opened the popover on macOS /
+ * Windows. Reused by `wireTrayResizeChannel` so content reflows keep the
+ * popover on the display it opened on even if `tray.getBounds()` shifts to
+ * another Space's menu bar, and used by `toggleTrayWindow` to distinguish a
+ * same-display toggle-close from a click on another display's tray icon.
+ */
+let activeTrayPopoverAnchor: {
+  displayId: number | null;
+  trayBounds: Electron.Rectangle;
+} | null = null;
 /**
  * Last valid renderer measurement accepted by the production resize channel.
  * BrowserWindow.getContentSize() is not a trustworthy applied-size signal on
@@ -287,6 +305,7 @@ function hideTrayWindowNow(window: BrowserWindow): void {
     clearTimeout(pendingDismiss);
     pendingDismiss = null;
   }
+  activeTrayPopoverAnchor = null;
   if (process.platform === "darwin") {
     window.setOpacity(0);
   }
@@ -316,6 +335,15 @@ function hideTrayWindowNow(window: BrowserWindow): void {
  * capture; not worth it until someone actually hits it.
  */
 function showTrayWindowNow(window: BrowserWindow): void {
+  // Cancel any armed blur-dismiss from before this show/re-anchor. When the
+  // user moves from an open popover on Display A to click the tray icon on
+  // Display B, the blur from Display A arms `pendingDismiss`; if AppKit's
+  // focus notification has not yet settled when the timer fires, the stale
+  // timer would dismiss the newly repositioned popover on Display B.
+  if (pendingDismiss !== null) {
+    clearTimeout(pendingDismiss);
+    pendingDismiss = null;
+  }
   if (process.platform === "darwin") {
     window.setOpacity(1);
   }
@@ -545,6 +573,8 @@ function wireTrayResizeChannel(): void {
         if (linuxTrayPopoverAnchor !== null) {
           placeLinuxTrayPopover(trayWindow, linuxTrayPopoverAnchor);
         }
+      } else if (activeTrayPopoverAnchor !== null) {
+        positionTrayWindow(trayWindow, activeTrayPopoverAnchor.trayBounds);
       } else if (tray !== null) {
         positionTrayWindow(trayWindow, tray.getBounds());
       }
@@ -669,7 +699,7 @@ export function installTray(): Tray {
   const trayDoubleClickOpensLibrary = getRuntimeProcessRole() !== "combined";
   tray.setIgnoreDoubleClickEvents(!trayDoubleClickOpensLibrary);
 
-  tray.on("click", () => toggleTrayWindow());
+  tray.on("click", (_event, bounds) => toggleTrayWindow(bounds));
   if (trayDoubleClickOpensLibrary) {
     tray.on("double-click", () => {
       // The first click of the pair already fired `click` and toggled
@@ -683,16 +713,31 @@ export function installTray(): Tray {
       void bus.dispatch("library:focus", {}, { principal: "ipc" });
     });
   }
-  tray.on("right-click", () => {
-    const trayBounds = tray?.getBounds();
+  tray.on("right-click", (_event, bounds) => {
+    const livePlatform = shortcutPlatformFromString(process.platform);
+    const anchor = resolveTrayInteractionAnchor({
+      eventBounds: bounds,
+      liveTrayBounds: tray?.getBounds(),
+      cursor: screen.getCursorScreenPoint(),
+      platform: livePlatform,
+      screen
+    });
     // Always dismiss the popover before the context menu appears —
     // having both visible at once is confusing UX (and was the
     // dock-icon-right-click reproduction the user reported).
     if (trayWindow !== null && !trayWindow.isDestroyed() && trayWindow.isVisible()) {
       hideTrayWindowNow(trayWindow);
     }
-    const menu = Menu.buildFromTemplate(buildTrayContextMenuTemplate(trayBounds));
-    tray?.popUpContextMenu(menu);
+    const menu = Menu.buildFromTemplate(buildTrayContextMenuTemplate(anchor.trayBounds));
+    if (livePlatform === "darwin") {
+      // On macOS, `tray.popUpContextMenu` calls `[[statusItem_ button] performClick:]`
+      // asynchronously, which opens the menu on the active Space's menu bar even
+      // when the user right-clicked a secondary monitor's replicated icon. Host
+      // the native menu on a 1×1 invisible anchor panel on the clicked display.
+      trayContextMenuAnchor.popup(menu, anchor.trayBounds, anchor.display.workArea);
+    } else {
+      tray?.popUpContextMenu(menu);
+    }
   });
 
   // Pre-warm the popover BrowserWindow at boot. Without this, the
@@ -1056,15 +1101,33 @@ function wireEscapeDismiss(window: BrowserWindow): void {
   });
 }
 
-function toggleTrayWindow(): void {
+function toggleTrayWindow(eventBounds?: Electron.Rectangle): void {
+  trayContextMenuAnchor.closeIfOpen();
   const window = ensureTrayWindow();
+  const anchor = resolveTrayInteractionAnchor({
+    eventBounds,
+    liveTrayBounds: tray?.getBounds(),
+    cursor: screen.getCursorScreenPoint(),
+    platform: shortcutPlatformFromString(process.platform),
+    screen
+  });
   if (window.isVisible()) {
-    hideTrayWindowNow(window);
-    return;
+    const clickedDifferentDisplay =
+      activeTrayPopoverAnchor !== null &&
+      activeTrayPopoverAnchor.displayId !== null &&
+      anchor.displayId !== null &&
+      activeTrayPopoverAnchor.displayId !== anchor.displayId;
+    if (!clickedDifferentDisplay) {
+      hideTrayWindowNow(window);
+      return;
+    }
   }
-  const bounds = tray!.getBounds();
-  syncTrayWorkArea(window, screen.getDisplayMatching(bounds).workArea);
-  positionTrayWindow(window, bounds);
+  activeTrayPopoverAnchor = {
+    displayId: anchor.displayId,
+    trayBounds: anchor.trayBounds
+  };
+  syncTrayWorkArea(window, anchor.display.workArea);
+  positionTrayWindow(window, anchor.trayBounds);
   // Apply vibrancy *after* position so external displays don't render
   // it opaque — known Electron quirk on Sonoma+ multi-monitor setups.
   try {
@@ -1112,6 +1175,8 @@ export function disposeTray(): void {
   // pending for the life of the process.
   cancelPendingLinuxTrayOpen();
   linuxTrayPopoverAnchor = null;
+  activeTrayPopoverAnchor = null;
+  trayContextMenuAnchor.dispose();
   notifyTrayMeasured();
   if (trayWindow !== null && !trayWindow.isDestroyed()) {
     trayWindow.destroy();

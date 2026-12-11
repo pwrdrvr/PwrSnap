@@ -1,5 +1,5 @@
-/* Burst Review — pick the stills of a burst to keep. Lives in a `.ps-doc`
-   window (shared title strip); everything below the strip is this file. */
+/* Burst Review — cull, preview, export, or keep stills of a burst. Lives in a
+   `.ps-doc` window (shared title strip); everything below the strip is here. */
 
 .ps-burst__main {
   display: grid;
@@ -17,6 +17,24 @@
   font: 500 13px/1.4 var(--font-sans);
 }
 
+.ps-burst__empty-culled {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--text-secondary);
+  font: 500 13px/1.4 var(--font-sans);
+}
+.ps-burst__empty-culled p {
+  margin: 0;
+}
+.ps-burst__empty-actions {
+  display: flex;
+  gap: 8px;
+}
+
 /* --- Stage ---------------------------------------------------------- */
 .ps-burst__stage {
   position: relative;
@@ -24,10 +42,43 @@
   min-height: 0;
   padding: 16px 20px 12px;
 }
-/* The still's own box: the largest rectangle of its aspect ratio that fits
-   the stage, sized from the container (no layout measuring), so the pointer
-   overlay can be placed in percentages of the still and clips at its edge
-   like the canvas would. */
+
+/* Stage mode segmented pill (Still | Contact sheet), top-center. */
+.ps-burst__stage-tabs {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.78);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+}
+.ps-burst__stage-tab {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: #b8b0a5;
+  font: 600 12px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.ps-burst__stage-tab:hover {
+  color: #f7f3eb;
+}
+.ps-burst__stage-tab.is-on {
+  background: var(--accent);
+  color: #000;
+}
+
+/* The still's (or contact sheet's) own box: the largest rectangle of its
+   aspect ratio that fits the stage, sized from the container (no layout
+   measuring), so overlays sit in exact percentages of the media. */
 .ps-burst__stage-box {
   grid-area: 1 / 1;
   display: grid;
@@ -51,19 +102,106 @@
   min-height: 0;
   object-fit: contain;
 }
+/* Space visibly lands on the stage too, not only in the strip. */
+.ps-burst__stage-frame[data-chosen="true"] {
+  outline: 2px solid var(--accent);
+}
 .ps-burst__pointer {
   position: absolute;
   max-width: none;
   pointer-events: none;
 }
-/* The thumbnail sits under the full still and shows while it decodes, so
-   stepping through the strip never flashes an empty stage. No `filter` (or
-   anything else that makes a stacking context) on the underlay: that paints
-   it ABOVE a non-positioned sibling, whatever the DOM order — the full still
-   is positioned so it always wins. */
 .ps-burst__stage-img {
   position: relative;
 }
+
+/* --- Live Contact Sheet preview on stage ---------------------------- */
+.ps-burst__sheet-stage {
+  position: relative;
+  overflow: hidden;
+  width: min(100cqw, calc(100cqh * var(--ps-burst-ar, 1)));
+  height: min(100cqh, calc(100cqw / var(--ps-burst-ar, 1)));
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.ps-burst__sheet-bg--black {
+  background: #000;
+}
+.ps-burst__sheet-bg--white {
+  background: #fff;
+}
+.ps-burst__sheet-bg--hatch {
+  background: repeating-linear-gradient(
+    -45deg,
+    #1d1d1f 0 6px,
+    #2a2a2d 6px 12px
+  );
+}
+.ps-burst__sheet-bg--clear {
+  background-color: #1c1c1e;
+  background-image:
+    linear-gradient(45deg, #2b2b2f 25%, transparent 25%),
+    linear-gradient(-45deg, #2b2b2f 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2b2b2f 75%),
+    linear-gradient(-45deg, transparent 75%, #2b2b2f 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+}
+.ps-burst__sheet-slot {
+  display: contents;
+}
+.ps-burst__sheet-tile {
+  position: absolute;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  cursor: pointer;
+}
+.ps-burst__sheet-tile img:first-child {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+.ps-burst__sheet-tile:hover {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.ps-burst__sheet-caption {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: rgba(20, 20, 22, 0.94);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f5f2eb;
+  font: 500 10px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.ps-burst__sheet-caption b {
+  color: var(--accent);
+  font-weight: 700;
+}
+.ps-burst__sheet-caption span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ps-burst__sheet-caption.is-light {
+  background: #f1f1f3;
+  border-top-color: #d4d4d8;
+  color: #18181b;
+}
+.ps-burst__sheet-caption.is-light b {
+  color: #c25900;
+}
+
 .ps-burst__chip {
   position: absolute;
   top: 26px;
@@ -115,8 +253,18 @@
 .ps-burst__pick:disabled {
   cursor: default;
 }
+
 .ps-burst__pick:focus-visible,
 .ps-burst__btn:focus-visible,
+.ps-burst__inline-btn:focus-visible,
+.ps-burst__stage-tab:focus-visible,
+.ps-burst__sheet-tile:focus-visible,
+.ps-burst__menu-item:focus-visible,
+.ps-burst__pop-mode:focus-visible,
+.ps-burst__pop-seg-btn:focus-visible,
+.ps-burst__pop-card-btn:focus-visible,
+.ps-burst__pop-drag:focus-visible,
+.ps-burst__pop-save-btn:focus-visible,
 .ps-burst__stamp input:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -124,94 +272,165 @@
 
 /* --- Filmstrip ------------------------------------------------------ */
 .ps-burst__strip {
+  position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 10px 20px 12px;
-  /* scrollIntoView on the focused still keeps it clear of the padding. */
-  scroll-padding-inline: 20px;
+  padding: 12px 20px 10px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ps-burst__strip {
+    scroll-behavior: auto;
+  }
 }
 .ps-burst__cell {
   display: flex;
-  align-items: stretch;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
   flex: none;
 }
+
+/* Snappy collapse animation for culled stills (Delete / Backspace). */
+@keyframes ps-burst-cull-out {
+  0% {
+    max-width: 140px;
+    opacity: 1;
+    transform: scale(1);
+    margin-right: 0;
+  }
+  100% {
+    max-width: 0;
+    opacity: 0;
+    transform: scale(0.84) translateY(-6px);
+    margin-right: -8px;
+  }
+}
+.ps-burst__cell--exiting {
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: center top;
+  animation: ps-burst-cull-out 160ms cubic-bezier(0.2, 0.9, 0.2, 1) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ps-burst__cell--exiting {
+    animation: none;
+    display: none;
+  }
+}
+
 .ps-burst__thumb {
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   flex: none;
+  width: 132px;
+  cursor: pointer;
+}
+.ps-burst__pic {
+  position: relative;
   width: 132px;
   height: 84px;
   border-radius: var(--radius-md);
-  overflow: hidden;
   background: var(--bg-panel);
-  box-shadow: inset 0 0 0 1px var(--border-default);
-  cursor: pointer;
 }
-.ps-burst__thumb img {
+.ps-burst__pic img {
   display: block;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   object-fit: contain;
   pointer-events: none;
+  opacity: 0.7;
+  transition: opacity var(--dur-fast) ease;
 }
-.ps-burst__thumb[aria-current="true"] {
-  box-shadow:
-    inset 0 0 0 2px var(--text-primary),
-    0 0 0 1px var(--bg-app);
-}
-.ps-burst__thumb[data-chosen="true"] {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-.ps-burst__thumb[data-chosen="true"][aria-current="true"] {
-  box-shadow:
-    inset 0 0 0 2px var(--accent),
-    0 0 0 2px var(--text-primary);
+.ps-burst__thumb:hover img,
+.ps-burst__thumb[aria-current="true"] img,
+.ps-burst__thumb[data-chosen="true"] img {
+  opacity: 1;
 }
 .ps-burst__thumb[data-kept="true"] img {
-  opacity: 0.45;
+  opacity: 0.35;
+}
+.ps-burst__pic::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  pointer-events: none;
+}
+.ps-burst__thumb[data-chosen="true"] .ps-burst__pic::after {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.ps-burst__thumb[aria-current="true"] .ps-burst__pic {
+  box-shadow:
+    0 0 0 2px var(--bg-sidebar),
+    0 0 0 4px var(--text-primary);
 }
 .ps-burst__check {
   position: absolute;
   top: 5px;
-  left: 5px;
+  right: 5px;
+  z-index: 1;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.62);
-  color: #f7f3eb;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.6);
+  box-shadow: inset 0 0 0 1.5px rgba(247, 243, 235, 0.85);
+  color: var(--button-text-on-accent);
   cursor: pointer;
+  opacity: 0.5;
+  transition: opacity var(--dur-fast) ease;
 }
-.ps-burst__thumb[data-chosen="true"] .ps-burst__check,
+.ps-burst__thumb:hover .ps-burst__check,
+.ps-burst__thumb[aria-current="true"] .ps-burst__check {
+  opacity: 1;
+}
+.ps-burst__thumb[data-chosen="true"] .ps-burst__check {
+  opacity: 1;
+  background: var(--accent);
+  box-shadow: none;
+}
 .ps-burst__thumb[data-kept="true"] .ps-burst__check {
-  color: var(--accent);
+  opacity: 1;
+  background: var(--text-muted);
+  box-shadow: none;
+  color: var(--bg-app);
+  cursor: default;
 }
 .ps-burst__offset {
-  position: absolute;
-  right: 5px;
-  bottom: 5px;
-  padding: 3px 5px;
+  padding: 3px 6px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.66);
-  color: #f7f3eb;
-  font: 500 10px/1 var(--font-mono);
+  color: var(--text-muted);
+  font: 500 10.5px/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-/* "Nothing changed for 0.8 s": the recorder only writes a still when the
-   screen moved, so a long spacing is a still screen, not a lost frame. */
+.ps-burst__thumb[data-chosen="true"] .ps-burst__offset {
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+.ps-burst__thumb[aria-current="true"] .ps-burst__offset {
+  background: var(--text-primary);
+  color: var(--bg-app);
+  font-weight: 600;
+}
 .ps-burst__gap {
   display: grid;
   place-items: center;
   flex: none;
   width: 34px;
+  height: 84px;
   border-radius: var(--radius-sm);
   background: repeating-linear-gradient(
     -45deg,
@@ -228,15 +447,22 @@
 
 /* --- Action bar ----------------------------------------------------- */
 .ps-burst__bar {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px 16px;
+  gap: 10px 14px;
   padding: 12px 20px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
   font: 500 12px/1.3 var(--font-sans);
   color: var(--text-secondary);
+}
+.ps-burst__summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .ps-burst__summary b {
   color: var(--text-primary);
@@ -245,6 +471,24 @@
 .ps-burst__meta {
   color: var(--text-muted);
 }
+.ps-burst__inline-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+  font: 500 11px/1 var(--font-sans);
+  cursor: pointer;
+}
+.ps-burst__inline-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+.ps-burst__inline-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .ps-burst__stamp {
   display: inline-flex;
   align-items: center;
@@ -266,13 +510,18 @@
 .ps-burst__spacer {
   flex: 1 1 auto;
 }
+
 .ps-burst__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 32px;
-  padding: 0 14px;
+  padding: 0 13px;
   border: 0;
   border-radius: var(--radius-sm);
   font: 600 12px/1 var(--font-sans);
   cursor: pointer;
+  white-space: nowrap;
 }
 .ps-burst__btn:disabled {
   opacity: 0.45;
@@ -283,20 +532,330 @@
   box-shadow: inset 0 0 0 1px var(--border-strong);
   color: var(--text-secondary);
 }
+.ps-burst__btn--ghost:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
 .ps-burst__btn--ghost[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--danger-border);
   color: var(--danger-text);
+}
+.ps-burst__btn--done {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  color: var(--text-primary);
+}
+.ps-burst__btn--secondary {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-primary);
+}
+.ps-burst__btn--secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 13%, transparent);
 }
 .ps-burst__btn--primary {
   background: var(--accent);
   color: #000;
 }
+.ps-burst__btn--primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+/* --- Split action buttons + menus ----------------------------------- */
+.ps-burst__split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+.ps-burst__split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.ps-burst__split-caret {
+  width: 28px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.ps-burst__btn--primary.ps-burst__split-caret {
+  box-shadow: inset 1px 0 0 rgba(0, 0, 0, 0.22);
+}
+.ps-burst__btn--secondary.ps-burst__split-caret {
+  margin-left: -1px;
+}
+
+.ps-burst__menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  min-width: 250px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ps-burst__menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.ps-burst__menu-item b {
+  font: 600 12px/1.2 var(--font-sans);
+}
+.ps-burst__menu-item span {
+  font: 500 11px/1.25 var(--font-sans);
+  color: var(--text-muted);
+}
+.ps-burst__menu-item:hover,
+.ps-burst__menu-item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* --- Export Popover ------------------------------------------------- */
+.ps-burst__pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 25;
+  width: 344px;
+  padding: 12px;
+  border-radius: var(--radius-lg, 10px);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ps-burst__pop-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+}
+.ps-burst__pop-mode {
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 600 11.5px/1 var(--font-sans);
+  cursor: pointer;
+}
+.ps-burst__pop-mode:hover {
+  color: var(--text-primary);
+}
+.ps-burst__pop-mode.is-on {
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.ps-burst__pop-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+}
+.ps-burst__pop-field {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.ps-burst__pop-field-label {
+  font: 500 11px/1 var(--font-sans);
+  color: var(--text-muted);
+}
+.ps-burst__pop-seg {
+  display: flex;
+  gap: 3px;
+}
+.ps-burst__pop-seg-btn {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 11px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ps-burst__pop-seg-btn:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+.ps-burst__pop-seg-btn.is-on {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.ps-burst__swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  flex: none;
+}
+
+.ps-burst__pop-cap {
+  margin: 4px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--text-primary);
+  font: 500 11.5px/1.3 var(--font-sans);
+}
+
+.ps-burst__pop-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ps-burst__pop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ps-burst__pop-card-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  height: 48px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.ps-burst__pop-card-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-sidebar));
+}
+.ps-burst__pop-card-btn.is-default {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border-default));
+}
+.ps-burst__pop-card-btn.is-copied {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-sidebar));
+}
+.ps-burst__pop-card-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ps-burst__pop-card-label {
+  font: 600 12px/1 var(--font-sans);
+}
+.ps-burst__pop-card-meta {
+  font: 500 10.5px/1 var(--font-mono);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ps-burst__pop-card-btn.is-copied .ps-burst__pop-card-meta {
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+
+.ps-burst__pop-drag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font: 500 10.5px/1 var(--font-sans);
+  text-decoration: none;
+  cursor: grab;
+}
+.ps-burst__pop-drag:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.ps-burst__pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.ps-burst__pop-note {
+  font: 500 10.5px/1.3 var(--font-sans);
+  color: var(--text-muted);
+}
+.ps-burst__pop-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.ps-burst__pop-save-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  font: 600 10.5px/1 var(--font-sans);
+  cursor: pointer;
+}
+.ps-burst__pop-save-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.ps-burst__pop-save-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* --- Status / Error / Keys ------------------------------------------ */
 .ps-burst__error {
   margin: 0;
   padding: 8px 20px;
   background: var(--danger-soft);
   color: var(--text-primary);
   font: 500 12px/1.4 var(--font-sans);
+}
+.ps-burst__notice {
+  margin: 0;
+  padding: 7px 20px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-sidebar));
+  border-top: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--text-primary);
+  font: 500 12px/1.35 var(--font-sans);
 }
 .ps-burst__keys {
   margin: 0;

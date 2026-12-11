@@ -280,6 +280,9 @@ class RecordingAttempt {
   cancelOperation: Promise<void> | null = null;
   cleanupOperation: Promise<void> | null = null;
   restarting = false;
+  /** A Cancel arrived while this attempt was being discarded for a Restart:
+   *  the user wants no take at all, so the restart must not start one. */
+  restartAbandoned = false;
 
   constructor(readonly options: StartOptions) {
     this.displayId = subjectDisplayId(options.subject);
@@ -619,6 +622,10 @@ abstract class AttemptRecorderService implements RecordingService {
     attempt.restarting = true;
     const identity = attempt.trustedWindowIdentity;
     await this.cancel();
+    // A Cancel pressed while this take was still being discarded joined the
+    // discard and reported success; starting the fresh take now would hand
+    // the user a recording they had just cancelled.
+    if (attempt.restartAbandoned) throw new Error("cancelled");
     const started = await this.start({ ...attempt.options, countdownSeconds: 3 });
     if (identity) this.attachTrustedWindowIdentity(started.sessionId, identity);
     return started;
@@ -669,7 +676,12 @@ abstract class AttemptRecorderService implements RecordingService {
       setRecordingState({ phase: "idle" });
       return Promise.resolve();
     }
-    if (attempt.cancelOperation) return attempt.cancelOperation;
+    if (attempt.cancelOperation) {
+      // Mid-Restart, this attempt is being discarded so a fresh one can
+      // start; a Cancel now means no fresh one either.
+      if (attempt.restarting) attempt.restartAbandoned = true;
+      return attempt.cancelOperation;
+    }
     if (attempt.phase === "stopping" || attempt.phase === "processing" || attempt.phase === "retired") {
       return Promise.reject(new Error("control_unavailable"));
     }

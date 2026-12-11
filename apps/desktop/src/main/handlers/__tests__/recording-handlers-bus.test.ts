@@ -555,6 +555,22 @@ describe("recording:* command-bus surface", () => {
     expect(mocks.stop).toHaveBeenCalledTimes(1);
   });
 
+  // A Cancel during a Restart ends the restart with "cancelled": no take,
+  // and nothing failed — not a logged recording_restart_failed.
+  test("a restart cancelled mid-way is a cancellation, not a failure", async () => {
+    setRecordingState({
+      phase: "recording",
+      sessionId: "rec-1",
+      startedAt: new Date(0).toISOString(),
+      rect: { x: 0, y: 0, w: 100, h: 100 },
+      displayId: 1,
+      capabilities: { systemAudio: false, microphone: false }
+    });
+    mocks.restart.mockRejectedValueOnce(new Error("cancelled"));
+    const result = await bus.dispatch("recording:restart", {}, { principal: "ipc" });
+    expect(result).toMatchObject({ ok: false, error: { kind: "validation", code: "cancelled" } });
+  });
+
   test("failed state blocks generic start/cancel/restart and allows only session recovery", async () => {
     setRecordingState({
       phase: "failed",

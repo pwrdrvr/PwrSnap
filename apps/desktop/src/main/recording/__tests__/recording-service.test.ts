@@ -2679,6 +2679,226 @@ describe("RecordingService burst on darwin", () => {
     }
   );
 
+  // Model test over sequences, not single actions: time passing, Stop,
+  // Cancel, Restart, the recorder acknowledging a stop, and a fresh burst
+  // once idle, interleaved freely. The real service runs; only the recorder
+  // process is faked, and it answers "started" as soon as asked. Promises:
+  //   P1  a take gets at most one stop command, ever;
+  //   P2  a limited take gets its stop exactly when its OWN clock reaches
+  //       the limit, unless the user stopped or cancelled it first — an
+  //       earlier take's timer never stops a later take;
+  //   P3  the review opens once per take whose stop the recorder
+  //       acknowledged inside the 10 s stop deadline, never for a cancelled
+  //       one, and never for one whose recorder stayed silent past it (that
+  //       take fails instead);
+  //   P4  once every take has ended and been acknowledged, nothing is active.
+  type Op =
+    | { kind: "advance"; ms: number }
+    | { kind: "stop" }
+    | { kind: "cancel" }
+    | { kind: "restart" }
+    | { kind: "ack" }
+    | { kind: "startAgain" };
+  const op: fc.Arbitrary<Op> = fc.oneof(
+    { weight: 4, arbitrary: fc.record({ kind: fc.constant("advance" as const), ms: fc.integer({ min: 1, max: 140 }).map((n) => n * 50) }) },
+    fc.constant<Op>({ kind: "stop" }),
+    fc.constant<Op>({ kind: "cancel" }),
+    fc.constant<Op>({ kind: "restart" }),
+    { weight: 2, arbitrary: fc.constant<Op>({ kind: "ack" }) },
+    fc.constant<Op>({ kind: "startAgain" })
+  );
+  type Take = {
+    child: FakeChild | null;
+    startedAt: number | null;
+    end: null | "stopping" | "cancelled" | "done" | "failed";
+    stopAt: number | null;
+  };
+
+  async function replayLifecycle(burst: { fps: 1 | 3 | 5 | 10; limitSeconds: 0 | 3 | 5 | 10 | 30 }, ops: readonly Op[]): Promise<void> {
+    // Fresh state per run. A previous run's service can still hold timers
+    // (a restart's countdown, a discard deadline); left armed they would fire
+    // here and spawn a stray recorder into this run.
+    vi.clearAllTimers();
+    mocks.spawnedChildren.length = 0;
+    mocks.currentState = { phase: "idle" };
+    mocks.openBurstReviewWindow.mockClear();
+    const service = await loadService();
+    const stopWrites = (child: FakeChild): number =>
+      child.stdin.write.mock.calls.filter((call) => String(call[0]).includes('"type":"stop"')).length;
+    const startWritten = (child: FakeChild): boolean =>
+      child.stdin.write.mock.calls.some((call) => String(call[0]).includes('"type":"start"'));
+    const takes: Take[] = [];
+    let reviews = 0;
+    const current = (): Take | undefined => takes[takes.length - 1];
+    const quiet = (p: Promise<unknown>): void => void p.catch(() => undefined);
+
+    // The fake recorder: any child that asked to start is told it started.
+    // A take's clock is the one the HUD shows — the published `startedAt` —
+    // which for a restart begins after its countdown, not at the answer.
+    const seenSessions = new Set<unknown>();
+    const answerStarts = async (): Promise<void> => {
+      const take = current();
+      if (take === undefined || take.end !== null) return;
+      const child = mocks.spawnedChildren.at(-1);
+      if (take.child === null && child !== undefined && !takes.some((t) => t.child === child) && startWritten(child)) {
+        take.child = child;
+        child.emitLine({ event: "started" });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const state = mocks.currentState;
+      if (take.startedAt === null && state.phase === "recording" && !seenSessions.has(state.sessionId)) {
+        seenSessions.add(state.sessionId);
+        take.startedAt = Date.parse(String(state.startedAt));
+      }
+    };
+    const begin = async (): Promise<void> => {
+      takes.push({ child: null, startedAt: null, end: null, stopAt: null });
+      quiet(service.start({ subject: SUBJECT, capabilities: CAPS, countdownSeconds: 0, output: "burst", burst }));
+      await vi.advanceTimersByTimeAsync(0);
+      await answerStarts();
+    };
+    const recording = (t: Take | undefined): t is Take => t !== undefined && t.startedAt !== null && t.end === null;
+    const stopping = (t: Take, at: number): void => {
+      t.end = "stopping";
+      t.stopAt = at;
+    };
+    /** The service's own stop deadline (stopRecorder). */
+    const STOP_DEADLINE_MS = 10_000;
+    const expireStops = (): void => {
+      for (const x of takes) {
+        if (x.end === "stopping" && x.stopAt !== null && Date.now() - x.stopAt >= STOP_DEADLINE_MS) x.end = "failed";
+      }
+    };
+    const ack = async (x: Take): Promise<void> => {
+      if (x.end !== "stopping" || x.child === null) return;
+      x.child.emitLine({
+        event: "stopped",
+        durationSec: 1,
+        containerFormat: "burst",
+        burst: { written: 1, dropped: 0, failed: 0, evicted: 0, frames: [] }
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      x.end = "done";
+      reviews += 1;
+    };
+
+    const check = (): void => {
+      for (const t of takes) {
+        if (t.child === null) continue;
+        // P1
+        expect(stopWrites(t.child)).toBeLessThanOrEqual(1);
+        // P2: the limit's stop lands exactly at the take's own deadline.
+        const deadline = burst.limitSeconds > 0 && t.startedAt !== null ? t.startedAt + burst.limitSeconds * 1000 : null;
+        const expected = t.end !== null || (deadline !== null && Date.now() >= deadline) ? 1 : 0;
+        expect(stopWrites(t.child)).toBe(expected);
+      }
+      // P3
+      expect(mocks.openBurstReviewWindow).toHaveBeenCalledTimes(reviews);
+    };
+
+    /** Time passes in 50 ms steps, so the model sees every take go live and
+     *  every limit land at the step it happens. */
+    const advanceBy = async (ms: number): Promise<void> => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+        await answerStarts();
+        const now = current();
+        if (recording(now) && burst.limitSeconds > 0 && Date.now() >= now.startedAt! + burst.limitSeconds * 1000) {
+          stopping(now, now.startedAt! + burst.limitSeconds * 1000);
+        }
+        expireStops();
+        check();
+      }
+    };
+
+    await begin();
+    for (const o of ops) {
+      const t = current();
+      switch (o.kind) {
+        case "advance":
+          await advanceBy(o.ms);
+          break;
+        case "stop":
+          quiet(service.stop());
+          await vi.advanceTimersByTimeAsync(0);
+          if (recording(t)) stopping(t, Date.now());
+          break;
+        case "cancel": {
+          // Admission is the service's (it may cancel a take still counting
+          // down); the model follows what it accepted and checks the result.
+          const active = service.isActive();
+          let refused = false;
+          service.cancel().catch(() => {
+            refused = true;
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          if (active && !refused && t !== undefined && t.end === null) t.end = "cancelled";
+          break;
+        }
+        case "restart": {
+          let refused = false;
+          service.restart().catch(() => {
+            refused = true;
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          if (refused || t === undefined || t.end !== null) break;
+          // Accepted: this take is cancelled, and a new one starts once it is
+          // gone and its 3 s countdown has run (answered by later advances).
+          t.end = "cancelled";
+          takes.push({ child: null, startedAt: null, end: null, stopAt: null });
+          break;
+        }
+        case "ack":
+          if (t !== undefined) await ack(t);
+          break;
+        case "startAgain":
+          if (
+            !service.isActive() &&
+            mocks.currentState.phase === "idle" &&
+            takes.every((x) => x.end === "done" || x.end === "cancelled")
+          ) {
+            await vi.advanceTimersByTimeAsync(600);
+            await begin();
+          }
+          break;
+      }
+      check();
+    }
+    // P4: settle every take, then nothing is active. Acknowledge first: a
+    // pending stop left past its deadline is a failure, not a review.
+    for (const x of takes) await ack(x);
+    await advanceBy(5_000);
+    for (const x of takes) {
+      if (x.end === null && x.startedAt !== null) {
+        quiet(service.stop());
+        await vi.advanceTimersByTimeAsync(0);
+        stopping(x, Date.now());
+      }
+      await ack(x);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    check();
+    expect(service.isActive()).toBe(false);
+  }
+
+  test("interleaved time, Stop, Cancel, Restart and acks keep one stop per take, on its own clock", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({ fps: fc.constantFrom(...BURST_FPS_CHOICES), limitSeconds: fc.constantFrom(...BURST_LIMIT_CHOICES) }),
+        fc.array(op, { maxLength: 16 }),
+        replayLifecycle
+      ),
+      { numRuns: 150 }
+    );
+  }, 30_000);
+
+  // Shrunk from the model: a Cancel pressed while a Restart was still
+  // discarding the old take joined that discard and reported success, and
+  // the restart then started a fresh take the user had just cancelled.
+  test("Cancel during a Restart leaves no take running", async () => {
+    await replayLifecycle({ fps: 1, limitSeconds: 0 }, [{ kind: "restart" }, { kind: "cancel" }]);
+  });
+
   test("a take with no rate or limit runs as bursts always have: 10/s until Stop", async () => {
     const service = await loadService();
     const child = await burstTake(service);

@@ -1143,6 +1143,10 @@ export function registerRecordingHandlers(options?: { includeSaveExport?: boolea
           validationError("not_recording", "No active recording to restart.")
         );
       }
+      if (message === "cancelled") {
+        // A Cancel during the restart: no take, and nothing failed.
+        return err(validationError("cancelled", "The restart was cancelled."));
+      }
       log.error("recording:restart failed", { message });
       return err(recordingError("recording_restart_failed", message, cause));
     }

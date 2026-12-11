@@ -23,6 +23,7 @@ import {
 } from "@pwrsnap/shared";
 
 import type {
+  SelectorChooserGrant,
   SelectorPeerPicks,
   SelectorRawSnapshotDescriptor,
   WindowSnapEntry
@@ -55,6 +56,7 @@ type ModePayload = {
   invocationId?: string;
   generation?: number;
   multiDisplay?: boolean;
+  chooserHeld?: boolean;
 };
 type PresentationPayload = {
   invocationId: string;
@@ -78,6 +80,8 @@ let peerPicksHandler: ((p: SelectorPeerPicks) => void) | null = null;
 let livenessPingHandler: ((p: { token: string }) => void) | null = null;
 const answerSelectorLiveness = vi.fn();
 const unsubscribeLivenessPing = vi.fn();
+let chooserHandler: ((p: SelectorChooserGrant) => void) | null = null;
+const reportSelectorChooserReleased = vi.fn();
 const submitRegion = vi.fn();
 const reportSelectorPicks = vi.fn();
 const requestSelectorFocus = vi.fn();
@@ -94,6 +98,8 @@ function installSelectorApi(): void {
   livenessPingHandler = null;
   answerSelectorLiveness.mockReset();
   unsubscribeLivenessPing.mockReset();
+  chooserHandler = null;
+  reportSelectorChooserReleased.mockReset();
   submitRegion.mockReset();
   reportSelectorPicks.mockReset();
   requestSelectorFocus.mockReset();
@@ -137,6 +143,11 @@ function installSelectorApi(): void {
       peerPicksHandler = h;
       return () => undefined;
     },
+    onSelectorChooser: (h: (p: SelectorChooserGrant) => void) => {
+      chooserHandler = h;
+      return () => undefined;
+    },
+    reportSelectorChooserReleased,
     requestTrayResize: vi.fn(),
     requestFloatOverResize: vi.fn(),
     startCaptureDrag: vi.fn(),
@@ -188,7 +199,8 @@ afterEach(async () => {
     "sourceBar",
     "quickAction",
     "peerPickCount",
-    "multiDisplay"
+    "multiDisplay",
+    "chooserHeld"
   ]) {
     delete document.body.dataset[k];
   }
@@ -3778,5 +3790,194 @@ describe("multi-display session", () => {
     const payload = submitRegion.mock.calls[0]![0];
     expect(payload.action).toBeUndefined();
     expect(payload.mergePeers).toBe(true);
+  });
+});
+
+// The chooser follows the display the user works on. Main grants it to one
+// display's selector at a time and revokes it from the last; this renderer
+// must offer Snap only without it, hand on what the user chose when it
+// lets go — after its microphone is closed — and pick those choices up,
+// with its picks intact, when it is granted.
+describe("multi-display chooser hand-off", () => {
+  const getUserMedia = vi.fn();
+  const trackStop = vi.fn();
+
+  beforeEach(() => {
+    getUserMedia.mockReset();
+    trackStop.mockReset();
+    const track = { stop: trackStop, getSettings: () => ({ deviceId: "default" }) };
+    getUserMedia.mockResolvedValue({
+      getTracks: () => [track],
+      getAudioTracks: () => [track]
+    } as unknown as MediaStream);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia, enumerateDevices: vi.fn().mockResolvedValue([]) }
+    });
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        createAnalyser(): unknown {
+          return { fftSize: 0, connect: () => undefined, getFloatTimeDomainData: (b: Float32Array) => b.fill(0) };
+        }
+        createMediaStreamSource(): unknown {
+          return { connect: () => undefined };
+        }
+        close(): Promise<void> {
+          return Promise.resolve();
+        }
+      }
+    );
+    (window.pwrsnapApi!.dispatch as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, value: {} });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "mediaDevices");
+  });
+
+  const CHOOSER_SEED: ModePayload = {
+    mode: "auto",
+    screenUrl: MULTI_URL,
+    multiDisplay: true,
+    quickCaptureAction: "ask",
+    burstOffered: true,
+    cursor: true,
+    sources: { microphone: true, systemAudio: false },
+    devices: { microphone: null, camera: null },
+    burst: { fps: 10, limitSeconds: 0 }
+  };
+
+  const recordButton = (): Element | null =>
+    container?.querySelector('[data-testid="region-hud-mode-record"]') ?? null;
+  const burstButton = (): Element | null =>
+    container?.querySelector('[data-testid="region-hud-mode-burst"]') ?? null;
+
+  async function grant(state?: Parameters<NonNullable<typeof chooserHandler>>[0] extends infer G
+    ? G extends { held: true; state?: infer S } ? S : never
+    : never): Promise<void> {
+    await act(async () => {
+      chooserHandler?.({ screenUrl: MULTI_URL, held: true, ...(state !== undefined ? { state } : {}) });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  async function revoke(): Promise<void> {
+    await act(async () => {
+      chooserHandler?.({ screenUrl: MULTI_URL, held: false });
+    });
+  }
+
+  test("without the chooser a display offers Snap only, binds no R or B, and asks for it", async () => {
+    await mountScene({ ...CHOOSER_SEED, chooserHeld: false });
+    await clickWindow(WIN);
+    expect(document.body.dataset.chooserHeld).toBe("false");
+    expect(recordButton()).toBeNull();
+    expect(burstButton()).toBeNull();
+    await keyDown("r");
+    await keyDown("b");
+    await keyDown("Enter");
+    expect(submitRegion.mock.calls.at(-1)![0].action).toBeUndefined();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    // Focused but not holding: the pointer still asks for the chooser.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await delay(250);
+    await mouseMove(40, 40);
+    expect(requestSelectorFocus).toHaveBeenLastCalledWith({ screenUrl: MULTI_URL });
+  });
+
+  test("a grant brings the user's choices and keeps this display's picks", async () => {
+    await mountScene({ ...CHOOSER_SEED, chooserHeld: false });
+    await clickWindow(WIN);
+    expect(document.body.dataset.pickCount).toBe("1");
+    await grant({
+      terminal: "record",
+      captureCursor: false,
+      sources: { microphone: true, systemAudio: true },
+      cameraOn: false,
+      microphoneDevice: null,
+      cameraDevice: null,
+      burst: { fps: 3, limitSeconds: 10 }
+    });
+    expect(document.body.dataset.chooserHeld).toBe("true");
+    expect(document.body.dataset.pickCount).toBe("1");
+    expect(recordButton()).not.toBeNull();
+    expect(getUserMedia).toHaveBeenCalled();
+    await keyDown("Enter");
+    const payload = submitRegion.mock.calls.at(-1)![0];
+    expect(payload).toMatchObject({
+      action: "record",
+      captureCursor: false,
+      sources: { microphone: true, systemAudio: true }
+    });
+    expect(payload.extents).toBeUndefined();
+  });
+
+  test("a granted Burst commits the carried rate and limit", async () => {
+    await mountScene({ ...CHOOSER_SEED, chooserHeld: false });
+    await clickWindow(WIN);
+    await grant({
+      terminal: "burst",
+      captureCursor: true,
+      sources: { microphone: false, systemAudio: false },
+      cameraOn: false,
+      microphoneDevice: null,
+      cameraDevice: null,
+      burst: { fps: 1, limitSeconds: 30 }
+    });
+    await keyDown("Enter");
+    expect(submitRegion.mock.calls.at(-1)![0]).toMatchObject({
+      action: "burst",
+      burst: { fps: 1, limitSeconds: 30 }
+    });
+  });
+
+  test("a revoke closes the microphone, then answers with the choices", async () => {
+    await mountScene(CHOOSER_SEED);
+    await clickWindow(WIN);
+    // Burst at a stepped rate, then Record with the microphone open.
+    await keyDown("b");
+    await keyDown("f");
+    await keyDown("r");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getUserMedia).toHaveBeenCalled();
+    expect(trackStop).not.toHaveBeenCalled();
+    await revoke();
+    expect(trackStop).toHaveBeenCalled();
+    expect(reportSelectorChooserReleased).toHaveBeenCalledTimes(1);
+    expect(trackStop.mock.invocationCallOrder[0]!).toBeLessThan(
+      reportSelectorChooserReleased.mock.invocationCallOrder[0]!
+    );
+    expect(reportSelectorChooserReleased.mock.calls[0]![0]).toEqual({
+      screenUrl: MULTI_URL,
+      state: {
+        terminal: "record",
+        captureCursor: true,
+        sources: { microphone: true, systemAudio: false },
+        cameraOn: false,
+        microphoneDevice: null,
+        cameraDevice: null,
+        burst: { fps: 1, limitSeconds: 0 }
+      }
+    });
+    // Released: Snap only, picks kept.
+    expect(recordButton()).toBeNull();
+    expect(document.body.dataset.pickCount).toBe("1");
+  });
+
+  test("a revoke for an earlier show is ignored, and a new show starts holding", async () => {
+    await mountScene(CHOOSER_SEED);
+    await act(async () => {
+      chooserHandler?.({ screenUrl: "pwrsnap-screen://r/stale", held: false });
+    });
+    expect(document.body.dataset.chooserHeld).toBe("true");
+    expect(reportSelectorChooserReleased).not.toHaveBeenCalled();
+    await revoke();
+    expect(document.body.dataset.chooserHeld).toBe("false");
+    await emitMode({ ...CHOOSER_SEED, screenUrl: "pwrsnap-screen://r/next", chooserHeld: true });
+    expect(document.body.dataset.chooserHeld).toBe("true");
   });
 });

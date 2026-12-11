@@ -40,7 +40,16 @@ of monitors. A pick is any window on any display, a window straddling two,
 or a whole display; picks on several displays make one capture, their union
 box transparent outside the picks, composed from each display's frozen
 snapshot at the sharpest contributing scale. A recording is still one
-rectangle on one display.
+rectangle on one display. The Snap / Burst / Record chooser, with its
+source chips, microphone meter and camera preview, lives in exactly one
+display's selector at a time, so there is never more than one microphone
+stream. It is the display the user is working on, not the one under the
+cursor at hotkey time: it follows the keyboard, which follows the pointer.
+Main revokes the chooser from the old display, waits for that renderer to
+release its microphone and camera, and then grants it to the new one. The
+grant carries the user's choices (mode, cursor, sources, devices, burst rate
+and limit) and leaves each display's picks alone. Record and Burst still need
+a single pick on a single display.
 
 **A multi-pick can be a set instead of one image.** The selector's output
 shape has three answers: Windows (the union box, transparent between the

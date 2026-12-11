@@ -35,6 +35,7 @@ import type {
   SettingsChangedEvent
 } from "@pwrsnap/shared";
 import {
+  cancelSelectorForUser,
   disposeRegionSelector,
   pauseRegionSelectorForUpdateClose,
   pickRegion,
@@ -50,7 +51,8 @@ import {
 } from "./capture/capture-trigger";
 import {
   INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS,
-  createInteractiveCaptureHotkeyGate
+  createInteractiveCaptureHotkeyGate,
+  type InteractiveCaptureHotkeyDecision
 } from "./capture/interactive-capture-hotkey-gate";
 import { reconcileCapturesLocationOnBoot } from "./capture/capture-location-reconciliation";
 import { getAppIconPath } from "./app-icons/app-icon-cache";
@@ -773,6 +775,22 @@ async function runPasteFromClipboard(): Promise<void> {
 
 const interactiveCaptureHotkeyGate = createInteractiveCaptureHotkeyGate();
 
+/** A capture hotkey pressed again while its picker is up is the user's way
+ *  out, and must work even when the picker itself has stopped responding:
+ *  main cancels the selector without asking its renderer. */
+function cancelSelectorOnHotkeyRepress(
+  decision: InteractiveCaptureHotkeyDecision,
+  kind: string
+): void {
+  if (decision.status !== "repressed") return;
+  const cancelled = cancelSelectorForUser("hotkey_repress");
+  getMainLogger("pwrsnap:shortcut").info("capture hotkey re-pressed while a capture was active", {
+    kind,
+    ageMs: decision.ageMs,
+    selectorCancelled: cancelled
+  });
+}
+
 function triggerInteractiveCaptureFromHotkey(
   mode: "auto" | "region" | "window" | "timed",
   kind: "quickCapture" | "region" | "window" | "timed"
@@ -809,6 +827,7 @@ function triggerInteractiveCaptureFromHotkey(
     ageMs: decision.ageMs,
     debounceMs: INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS
   });
+  cancelSelectorOnHotkeyRepress(decision, kind);
   if (decision.status === "accepted") {
     void decision.completion.catch((cause: unknown) => {
       log.error("interactive capture hotkey failed unexpectedly", {
@@ -848,6 +867,7 @@ function triggerInteractiveRecordFromHotkey(kind: "videoCapture"): void {
     ageMs: decision.ageMs,
     debounceMs: INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS
   });
+  cancelSelectorOnHotkeyRepress(decision, kind);
   if (decision.status === "accepted") {
     void decision.completion.catch((cause: unknown) => {
       log.error("interactive video capture hotkey failed unexpectedly", {

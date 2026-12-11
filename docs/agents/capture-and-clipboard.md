@@ -284,3 +284,58 @@ LIST, and the only authoritative key — `display_id` — is documented as
   measured steps and drops every watch-and-judge one; the banner prints
   the checked-out sha and `-dirty`, because a run was once pasted back
   that predated the commit it was meant to exercise.
+
+## A region selector can never keep the user's mouse
+
+**Every selector window is full-screen, always on top and takes every
+click on its display, so main — not the selector's renderer — guarantees
+a way out. A visible surface must keep answering main's liveness ping
+with the snapshot its mounted tree has rendered, or main cancels the
+session. A forwarded Escape that a renderer cannot answer within a
+second, and a capture hotkey pressed again while a selector is up, both
+cancel from main. Every session that ends without a capture makes its
+windows click-through at once, before its caller hides them (a commit
+keeps blocking until hidden, so a double-click's second click cannot land
+in the app underneath), and no selector window may stay visible once no
+session owns it.**
+Owners: [selector-liveness.ts](../../apps/desktop/src/main/capture/selector-liveness.ts),
+[region-selector.ts](../../apps/desktop/src/main/capture/region-selector.ts)
+(`forceCancelSelector`, `cancelSelectorForUser`,
+`assertSelectorWindowsRetired`) and
+[interactive-capture-hotkey-gate.ts](../../apps/desktop/src/main/capture/interactive-capture-hotkey-gate.ts)
+(the `repressed` decision). Pinned by
+[region-selector-liveness.model.test.ts](../../apps/desktop/src/main/capture/__tests__/region-selector-liveness.model.test.ts),
+[interactive-capture-hotkey-gate.test.ts](../../apps/desktop/src/main/capture/__tests__/interactive-capture-hotkey-gate.test.ts)
+and the "selector liveness" block of
+[RegionSelector.test.tsx](../../apps/desktop/src/renderer/src/features/region/__tests__/RegionSelector.test.tsx).
+
+- **Why.** A two-display session once kept both selector windows up for
+  eleven minutes. Its renderers had stopped working without crashing or
+  navigating, so neither `render-process-gone` nor the result channel ever
+  fired; Escape is forwarded to the renderer, so it did nothing; and the
+  hotkey gate suppressed every re-press as "already active". Main saw a
+  healthy session the whole time. Killing the process was the only exit.
+- **Recovery must not depend on knowing why the renderer stopped.** A bad
+  hot reload, a Space change by another app, and a surface revealed on the
+  paint timeout all look the same from main. Do not add a trigger-specific
+  fix in place of the liveness check, and do not make the answer cheaper
+  to give: it is sent from the mounted `RegionSelector`, names the
+  snapshot URL its tree has COMMITTED, and is skipped while its root is
+  out of the document. An answer from the preload alone would prove
+  nothing.
+- **The hotkey gate's debounce is still load-bearing.** Windows delivers a
+  burst of duplicate callbacks for one chord. Only a press at least
+  `INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS` after the last chord the gate
+  acted on is a re-press, and the re-press restarts that debounce, so its
+  own duplicates cannot open a fresh picker once the cancel lands.
+- **Only an answer to a ping sent after the Escape counts.** The probe
+  rotates each surface's token, so an answer already in flight when the
+  user pressed Escape cannot vouch for a renderer that dies a moment later.
+- **A renderer that dies while hidden is caught only once it is shown.**
+  The next session on that window is cancelled by the watchdog (one failed
+  capture), and the window is then replaced.
+- **A renderer that failed is never reused.** Its display goes into
+  `selectorDisplaysWithDeadRenderer`, and the next hide or capture loads a
+  fresh window there, on every platform.
+- **Never test this on the operator's desktop.** A live selector is exactly
+  what locks them out. Headed checks go through the lab VM.

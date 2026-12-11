@@ -163,7 +163,8 @@ touching capture persistence or `.pwrsnap` parsing.
 
 Read [docs/agents/capture-and-clipboard.md](docs/agents/capture-and-clipboard.md)
 before a filesystem read in main, a clipboard read, or screen-grab, selector
-or Linux/Wayland capture work.
+(including its lifecycle, liveness or hotkey gate) or Linux/Wayland capture
+work.
 
 - **Never block the main thread on a TCC-gated path.** No sync fs read under
   the captures/chats roots; bound and share async reads.
@@ -172,6 +173,9 @@ or Linux/Wayland capture work.
 - **A screen grab must prove it is the display it claims to be.** Shape-check
   `desktopCapturer` pixels; refuse region capture on multi-display Wayland,
   visibly, in the handler only.
+- **A region selector can never keep the user's mouse.** Visible surfaces
+  answer main's liveness ping or main cancels; Escape and a hotkey re-press
+  cancel from main even when the renderer is dead.
 
 ### Renderer focus, tooltips, layout measures and chrome
 

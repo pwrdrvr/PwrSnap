@@ -88,6 +88,20 @@ describe("selector liveness monitor", () => {
     expect(t.losses).toMatchObject([{ key: 1, cause: "escape_probe" }]);
   });
 
+  test("an answer to a ping sent before Escape does not answer the Escape probe", () => {
+    const t = harness();
+    t.monitor.watch(1, "pwrsnap-screen://r/a");
+    // A ping is in flight when the user presses Escape...
+    const beforeEscape = t.lastToken(1);
+    t.runTo(200);
+    t.monitor.probe();
+    // ...and its answer lands after it. That proves nothing about the
+    // Escape; the renderer dies before answering the probe's own ping.
+    expect(t.monitor.answer(1, { token: beforeEscape, screenUrl: "pwrsnap-screen://r/a" })).toBe(false);
+    t.runTo(200 + SELECTOR_ESCAPE_PROBE_TIMEOUT_MS);
+    expect(t.losses).toMatchObject([{ key: 1, cause: "escape_probe" }]);
+  });
+
   test("a renderer that answers the Escape probe keeps its session", () => {
     const t = harness();
     t.monitor.watch(1, "pwrsnap-screen://r/a");

@@ -43,9 +43,14 @@ type Kind =
   | "hotkey"
   | "commit"
   | "cancel"
-  | "display";
+  | "display"
+  | "slow"
+  | "unplug";
 
-type Action = { kind: Kind; target: number; ms: number };
+/** How the capture handler behaves once the selector settles: hide on time,
+ *  hide late, or never (a wedged caller; only main's backstop can help). */
+type Caller = "prompt" | "late" | "never";
+type Action = { kind: Kind; target: number; ms: number; caller?: Caller };
 
 const DISPLAYS = [
   { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
@@ -53,6 +58,8 @@ const DISPLAYS = [
 ];
 
 const h = vi.hoisted(() => ({
+  /** The displays currently attached; `unplug` toggles the second. */
+  attached: [] as typeof DISPLAYS,
   windows: [] as FakeWindow[],
   listeners: new Map<string, (event: unknown, payload: unknown) => void>(),
   shortcuts: new Map<string, () => void>(),
@@ -68,6 +75,8 @@ class FakeWindow {
   ignoreMouse = false;
   /** The renderer model. Dead = answers nothing, ever. */
   alive = true;
+  /** A live renderer answers after this long (a busy main thread). */
+  latencyMs = 0;
   displayId: number;
   /** The snapshot the renderer is drawing, once it has rendered it. */
   renderedUrl: string | null = null;
@@ -88,12 +97,12 @@ class FakeWindow {
       if (channel === "region-selector:mode" && payload.screenUrl !== undefined) {
         this.renderedUrl = payload.screenUrl;
       } else if (channel === PING) {
-        void Promise.resolve().then(() => {
+        this.later(() => {
           if (!this.alive || this.destroyed) return;
           h.listeners.get(PONG)?.(event(this), { token: payload.token, screenUrl: this.renderedUrl });
         });
       } else if (channel === "region-selector:key" && payload.key === "Escape") {
-        void Promise.resolve().then(() => {
+        this.later(() => {
           if (!this.alive || this.destroyed || this.renderedUrl === null) return;
           h.listeners.get("region-selector:result")?.(event(this), {
             ok: false,
@@ -106,6 +115,10 @@ class FakeWindow {
   constructor(options: { x: number }) {
     this.displayId = options.x >= 1440 ? 2 : 1;
     h.windows.push(this);
+  }
+  later(fn: () => void): void {
+    if (this.latencyMs > 0) setTimeout(fn, this.latencyMs);
+    else void Promise.resolve().then(fn);
   }
   blocking(): boolean {
     return !this.destroyed && this.visible && !this.ignoreMouse;
@@ -147,12 +160,15 @@ vi.mock("electron", () => ({
     fromId: () => null
   }),
   screen: {
-    getAllDisplays: () => DISPLAYS,
-    getDisplayNearestPoint: (p: { x: number }) => (p.x >= 1440 ? DISPLAYS[1] : DISPLAYS[0]),
+    getAllDisplays: () => h.attached,
+    getDisplayNearestPoint: (p: { x: number }) =>
+      (p.x >= 1440 ? h.attached.find((d) => d.id === 2) : undefined) ?? h.attached[0],
     getDisplayMatching: (b: { x: number }) => (b.x >= 1440 ? DISPLAYS[1] : DISPLAYS[0]),
     getCursorScreenPoint: () => ({ x: 20, y: 20 }),
     screenToDipRect: (_win: unknown, rect: unknown) => rect,
-    on: (name: string, callback: (...args: unknown[]) => void) => h.screenListeners.set(name, callback),
+    on: (name: string, callback: (...args: unknown[]) => void) => {
+      h.screenListeners.set(name, callback);
+    },
     removeListener: (name: string) => h.screenListeners.delete(name)
   },
   globalShortcut: {
@@ -209,7 +225,7 @@ type Obligation = { due: number; what: string };
 async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Promise<SelectorResult[]> {
   vi.useFakeTimers();
   vi.resetModules();
-  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler });
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler, attached: [...DISPLAYS] });
   h.listeners.clear();
   h.shortcuts.clear();
   h.screenListeners.clear();
@@ -218,11 +234,19 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
   let started = 0;
   let obligations: Obligation[] = [];
   const trace: string[] = [];
+  // What happened during the latest session, so a `destroyed` result can be
+  // told apart from the watchdog killing a healthy selector.
+  type Session = { excused: boolean; committedPending: boolean };
+  let session: Session | null = null;
+  const falseKills: string[] = [];
 
   const check = (): void => {
     const now = Date.now();
     for (const win of h.windows) {
-      if (win.blocking() && !win.alive) {
+      // A committed selector waits for its caller to crop and hide it; its
+      // renderer's job is done. That wait is bounded by main's backstop and
+      // the hotkey, which rule 2 covers.
+      if (win.blocking() && !win.alive && session?.committedPending !== true) {
         win.deadBlockingSince ??= now;
         expect(
           now - win.deadBlockingSince,
@@ -270,18 +294,30 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
           started += 1;
           // A new capture supersedes what the user was waiting on.
           obligations = [];
+          // A renderer that died while hidden cannot be detected until it is
+          // shown, so a session that starts on one may be ended by the
+          // watchdog; that is the recovery, not a false kill.
+          const own: Session = {
+            excused: h.windows.some((w) => !w.destroyed && (!w.alive || w.latencyMs >= 1_000)),
+            committedPending: false
+          };
+          session = own;
+          const caller = action.caller ?? "prompt";
           // The capture handler's contract: hide on commit, and on cancel
-          // park the float-over, wait a frame, then hide.
+          // park the float-over, wait a frame, then hide. A late or wedged
+          // caller does the same, slowly or never.
           void selector.pickRegion({ keepPwrSnapChrome: true }).then(async (result) => {
             results.push(result);
-            if (result.ok) {
-              selector.hideSelector(result.selectorInvocationId);
-              return;
+            if (!result.ok && result.reason === "destroyed" && !own.excused) {
+              falseKills.push(`session ${results.length} destroyed with healthy renderers\n${trace.join("\n")}`);
             }
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            if (result.ok) own.committedPending = true;
+            if (caller === "never") return;
+            await new Promise((resolve) => setTimeout(resolve, caller === "late" ? 5_000 : result.ok ? 0 : 50));
             if (selector.isSelectorInvocationCurrent(result.selectorInvocationId)) {
               selector.hideSelector(result.selectorInvocationId);
             }
+            own.committedPending = false;
           });
           break;
         }
@@ -297,10 +333,31 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
           await advance(action.ms);
           break;
         case "die":
-          if (win !== undefined) win.alive = false;
+          if (win !== undefined) {
+            win.alive = false;
+            if (session) session.excused = true;
+          }
           break;
+        case "slow":
+          // Answers slower than the Escape probe allow a kill; faster ones
+          // must never cost the user their selection.
+          if (win !== undefined) {
+            win.latencyMs = action.ms;
+            if (action.ms >= 1_000 && session) session.excused = true;
+          }
+          break;
+        case "unplug": {
+          if (session) session.excused = true;
+          const second = DISPLAYS[1]!;
+          h.attached = h.attached.some((d) => d.id === 2)
+            ? h.attached.filter((d) => d.id !== 2)
+            : [...h.attached, second];
+          h.screenListeners.get(h.attached.some((d) => d.id === 2) ? "display-added" : "display-removed")?.();
+          break;
+        }
         case "crash":
           if (win !== undefined) {
+            if (session) session.excused = true;
             win.alive = false;
             win.contentsEvents.get("render-process-gone")?.();
           }
@@ -308,6 +365,7 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
         case "escape": {
           const escape = h.shortcuts.get("Escape");
           if (escape !== undefined) {
+            if (session) session.excused = true;
             userActed("Escape");
             escape();
           }
@@ -319,6 +377,9 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
           break;
         case "commit":
           if (win?.alive === true) {
+            // Capturing is the user's latest choice; an earlier Escape no
+            // longer describes what they want.
+            obligations = [];
             h.listeners.get("region-selector:result")?.(event(win), {
               ok: true,
               screenUrl: win.renderedUrl,
@@ -333,7 +394,8 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
           }
           break;
         case "display":
-          h.screenListeners.get("display-metrics-changed")?.({}, DISPLAYS[action.target % 2]);
+          if (session) session.excused = true;
+          h.screenListeners.get("display-metrics-changed")?.({}, h.attached[action.target % h.attached.length]);
           h.screenListeners.get("display-added")?.();
           break;
       }
@@ -347,6 +409,7 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
     selector.hideSelector();
     await advance(1_000);
     expect(results, "every request settles exactly once").toHaveLength(started);
+    expect(falseKills, "the watchdog never ends a session whose renderers answer").toEqual([]);
     expect(
       h.windows.filter((w) => w.blocking()).map((w) => w.id),
       `no window takes the mouse once every session ended\n${trace.join("\n")}`
@@ -399,6 +462,28 @@ test("Escape before a dead primary has revealed still ends the session", async (
   ]);
 });
 
+test("an answer already in flight when Escape lands does not vouch for the renderer", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  // Shrunk from the generated search: a busy renderer answers 2.5 s late,
+  // the user presses Escape, and the renderer dies right after. The answer
+  // to the ping sent BEFORE the Escape must not count as hearing it.
+  await exercise(fc.schedulerFor([1, 2]), [
+    step("start"), step("capture"), step("capture"),
+    step("slow", { target: 0, ms: 2_500 }), step("clock", { ms: 2_500 }),
+    step("escape"), step("clock", { ms: 300 }), step("die", { target: 0 }), step("clock", { ms: 2_000 })
+  ]);
+});
+
+test("a cancel lets clicks through at once, however late its caller hides it", async () => {
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  // Shrunk from the generated search: the renderer handles Escape itself
+  // and cancels, but the capture handler takes 5 s to hide the selector.
+  await exercise(fc.schedulerFor([1, 2]), [
+    step("start", { caller: "late" }), step("capture"), step("capture"), step("paint", { target: 0 }),
+    step("escape"), step("clock", { ms: 2_000 })
+  ]);
+});
+
 test("re-pressing the capture hotkey cancels a live selector", async () => {
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
   const results = await exercise(fc.schedulerFor([1, 2]), [
@@ -424,22 +509,29 @@ const action = fc.record({
   kind: fc.oneof(
     weighted("start", 2), weighted("capture", 4), weighted("paint", 2), weighted("clock", 4),
     weighted("die", 3), weighted("crash", 1), weighted("escape", 3), weighted("hotkey", 1),
-    weighted("commit", 1), weighted("cancel", 1), weighted("display", 1)
+    weighted("commit", 1), weighted("cancel", 1), weighted("display", 1),
+    weighted("slow", 2), weighted("unplug", 1)
   ),
   target: fc.nat(10),
-  ms: fc.constantFrom(100, 300, 1_000, 2_500, 6_000)
+  ms: fc.constantFrom(100, 300, 1_000, 2_500, 6_000),
+  caller: fc.constantFrom<Caller>("prompt", "prompt", "late", "never")
 });
 // Every run opens a session first, so the rest of the sequence acts on one.
-const opening: Action[] = [step("start"), step("capture"), step("capture")];
+const openingFor = (caller: Caller): Action[] => [step("start", { caller }), step("capture"), step("capture")];
 
 test.each(["darwin", "win32", "linux"])(
   "no generated session keeps the mouse (%s)",
   async (targetPlatform) => {
     Object.defineProperty(process, "platform", { value: targetPlatform, configurable: true });
     await fc.assert(
-      fc.asyncProperty(fc.scheduler(), fc.array(action, { minLength: 1, maxLength: 25 }), async (scheduler, actions) => {
-        await exercise(scheduler, [...opening, ...actions]);
-      }),
+      fc.asyncProperty(
+        fc.scheduler(),
+        fc.constantFrom<Caller>("prompt", "late", "never"),
+        fc.array(action, { minLength: 1, maxLength: 25 }),
+        async (scheduler, caller, actions) => {
+          await exercise(scheduler, [...openingFor(caller), ...actions]);
+        }
+      ),
       { numRuns: 120 }
     );
   },

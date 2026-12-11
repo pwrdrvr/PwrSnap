@@ -172,6 +172,11 @@ function settleSelector(invocation: SelectorInvocation, result: SelectorOutcome)
   invocation.releaseProtection();
   if (activeInvocation === invocation) {
     selectorLiveness.clear();
+    // A session that ended without a capture has nothing left to click:
+    // let clicks through now rather than when the caller gets round to
+    // hiding it. A commit keeps blocking until it is hidden, so the second
+    // click of a double-click cannot land in the app underneath.
+    if (!result.ok) releaseSelectorMouse(invocation);
     scheduleSettledSelectorBackstop(invocation, result.ok);
     activeSelectorSenderId = null;
     snapshotPaintObservation = null;

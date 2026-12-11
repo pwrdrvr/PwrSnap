@@ -293,8 +293,10 @@ a way out. A visible surface must keep answering main's liveness ping
 with the snapshot its mounted tree has rendered, or main cancels the
 session. A forwarded Escape that a renderer cannot answer within a
 second, and a capture hotkey pressed again while a selector is up, both
-cancel from main. A cancel main forces makes every session window
-click-through at once, and no selector window may stay visible once no
+cancel from main. Every session that ends without a capture makes its
+windows click-through at once, before its caller hides them (a commit
+keeps blocking until hidden, so a double-click's second click cannot land
+in the app underneath), and no selector window may stay visible once no
 session owns it.**
 Owners: [selector-liveness.ts](../../apps/desktop/src/main/capture/selector-liveness.ts),
 [region-selector.ts](../../apps/desktop/src/main/capture/region-selector.ts)
@@ -326,6 +328,12 @@ and the "selector liveness" block of
   `INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS` after the last chord the gate
   acted on is a re-press, and the re-press restarts that debounce, so its
   own duplicates cannot open a fresh picker once the cancel lands.
+- **Only an answer to a ping sent after the Escape counts.** The probe
+  rotates each surface's token, so an answer already in flight when the
+  user pressed Escape cannot vouch for a renderer that dies a moment later.
+- **A renderer that dies while hidden is caught only once it is shown.**
+  The next session on that window is cancelled by the watchdog (one failed
+  capture), and the window is then replaced.
 - **A renderer that failed is never reused.** Its display goes into
   `selectorDisplaysWithDeadRenderer`, and the next hide or capture loads a
   fresh window there, on every platform.

@@ -169,6 +169,9 @@ export function createSelectorLivenessMonitor(
       const now = options.now();
       const probeDeadline = now + SELECTOR_ESCAPE_PROBE_TIMEOUT_MS;
       for (const entry of watched.values()) {
+        // Only an answer to a ping sent after the Escape proves the renderer
+        // could have heard it: answers already in flight carry the old token.
+        entry.token = `l${++tokenCounter}`;
         if (probeDeadline < entry.deadlineAt) {
           entry.deadlineAt = probeDeadline;
           entry.cause = "escape_probe";

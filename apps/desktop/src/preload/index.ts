@@ -120,6 +120,11 @@ const REGION_SELECTOR_FOCUS_CHANNEL = "region-selector:focus";
 // answering is cancelled by main, so a dead renderer cannot keep the mouse.
 const REGION_SELECTOR_LIVENESS_PING_CHANNEL = "region-selector:liveness-ping";
 const REGION_SELECTOR_LIVENESS_PONG_CHANNEL = "region-selector:liveness-pong";
+// Multi-display selector sessions: main grants or revokes this display's
+// Snap / Burst / Record chooser; the renderer answers a revoke once its
+// microphone and camera are let go.
+const REGION_SELECTOR_CHOOSER_CHANNEL = "region-selector:chooser";
+const REGION_SELECTOR_CHOOSER_RELEASED_CHANNEL = "region-selector:chooser-released";
 
 // One opaque epoch per preload execution. The renderer cannot choose or reuse
 // it; main binds it to the current top-level WebFrameMain before admitting a
@@ -202,6 +207,12 @@ export type SelectorPeerPicks = {
   drop?: number[];
   dropAll?: true;
 };
+
+/** Main → selector renderer in a multi-display session: whether this
+ *  display's selector holds the Snap / Burst / Record chooser. */
+export type SelectorChooserGrant =
+  | { screenUrl: string; held: true; state?: import("@pwrsnap/shared").SelectorChooserState }
+  | { screenUrl: string; held: false };
 
 export type SelectorRawSnapshotDescriptor = {
   id: string;
@@ -386,6 +397,21 @@ const pwrsnapApi = {
    *  selector while another display's has the keyboard. */
   requestSelectorFocus(payload: { screenUrl: string }): void {
     ipcRenderer.send(REGION_SELECTOR_FOCUS_CHANNEL, payload);
+  },
+  /** Multi-display selector session: this display's selector now holds the
+   *  chooser (with the choices to continue from), or must give it up. */
+  onSelectorChooser(handler: (payload: SelectorChooserGrant) => void): () => void {
+    const wrapped = (_event: unknown, payload: unknown) => handler(payload as SelectorChooserGrant);
+    ipcRenderer.on(REGION_SELECTOR_CHOOSER_CHANNEL, wrapped);
+    return () => ipcRenderer.off(REGION_SELECTOR_CHOOSER_CHANNEL, wrapped);
+  },
+  /** Multi-display selector session: the answer to a revoke, sent once the
+   *  microphone and camera are let go. */
+  reportSelectorChooserReleased(payload: {
+    screenUrl: string;
+    state: import("@pwrsnap/shared").SelectorChooserState;
+  }): void {
+    ipcRenderer.send(REGION_SELECTOR_CHOOSER_RELEASED_CHANNEL, payload);
   },
   /** Multi-display selector session: picks made on the other displays. */
   onSelectorPeerPicks(handler: (payload: SelectorPeerPicks) => void): () => void {
@@ -730,6 +756,9 @@ const pwrsnapApi = {
       /** True when every display has a selector this show (a still on a
        *  multi-display machine). */
       multiDisplay?: boolean;
+      /** Multi-display only: whether this display starts holding the
+       *  chooser. Absent = held, as a lone selector always does. */
+      chooserHeld?: boolean;
     }) => void
   ): () => void {
     const wrapped = (_event: unknown, payload: unknown) =>
@@ -745,6 +774,7 @@ const pwrsnapApi = {
           quickCaptureAction?: "ask" | "snap" | "record";
           hudStyle?: "shutter" | "clapperboard";
           multiDisplay?: boolean;
+          chooserHeld?: boolean;
         }
       );
     ipcRenderer.on(REGION_SELECTOR_MODE_CHANNEL, wrapped);

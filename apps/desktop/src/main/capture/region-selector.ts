@@ -1,4 +1,4 @@
-import { isSelectorTerminalAction, RecordingCameraSchema, RecordingMicrophoneSchema } from "@pwrsnap/shared";
+import { isBurstFps, isBurstLimitSeconds, isSelectorTerminalAction, RecordingCameraSchema, RecordingMicrophoneSchema } from "@pwrsnap/shared";
 // Pre-warmed per-display region-selector windows. Cold BrowserWindow
 // creation is 150–400ms; the ⌘⇧P → first-paint budget is 120ms. So
 // we create one window per display at boot (`show: false`), rebuild
@@ -27,6 +27,7 @@ import {
 } from "electron";
 import { join } from "node:path";
 import type {
+  BurstOptions,
   QuickCaptureAction,
   RecordingCapabilities,
   RecordingDeviceDefaults,
@@ -507,6 +508,10 @@ type SelectorOutcome =
        *  NOT mean "both off": a selector that answered the question is
        *  always explicit about both sources. */
       sources?: RecordingCapabilities;
+      /** Burst-only: the rate and limit the selector's burst controls
+       *  showed at commit. Undefined for anything but a burst commit, and
+       *  the recording entry point then uses `BURST_OPTIONS_DEFAULT`. */
+      burst?: BurstOptions;
       /** The terminal action the user chose at commit (issue #75).
        *  Present ONLY for `"record"` and `"burst"`; a snap commit omits it and every
        *  reader treats a missing value as `"snap"`, so a pre-chooser
@@ -939,6 +944,9 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
               ...(payload.sources.camera ? { camera: payload.sources.camera } : {})
             };
           }
+          if (payload.action === "burst" && payload.burst !== undefined) {
+            result.burst = { fps: payload.burst.fps, limitSeconds: payload.burst.limitSeconds };
+          }
           if (payload.action === "record" || payload.action === "burst") {
             result.action = payload.action;
           }
@@ -1121,6 +1129,10 @@ type SelectorOptions = {
   /** Offer Burst beside Snap / Record (the backend writes stills). Only
    *  meaningful with a `quickCaptureAction` that offers Record. */
   burstOffered?: boolean;
+  /** The burst rate and limit the selector's burst controls start from,
+   *  from `settings.recording.burstFps` / `.burstLimitSeconds`. Omitted
+   *  means `BURST_OPTIONS_DEFAULT`. */
+  burstDefault?: BurstOptions;
   /** Selector-based image-capture diagnostics. Omitted by video flows. */
   latencyTrace?: CaptureLatencyTrace;
   /** Snap-vs-Record policy for this show (issue #75), from
@@ -1570,6 +1582,7 @@ async function prepareRegion(
           ...(devicesDefault !== undefined ? { devices: devicesDefault } : {}),
           cameraOffered: opts.cameraOffered === true,
           burstOffered: opts.burstOffered === true,
+          ...(opts.burstDefault !== undefined ? { burst: opts.burstDefault } : {}),
           quickCaptureAction,
           ...(hudStyle !== undefined ? { hudStyle } : {}),
           ...(invocation.multi !== null ? { multiDisplay: true } : {}),
@@ -3135,6 +3148,7 @@ function isSelectorPayload(value: unknown): value is {
   fullWindow?: boolean;
   captureCursor?: boolean;
   sources?: RecordingCapabilities;
+  burst?: BurstOptions;
   action?: SelectorTerminalAction;
   extents?: { x: number; y: number; w: number; h: number }[];
   extentIds?: number[];
@@ -3184,6 +3198,12 @@ function isSelectorPayload(value: unknown): value is {
   }
   if (v.action !== undefined && !isSelectorTerminalAction(v.action)) {
     return false;
+  }
+  if (v.burst !== undefined) {
+    // Listed choices only, both or nothing — the same rule as `sources`.
+    const burst = v.burst as Record<string, unknown> | null;
+    if (burst === null || typeof burst !== "object") return false;
+    if (!isBurstFps(burst.fps) || !isBurstLimitSeconds(burst.limitSeconds)) return false;
   }
   if (v.extents !== undefined) {
     if (!Array.isArray(v.extents)) return false;

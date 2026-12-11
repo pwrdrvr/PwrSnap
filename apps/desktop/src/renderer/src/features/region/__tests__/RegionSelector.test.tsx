@@ -14,7 +14,13 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { MAX_SELECTOR_EXTENTS, shortDeviceLabel } from "@pwrsnap/shared";
+import fc from "fast-check";
+import {
+  BURST_FPS_CHOICES,
+  BURST_LIMIT_CHOICES,
+  MAX_SELECTOR_EXTENTS,
+  shortDeviceLabel
+} from "@pwrsnap/shared";
 
 import type {
   SelectorPeerPicks,
@@ -42,6 +48,7 @@ type ModePayload = {
   quickCaptureAction?: "ask" | "snap" | "record";
   hudStyle?: "shutter" | "clapperboard";
   burstOffered?: boolean;
+  burst?: { fps: 1 | 3 | 5 | 10; limitSeconds: 0 | 3 | 5 | 10 | 30 };
   invocationId?: string;
   generation?: number;
   multiDisplay?: boolean;
@@ -3191,6 +3198,118 @@ describe("U8 — Burst", () => {
     expect(hudButton("region-hud-capture").dataset.action).toBe("snap");
     const payload = await commitAndRead();
     expect(payload).not.toHaveProperty("action");
+  });
+
+  // The rate and limit. Rules: the chips start from the per-show seed (the
+  // default when main sends none); F / L and the chips step through the
+  // listed choices, wrapping, ⇧ stepping back; each step is written back
+  // to settings; the commit carries exactly what the chips show; nothing
+  // about them reaches a Snap or a Record commit, and outside Burst mode
+  // F and L are not bound.
+  function chipValue(testId: string): string | undefined {
+    return container?.querySelector(`[data-testid="${testId}"] .ps-orb__value`)?.textContent ?? undefined;
+  }
+
+  test("starts from the seed, and from 10/s until Stop with none", async () => {
+    await mountScene({ mode: "auto", quickCaptureAction: "ask", burstOffered: true });
+    await drawRect();
+    await keyDown("b");
+    expect(chipValue("region-hud-burst-rate")).toBe("10/s");
+    expect(chipValue("region-hud-burst-limit")).toBe("∞");
+    expect((await commitAndRead()).burst).toEqual({ fps: 10, limitSeconds: 0 });
+    submitRegion.mockClear();
+
+    await emitMode({
+      mode: "auto",
+      quickCaptureAction: "ask",
+      burstOffered: true,
+      burst: { fps: 3, limitSeconds: 5 }
+    });
+    await drawRect();
+    await keyDown("b");
+    expect(chipValue("region-hud-burst-rate")).toBe("3/s");
+    expect(chipValue("region-hud-burst-limit")).toBe("5 s");
+  });
+
+  test("any sequence of F / L / ⇧ presses and chip clicks commits what the chips show", async () => {
+    // One pre-warmed window, shown once per run, as in the app.
+    await mountScene({ mode: "auto", quickCaptureAction: "ask", burstOffered: true });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({
+          seed: fc.record({
+            fps: fc.constantFrom(...BURST_FPS_CHOICES),
+            limitSeconds: fc.constantFrom(...BURST_LIMIT_CHOICES)
+          }),
+          steps: fc.array(
+            fc.record({
+              field: fc.constantFrom("fps" as const, "limitSeconds" as const),
+              back: fc.boolean(),
+              via: fc.constantFrom("key" as const, "click" as const)
+            }),
+            { maxLength: 12 }
+          )
+        }),
+        async ({ seed, steps }) => {
+          submitRegion.mockClear();
+          vi.mocked(window.pwrsnapApi!.dispatch).mockClear();
+          await emitMode({ mode: "auto", quickCaptureAction: "ask", burstOffered: true, burst: seed });
+          await drawRect();
+          await keyDown("b");
+          // The oracle: an index into each list, moved with modular arithmetic.
+          let fpsAt = BURST_FPS_CHOICES.indexOf(seed.fps);
+          let limitAt = BURST_LIMIT_CHOICES.indexOf(seed.limitSeconds);
+          for (const step of steps) {
+            const d = step.back ? -1 : 1;
+            if (step.field === "fps") fpsAt = (fpsAt + d + BURST_FPS_CHOICES.length) % BURST_FPS_CHOICES.length;
+            else limitAt = (limitAt + d + BURST_LIMIT_CHOICES.length) % BURST_LIMIT_CHOICES.length;
+            const testId = step.field === "fps" ? "region-hud-burst-rate" : "region-hud-burst-limit";
+            if (step.via === "key") {
+              await keyDown(step.field === "fps" ? (step.back ? "F" : "f") : step.back ? "L" : "l", {
+                shiftKey: step.back
+              });
+            } else {
+              await act(async () => {
+                hudButton(testId).dispatchEvent(
+                  new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: step.back })
+                );
+              });
+            }
+            const expected = { fps: BURST_FPS_CHOICES[fpsAt]!, limitSeconds: BURST_LIMIT_CHOICES[limitAt]! };
+            expect(window.pwrsnapApi!.dispatch).toHaveBeenLastCalledWith("settings:write", {
+              recording:
+                step.field === "fps" ? { burstFps: expected.fps } : { burstLimitSeconds: expected.limitSeconds }
+            });
+          }
+          const fps = BURST_FPS_CHOICES[fpsAt]!;
+          const limitSeconds = BURST_LIMIT_CHOICES[limitAt]!;
+          expect(chipValue("region-hud-burst-rate")).toBe(`${fps}/s`);
+          expect(chipValue("region-hud-burst-limit")).toBe(limitSeconds > 0 ? `${limitSeconds} s` : "∞");
+          const payload = await commitAndRead();
+          expect(payload.action).toBe("burst");
+          expect(payload.burst).toEqual({ fps, limitSeconds });
+        }
+      ),
+      { numRuns: 25 }
+    );
+  });
+
+  test("F and L are unbound outside Burst, and no rate or limit rides a Snap or Record", async () => {
+    await mountScene({ mode: "auto", quickCaptureAction: "ask", burstOffered: true });
+    await drawRect();
+    await keyDown("f");
+    await keyDown("l");
+    expect(window.pwrsnapApi!.dispatch).not.toHaveBeenCalledWith("settings:write", expect.anything());
+    expect(container?.querySelector('[data-testid="region-hud-burst-rate"]')).toBeNull();
+    expect(await commitAndRead()).not.toHaveProperty("burst");
+    submitRegion.mockClear();
+
+    await emitMode({ mode: "auto", quickCaptureAction: "ask", burstOffered: true });
+    await drawRect();
+    await keyDown("r");
+    await keyDown("f");
+    expect(container?.querySelector('[data-testid="region-hud-burst-rate"]')).toBeNull();
+    expect(await commitAndRead()).not.toHaveProperty("burst");
   });
 
   test("a Burst chosen in one show does not carry into the next", async () => {

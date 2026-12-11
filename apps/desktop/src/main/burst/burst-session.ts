@@ -25,6 +25,7 @@ import { nanoid } from "nanoid";
 import {
   annotationBasisPx,
   annotationTextSizePx,
+  BURST_FPS,
   type BurstFrame,
   type BurstSessionView,
   type CaptureRecord,
@@ -86,6 +87,8 @@ type BurstSession = {
   sourceApp: { bundleId: string | null; appName: string | null } | null;
   sourceWindowTitle: string | null;
   devicePixelRatio: number;
+  /** The rate the take ran at (stills a second, a ceiling). */
+  fps: number;
   sprites: Map<number, PointerSpriteFile>;
   /** True once the user exported (copied / saved / dragged) from this burst,
    *  so closing the review window skips the "Discard frames?" confirmation. */
@@ -260,6 +263,8 @@ export function openBurstSession(input: {
   sourceApp: { bundleId: string | null; appName: string | null } | null;
   sourceWindowTitle: string | null;
   devicePixelRatio: number;
+  /** The rate the take ran at. Omitted = `BURST_FPS`. */
+  fps?: number;
   /** Where the recorder wrote pointer sprites, and its report of them. */
   pointerDir?: string;
   pointerSprites?: readonly unknown[];
@@ -280,6 +285,7 @@ export function openBurstSession(input: {
     sourceApp: input.sourceApp,
     sourceWindowTitle: input.sourceWindowTitle,
     devicePixelRatio: input.devicePixelRatio > 0 ? input.devicePixelRatio : 1,
+    fps: input.fps !== undefined && input.fps > 0 ? input.fps : BURST_FPS,
     sprites: input.pointerDir === undefined ? new Map() : acceptPointerSprites(input.pointerDir, input.pointerSprites ?? []),
     exported: false,
     closing: false,
@@ -376,7 +382,8 @@ export function getBurstSessionView(burstId: string): BurstSessionView | null {
     droppedFrames: s.droppedFrames,
     keptIndexes: [...s.kept].sort((a, b) => a - b),
     sourceAppName: s.sourceApp?.appName ?? null,
-    devicePixelRatio: s.devicePixelRatio
+    devicePixelRatio: s.devicePixelRatio,
+    fps: s.fps
   };
 }
 

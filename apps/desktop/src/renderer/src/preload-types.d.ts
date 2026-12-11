@@ -177,6 +177,10 @@ declare global {
           /** True when this backend can take a burst (macOS today):
            *  the chooser then offers Burst next to Snap and Record. */
           burstOffered?: boolean;
+          /** Per-show seed for the burst rate and limit controls, from
+           *  `settings.recording.burstFps` / `.burstLimitSeconds`. Absent
+           *  = `BURST_OPTIONS_DEFAULT`. */
+          burst?: import("@pwrsnap/shared").BurstOptions;
           /** The saved microphone and camera, from
            *  `settings.recording.microphoneDevice` / `.cameraDevice`. */
           devices?: import("@pwrsnap/shared").RecordingDeviceDefaults;

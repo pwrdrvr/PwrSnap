@@ -78,6 +78,8 @@ const baseSettings: Settings = {
     showRecentCaptureSidebar: true,
     microphoneDevice: null,
     cameraDevice: null,
+    burstFps: 10,
+    burstLimitSeconds: 0,
     imageCaptureCursor: true,
     lastRoutedPermissionFingerprint: "",
     screenCapturePrompted: false

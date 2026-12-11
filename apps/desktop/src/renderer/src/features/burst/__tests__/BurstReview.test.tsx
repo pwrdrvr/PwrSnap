@@ -43,6 +43,7 @@ function view(overrides: Partial<BurstSessionView> = {}): BurstSessionView {
     keptIndexes: [],
     sourceAppName: "Cereal Mixer",
     devicePixelRatio: 2,
+    fps: 10,
     ...overrides
   };
 }

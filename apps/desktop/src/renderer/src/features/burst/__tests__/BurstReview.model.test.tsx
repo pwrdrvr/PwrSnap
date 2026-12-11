@@ -54,7 +54,8 @@ function makeView(frames: BurstFrame[], keptIndexes: number[]): BurstSessionView
     droppedFrames: 0,
     keptIndexes: [...keptIndexes].sort((a, b) => a - b),
     sourceAppName: "ModelApp",
-    devicePixelRatio: 2
+    devicePixelRatio: 2,
+    fps: 10
   };
 }
 

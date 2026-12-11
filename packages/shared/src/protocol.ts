@@ -435,6 +435,9 @@ export type RecordingState =
       output?: RecordingOutput | undefined;
       /** Burst only: stills currently held in the ring. */
       burstFrames?: number | undefined;
+      /** Burst only: the rate and limit the take runs at, so the HUD can
+       *  say them and count down to a limit. */
+      burst?: BurstOptions | undefined;
     }
   | { phase: "stopping"; sessionId: string }
   | { phase: "processing"; sessionId: string }
@@ -616,8 +619,55 @@ export type RecordingBackendCapabilities = {
  */
 export type RecordingOutput = "video" | "burst";
 
+/** The default (and fastest) burst rate: stills a second. */
 export const BURST_FPS = 10;
 export const BURST_MAX_FRAMES = 300;
+
+/**
+ * The rates a burst can be taken at, stills a second, slowest first. A
+ * rate is a CEILING: the recorder takes at most this many a second, and
+ * only when the screen changed. A slow rate is for a take that will be
+ * read rather than watched (a contact sheet handed to an agent), where
+ * ten near-identical stills a second are noise.
+ */
+export const BURST_FPS_CHOICES = [1, 3, 5, 10] as const;
+export type BurstFps = (typeof BURST_FPS_CHOICES)[number];
+
+export function isBurstFps(value: unknown): value is BurstFps {
+  return (BURST_FPS_CHOICES as readonly unknown[]).includes(value);
+}
+
+/**
+ * How long a burst runs before it stops itself, in seconds. `0` is no
+ * limit: it runs until Stop, keeping the newest `BURST_MAX_FRAMES`. A
+ * limit stops the take exactly as Stop does, review window and all, so
+ * "catch the next five seconds" needs no second click.
+ */
+export const BURST_LIMIT_CHOICES = [0, 3, 5, 10, 30] as const;
+export type BurstLimitSeconds = (typeof BURST_LIMIT_CHOICES)[number];
+
+export function isBurstLimitSeconds(value: unknown): value is BurstLimitSeconds {
+  return (BURST_LIMIT_CHOICES as readonly unknown[]).includes(value);
+}
+
+/** A burst's rate and limit, as the selector seeds, edits and commits them. */
+export type BurstOptions = { fps: BurstFps; limitSeconds: BurstLimitSeconds };
+
+export const BURST_OPTIONS_DEFAULT: BurstOptions = { fps: BURST_FPS, limitSeconds: 0 };
+
+/** The choice one step from `current` (`1` forward, `-1` back), wrapping:
+ *  what one press of a stepping control moves to. A value not in the list
+ *  lands on the first choice either way. */
+export function stepChoice<T>(choices: readonly T[], current: T, direction: 1 | -1 = 1): T {
+  const at = choices.indexOf(current);
+  if (at < 0) return choices[0] as T;
+  return choices[(at + direction + choices.length) % choices.length] as T;
+}
+
+/** How many seconds of stills a ring of `BURST_MAX_FRAMES` holds at `fps`. */
+export function burstRingSeconds(fps: number): number {
+  return Math.round(BURST_MAX_FRAMES / fps);
+}
 
 /** One still of a stopped burst, as the review window sees it. */
 export type BurstFrame = {
@@ -652,6 +702,8 @@ export type BurstSessionView = {
   keptIndexes: number[];
   sourceAppName: string | null;
   devicePixelRatio: number;
+  /** The rate the take ran at (stills a second, a ceiling). */
+  fps: number;
 };
 
 /**
@@ -3340,6 +3392,12 @@ export type Settings = {
      *  chip. `null` opens whichever camera Chromium offers first. Like the
      *  microphone, the chip still starts OFF on every show. */
     cameraDevice: RecordingDevicePreference | null;
+    /** The burst rate the selector starts from, stills a second. The
+     *  selector's rate control writes it back, so the last choice sticks. */
+    burstFps: BurstFps;
+    /** The burst limit the selector starts from, seconds (`0` = until
+     *  Stop). Written back by the selector's limit control. */
+    burstLimitSeconds: BurstLimitSeconds;
     /** Whether IMAGE captures include the mouse cursor. Defaults ON.
      *  Reserved for the Phase 3 image-cursor work — the field is
      *  persisted now so adding it later needs no schema change, but
@@ -5766,6 +5824,9 @@ export type Commands = {
       captureCursor?: boolean | undefined;
       /** `burst` takes stills instead of a video (no audio, no camera). */
       output?: RecordingOutput | undefined;
+      /** Burst only: the rate and limit. Omitted = `BURST_OPTIONS_DEFAULT`
+       *  (10 a second, until Stop). Refused on a video. */
+      burst?: BurstOptions | undefined;
     };
     res: { sessionId: string };
   };

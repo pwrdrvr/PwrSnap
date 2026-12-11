@@ -56,12 +56,15 @@ import { MicrophoneChip } from "./MicrophoneChip";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   acceleratorToDisplayKeys,
-  BURST_FPS,
-  BURST_MAX_FRAMES,
+  BURST_FPS_CHOICES,
+  BURST_LIMIT_CHOICES,
+  BURST_OPTIONS_DEFAULT,
   MAX_SELECTOR_EXTENTS,
-  SELECTOR_HUD_STYLE_DEFAULT
+  SELECTOR_HUD_STYLE_DEFAULT,
+  stepChoice
 } from "@pwrsnap/shared";
 import type {
+  BurstOptions,
   QuickCaptureAction,
   RecordingCapabilities,
   RecordingDevicePreference,
@@ -91,7 +94,14 @@ import {
   type Point,
   type Rect
 } from "./region-math";
-import { CursorChip, SourceChip } from "../shared/SourceChip";
+import { CursorChip, SourceChip, ValueChip } from "../shared/SourceChip";
+import {
+  burstPlanSummary,
+  limitDetail,
+  limitLabel,
+  rateDetail,
+  rateLabel
+} from "../burst/burst-options";
 import {
   microphoneChipState,
   microphoneChipWhy
@@ -358,6 +368,11 @@ export function RegionSelector() {
   // the pre-warmed window), flipped with the `C` key, and shipped on the
   // commit payload for the hotkey path to pass to `recording:start`.
   const [captureCursor, setCaptureCursor] = useState(true);
+  // Burst-only: the rate and limit the take will run at. Seeded per show
+  // from `settings.recording.burstFps` / `.burstLimitSeconds` via the mode
+  // signal, stepped with `F` / `L` (or the chips), written back to
+  // settings so the last choice sticks, and shipped on the commit payload.
+  const [burstOptions, setBurstOptions] = useState<BurstOptions>(BURST_OPTIONS_DEFAULT);
   // Video-only: which audio sources this take records. Seeded per show
   // from `settings.recording.includeMicrophone` / `.includeSystemAudio`
   // via the mode signal, flipped with `M` / `A`, and shipped on the
@@ -523,6 +538,7 @@ export function RegionSelector() {
   const modeRef = useRef<SelectorMode>("auto");
   const intentRef = useRef<"snap" | "video">("snap");
   const captureCursorRef = useRef(true);
+  const burstOptionsRef = useRef<BurstOptions>(BURST_OPTIONS_DEFAULT);
   const sourcesRef = useRef<RecordingCapabilities | null>(null);
   const quickActionRef = useRef<QuickCaptureAction>("snap");
   const terminalRef = useRef<SelectorTerminalAction>("snap");
@@ -752,6 +768,7 @@ export function RegionSelector() {
   modeRef.current = mode;
   intentRef.current = intent;
   captureCursorRef.current = captureCursor;
+  burstOptionsRef.current = burstOptions;
   sourcesRef.current = sources;
   audioOfferedRef.current = audioOffered;
   quickActionRef.current = quickAction;
@@ -948,6 +965,13 @@ export function RegionSelector() {
       const nextCursor = payload.cursor ?? true;
       captureCursorRef.current = nextCursor;
       setCaptureCursor(nextCursor);
+      // The burst rate and limit, re-seeded for the same reason. Unlike the
+      // cursor these are written back when changed, so the seed is the
+      // last choice; re-reading it still keeps a write that failed from
+      // leaving this window disagreeing with what main seeds next time.
+      const nextBurst = payload.burst ?? BURST_OPTIONS_DEFAULT;
+      burstOptionsRef.current = nextBurst;
+      setBurstOptions(nextBurst);
       // Same per-show re-seed for the source chips, and for the same
       // reason: on a pre-warmed window a previous capture's flip would
       // otherwise decide what the next one records. Written to the ref
@@ -1440,6 +1464,26 @@ export function RegionSelector() {
     );
   }
 
+  /** True when `F` / `L` are bound — exactly where the burst's rate and
+   *  limit chips are on screen. */
+  function burstKeysBound(): boolean {
+    return intentRef.current !== "video" && primaryAction() === "burst" && hudShownRef.current;
+  }
+
+  /** Step the burst's rate or limit, for this take and every later one. */
+  function stepBurst(field: "fps" | "limitSeconds", direction: 1 | -1): void {
+    const current = burstOptionsRef.current;
+    const next: BurstOptions =
+      field === "fps"
+        ? { ...current, fps: stepChoice(BURST_FPS_CHOICES, current.fps, direction) }
+        : { ...current, limitSeconds: stepChoice(BURST_LIMIT_CHOICES, current.limitSeconds, direction) };
+    burstOptionsRef.current = next;
+    setBurstOptions(next);
+    void dispatch("settings:write", {
+      recording: field === "fps" ? { burstFps: next.fps } : { burstLimitSeconds: next.limitSeconds }
+    }).catch(() => undefined);
+  }
+
   /** Flip one audio source for this take. */
   function toggleSource(kind: "microphone" | "systemAudio"): void {
     setSources((prev) => (prev === null ? prev : { ...prev, [kind]: !prev[kind] }));
@@ -1724,6 +1768,7 @@ export function RegionSelector() {
           ...(isWindow ? { snappedWindowId: only.windowId } : {}),
           ...(action === "record" || isBurst ? { action } : {}),
           ...(isRecording || isBurst ? { captureCursor: captureCursorRef.current } : {}),
+          ...(isBurst ? { burst: burstOptionsRef.current } : {}),
           ...(isRecording && sourcesRef.current !== null
             ? { sources: committedSources(sourcesRef.current) }
             : {}),
@@ -1818,6 +1863,8 @@ export function RegionSelector() {
       // at mount by the global keydown listener. Omitted for image
       // captures, which don't consume it yet (Phase 3).
       ...(isRecording || isBurst ? { captureCursor: captureCursorRef.current } : {}),
+      // Burst-only: the rate and limit, read from the ref for the same reason.
+      ...(isBurst ? { burst: burstOptionsRef.current } : {}),
       // Recording-only: the audio sources armed on the chips. Same ref
       // read, same reason. Omitted when main never seeded them, which
       // leaves main on the persisted defaults rather than letting a
@@ -2138,6 +2185,20 @@ export function RegionSelector() {
         // Recording-only: arm / disarm the camera track for this take.
         event.preventDefault();
         setCameraOn((prev) => !prev);
+        return;
+      }
+      if (
+        (event.key === "f" || event.key === "F" || event.key === "l" || event.key === "L") &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        burstKeysBound()
+      ) {
+        // Burst-only: step the rate (`F`) or the limit (`L`); ⇧ steps
+        // back. Modifier-guarded like the source keys: ⌘F and ⌘L are
+        // find and the location bar everywhere else.
+        event.preventDefault();
+        stepBurst(event.key === "f" || event.key === "F" ? "fps" : "limitSeconds", event.shiftKey ? -1 : 1);
         return;
       }
       if (event.key === "Tab" && interactionRef.current.kind === "snap") {
@@ -2955,12 +3016,46 @@ export function RegionSelector() {
         }}
       />
     ) : null;
+    // A burst's own settings: how often, and for how long. Burst mode
+    // only — a recording has neither.
+    const burstChips = commitsBurst
+      ? [
+          <ValueChip
+            key="burst-rate"
+            density={density}
+            source="burstRate"
+            name="Rate"
+            value={rateLabel(burstOptions.fps)}
+            meaning={burstOptions.fps === 1 ? "1 still a second" : `${burstOptions.fps} stills a second`}
+            active={burstOptions.fps !== BURST_OPTIONS_DEFAULT.fps}
+            tip={`Up to ${burstOptions.fps} ${burstOptions.fps === 1 ? "still" : "stills"} a second`}
+            tipDetail={`${rateDetail(burstOptions.fps)}\nClick to step ${BURST_FPS_CHOICES.join(" → ")} a second (${shiftKey} back)`}
+            kbd="F"
+            onStep={(direction) => stepBurst("fps", direction)}
+            testId="region-hud-burst-rate"
+          />,
+          <ValueChip
+            key="burst-limit"
+            density={density}
+            source="burstLimit"
+            name="Limit"
+            value={limitLabel(burstOptions.limitSeconds)}
+            meaning={burstOptions.limitSeconds > 0 ? `Stops after ${burstOptions.limitSeconds} s` : "Until you stop"}
+            active={burstOptions.limitSeconds > 0}
+            tip={burstOptions.limitSeconds > 0 ? `Stop after ${burstOptions.limitSeconds} s` : "No time limit"}
+            tipDetail={`${limitDetail(burstOptions.fps, burstOptions.limitSeconds)}\nClick to step ${BURST_LIMIT_CHOICES.map(limitLabel).join(" → ")} (${shiftKey} back)`}
+            kbd="L"
+            onStep={(direction) => stepBurst("limitSeconds", direction)}
+            testId="region-hud-burst-limit"
+          />
+        ]
+      : [];
     // The Shutter leads with the cursor, the narrowest orb, beside the
     // shutter; the Clapperboard's slate reads like a call sheet, sources
     // first.
     return density === "orb"
-      ? [cursorChip, ...audioChips, cameraChip]
-      : [...audioChips, cameraChip, cursorChip];
+      ? [cursorChip, ...burstChips, ...audioChips, cameraChip]
+      : [...burstChips, ...audioChips, cameraChip, cursorChip];
   };
 
   // Hint copy varies by mode + snap target so the user always knows
@@ -3629,6 +3724,7 @@ export function RegionSelector() {
                 aria-pressed={primary === "snap"}
                 aria-label="Snap"
                 data-tip="Snap"
+                data-tip-detail="One still image of the selection"
                 data-tip-keys="S"
                 onClick={() => chooseTerminal("snap")}
               >
@@ -3646,7 +3742,7 @@ export function RegionSelector() {
                   {...(burstUsable
                     ? {
                         "data-tip-keys": "B",
-                        "data-tip-detail": `${BURST_FPS} stills a second until you stop, then pick the ones to keep`
+                        "data-tip-detail": `A run of stills, ${burstPlanSummary(burstOptions.fps, burstOptions.limitSeconds)}.\nThen pick the ones to keep, or make a timed contact sheet.`
                       }
                     : {
                         "data-tip-detail":
@@ -3666,7 +3762,10 @@ export function RegionSelector() {
                 aria-label={recordUsable ? "Record" : "Record unavailable"}
                 data-tip={recordUsable ? "Record" : "Record unavailable"}
                 {...(recordUsable
-                  ? { "data-tip-keys": "R" }
+                  ? {
+                      "data-tip-keys": "R",
+                      "data-tip-detail": "A video of the selection, with optional microphone, system audio and camera"
+                    }
                   : {
                       "data-tip-detail":
                         "A recording is one rectangle. Remove picks or drag a region."
@@ -3699,6 +3798,9 @@ export function RegionSelector() {
             {...(hudStyle === "shutter"
               ? {
                   "data-tip": commitsRecording ? "Record" : commitsBurst ? "Start burst" : "Capture",
+                  ...(commitsBurst
+                    ? { "data-tip-detail": burstPlanSummary(burstOptions.fps, burstOptions.limitSeconds) }
+                    : {}),
                   "data-tip-keys": "↵"
                 }
               : {})}
@@ -3813,7 +3915,15 @@ export function RegionSelector() {
                 </span>
                 <span className="region-hint-sep">·</span>
                 <span>
-                  {BURST_FPS}/s · keeps the last {Math.round(BURST_MAX_FRAMES / BURST_FPS)} s
+                  <kbd>F</kbd>rate: {rateLabel(burstOptions.fps)}
+                </span>
+                <span className="region-hint-sep">·</span>
+                <span>
+                  <kbd>L</kbd>limit: {burstOptions.limitSeconds > 0 ? `${burstOptions.limitSeconds} s` : "none"}
+                </span>
+                <span className="region-hint-sep">·</span>
+                <span data-testid="region-hint-burst-plan">
+                  {burstPlanSummary(burstOptions.fps, burstOptions.limitSeconds)}
                 </span>
               </>
             )}

@@ -98,6 +98,9 @@ import {
   isQuickCaptureAction,
   QUICK_CAPTURE_ACTION_DEFAULT,
   SELECTOR_HUD_STYLE_DEFAULT,
+  BURST_OPTIONS_DEFAULT,
+  isBurstFps,
+  isBurstLimitSeconds,
   isSelectorHudStyle,
   RECORDING_MEDIA_DEFAULTS,
   findRoleForCapabilities,
@@ -298,6 +301,9 @@ export function defaultSettings(
       // camera Chromium offers. The selector's chips write a choice.
       microphoneDevice: null,
       cameraDevice: null,
+      // A burst starts as it always has: ten a second, until Stop.
+      burstFps: BURST_OPTIONS_DEFAULT.fps,
+      burstLimitSeconds: BURST_OPTIONS_DEFAULT.limitSeconds,
       lastRoutedPermissionFingerprint: "",
       // Fresh install has never triggered the macOS Screen Recording
       // prompt, so the System Permissions page + the capture gate show
@@ -1126,6 +1132,13 @@ function parseV1(
       // rather than failing the whole file.
       microphoneDevice: pickDevicePreference(recording.microphoneDevice),
       cameraDevice: pickDevicePreference(recording.cameraDevice),
+      // The burst rate and limit landed with the selector's burst
+      // controls; older files have neither. Only a listed choice is
+      // kept: a hand-edited 7 a second is not one the recorder offers.
+      burstFps: isBurstFps(recording.burstFps) ? recording.burstFps : defaults.recording.burstFps,
+      burstLimitSeconds: isBurstLimitSeconds(recording.burstLimitSeconds)
+        ? recording.burstLimitSeconds
+        : defaults.recording.burstLimitSeconds,
       lastRoutedPermissionFingerprint: pickString(
         recording.lastRoutedPermissionFingerprint,
         defaults.recording.lastRoutedPermissionFingerprint

@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import { dirname, extname, join } from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { BURST_FPS_CHOICES, BURST_LIMIT_CHOICES } from "@pwrsnap/shared";
 
 // Hoisted mock state so every imported module sees the same
 // instances (and so we can assert + drive them from tests).
@@ -2520,7 +2521,7 @@ describe("RecordingService burst on darwin", () => {
 
   async function burstTake(
     service: import("../recording-service").RecordingService,
-    extra: { captureCursor?: boolean } = {}
+    extra: { captureCursor?: boolean; burst?: import("@pwrsnap/shared").BurstOptions } = {}
   ) {
     const start = service.start({ subject: SUBJECT, capabilities: CAPS, countdownSeconds: 0, output: "burst", ...extra });
     void start.catch(() => undefined);
@@ -2607,6 +2608,85 @@ describe("RecordingService burst on darwin", () => {
     expect(mocks.currentState.phase).toBe("idle");
     // Admission is free for the next take.
     expect(service.isActive()).toBe(false);
+  });
+
+  // Model test over every rate × limit, against what can happen first
+  // (nothing, a Stop, a Cancel). Rules: the recorder is asked for exactly
+  // the chosen rate; the running state names the rate and limit; a limited
+  // take sends exactly one stop at its limit — not a millisecond before —
+  // and opens the review like a hand Stop; a take the user already ended
+  // never gets a second stop when its limit would have come.
+  const stopWrites = (child: { stdin: { write: { mock: { calls: unknown[][] } } } }): number =>
+    child.stdin.write.mock.calls.filter((call) => String(call[0]).includes('"type":"stop"')).length;
+  const rateLimitCases = BURST_FPS_CHOICES.flatMap((fps) =>
+    BURST_LIMIT_CHOICES.flatMap((limitSeconds) =>
+      (["none", "stop", "cancel"] as const).map((first) => ({ fps, limitSeconds, first }))
+    )
+  );
+  test.each(rateLimitCases)(
+    "rate $fps/s, limit $limitSeconds s, user does $first first",
+    async ({ fps, limitSeconds, first }) => {
+      const service = await loadService();
+      const child = await burstTake(service, { burst: { fps, limitSeconds } });
+      const startCmd = JSON.parse(child.stdin.write.mock.calls[0]![0].trim()) as Record<string, unknown>;
+      expect(startCmd).toMatchObject({ mode: "burst", burstFps: fps, burstMaxFrames: 300 });
+      expect(mocks.currentState).toMatchObject({ phase: "recording", output: "burst", burst: { fps, limitSeconds } });
+
+      if (first === "stop") {
+        // One second in: before the shortest limit (3 s).
+        await vi.advanceTimersByTimeAsync(1_000);
+        const stop = service.stop();
+        child.emitLine(stoppedBurst);
+        await vi.advanceTimersByTimeAsync(600);
+        await stop;
+        expect(stopWrites(child)).toBe(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(stopWrites(child)).toBe(1);
+        expect(mocks.openBurstReviewWindow).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if (first === "cancel") {
+        await vi.advanceTimersByTimeAsync(1_000);
+        const cancel = service.cancel();
+        await vi.advanceTimersByTimeAsync(600);
+        await cancel;
+        const writesAfterCancel = stopWrites(child);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(stopWrites(child)).toBe(writesAfterCancel);
+        expect(mocks.openBurstReviewWindow).not.toHaveBeenCalled();
+        expect(mocks.currentState.phase).toBe("idle");
+        return;
+      }
+      if (limitSeconds === 0) {
+        // Until Stop: nothing ends the take on its own.
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(stopWrites(child)).toBe(0);
+        expect(mocks.currentState.phase).toBe("recording");
+        return;
+      }
+      await vi.advanceTimersByTimeAsync(limitSeconds * 1000 - 1);
+      expect(stopWrites(child)).toBe(0);
+      expect(mocks.currentState.phase).toBe("recording");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stopWrites(child)).toBe(1);
+      child.emitLine(stoppedBurst);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(mocks.openBurstReviewWindow).toHaveBeenCalledWith("burst-session-1");
+      expect(mocks.openBurstSession).toHaveBeenCalledWith(expect.objectContaining({ fps }));
+      expect(mocks.currentState.phase).toBe("idle");
+      expect(service.isActive()).toBe(false);
+      expect(stopWrites(child)).toBe(1);
+    }
+  );
+
+  test("a take with no rate or limit runs as bursts always have: 10/s until Stop", async () => {
+    const service = await loadService();
+    const child = await burstTake(service);
+    const startCmd = JSON.parse(child.stdin.write.mock.calls[0]![0].trim()) as Record<string, unknown>;
+    expect(startCmd.burstFps).toBe(10);
+    expect(mocks.currentState).toMatchObject({ burst: { fps: 10, limitSeconds: 0 } });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(stopWrites(child)).toBe(0);
   });
 
   test("a hand-off that fails keeps the stills for recovery", async () => {

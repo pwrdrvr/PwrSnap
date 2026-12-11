@@ -13,7 +13,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import {
   BURST_FPS,
-  BURST_MAX_FRAMES,
   EVENT_CHANNELS,
   recordingFailureSummary,
   type RecordingBackendCapabilities,
@@ -22,6 +21,7 @@ import {
   type RecordingState
 } from "@pwrsnap/shared";
 import { dispatch } from "../../lib/pwrsnap";
+import { burstCaption } from "../burst/burst-options";
 import { SourceChip, WarnGlyph } from "../shared/SourceChip";
 import { formatHMS, useRecordingHudAudio } from "./recording-hud-audio";
 import "./RecordingController.css";
@@ -213,6 +213,8 @@ export function RecordingController(): ReactElement {
   // ring already keeps only the newest seconds).
   const isBurst = isRecording && state.output === "burst";
   const burstFrames = isRecording ? state.burstFrames ?? 0 : 0;
+  const burstFps = isRecording ? state.burst?.fps ?? BURST_FPS : BURST_FPS;
+  const burstLimit = isRecording ? state.burst?.limitSeconds ?? 0 : 0;
   const sources = isRecording ? recordingSourceChips(state.capabilities) : [];
 
   if (state.phase === "failed") {
@@ -364,7 +366,7 @@ export function RecordingController(): ReactElement {
                 {audio.notice.tone === "warn" ? <WarnGlyph /> : null}
                 <span>{audio.notice.text}</span>
               </> : isBurst
-                ? `${BURST_FPS} stills a second while the screen changes · keeps the last ${Math.round(BURST_MAX_FRAMES / BURST_FPS)} s`
+                ? burstCaption(burstFps, burstLimit, elapsedSec)
                 : backend === null
                 ? "Checking recorder capabilities…"
                 : backend.controllerExcludedFromCapture

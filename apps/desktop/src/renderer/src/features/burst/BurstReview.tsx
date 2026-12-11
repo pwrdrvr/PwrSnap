@@ -252,7 +252,8 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
   const kept = useMemo(() => new Set(view?.keptIndexes ?? []), [view]);
   const culledSet = useMemo(() => new Set(cullHistory.culled), [cullHistory.culled]);
   const frames = useMemo(() => visibleFrames(allFrames, culledSet), [allFrames, culledSet]);
-  const gaps = useMemo(() => stillGaps(frames, BURST_FPS), [frames]);
+  const fps = view?.fps ?? BURST_FPS;
+  const gaps = useMemo(() => stillGaps(frames, fps), [frames, fps]);
 
   const commitReview = useCallback(
     (next: {
@@ -1213,7 +1214,7 @@ export function BurstReview({ burstId = readBurstId() }: { readonly burstId?: st
               chosen
               <span className="ps-burst__meta">
                 {" · "}
-                {formatGap(spanMs)} at up to {BURST_FPS}/s
+                {formatGap(spanMs)} at up to {view.fps}/s
                 {view.evictedFrames > 0 ? ` · ${view.evictedFrames} older stills already gone` : ""}
                 {view.droppedFrames > 0 ? ` · ${view.droppedFrames} skipped while busy` : ""}
               </span>

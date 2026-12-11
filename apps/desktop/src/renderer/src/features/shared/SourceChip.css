@@ -411,7 +411,9 @@
   color: var(--text-muted);
 }
 .ps-chip.ps-chip--orb[data-source="systemAudio"],
-.ps-chip.ps-chip--orb[data-source="cursor"] {
+.ps-chip.ps-chip--orb[data-source="cursor"],
+.ps-chip.ps-chip--orb[data-source="burstRate"],
+.ps-chip.ps-chip--orb[data-source="burstLimit"] {
   width: 56px;
 }
 /* Every state paints the orb, not the group. */
@@ -438,6 +440,13 @@
 .ps-orb .ps-chip__ico {
   width: 16px;
   height: 16px;
+}
+/* A value chip's face: the value itself, set in mono so "10/s" and "3/s"
+   sit on the same baseline and the orb never resizes as it steps. */
+.ps-orb__value {
+  font: 600 10.5px/1 var(--font-mono);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 .ps-chip--orb:hover .ps-orb {
   background: color-mix(in srgb, var(--text-primary) 11%, transparent);
@@ -642,6 +651,13 @@
   align-items: center;
   height: 12px;
   color: var(--accent);
+}
+.ps-cell__value {
+  font: 600 10px/1 var(--font-mono);
+  color: var(--accent);
+}
+.ps-chip--cell[data-state="off"] .ps-cell__value {
+  color: var(--text-secondary);
 }
 .ps-cell__off {
   font: 600 9px/1 var(--font-mono);

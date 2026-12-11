@@ -2979,6 +2979,42 @@ describe("U7 — recording source chips", () => {
       expect(payload.rect).toEqual({ x: 100, y: 100, w: 200, h: 200 });
     });
 
+    // Shrunk from the useDismissable Escape model: with TWO popovers open,
+    // one press delivered both ways closed both. Here with the real ones —
+    // the mic picker (click) under the Burst card (hover), in Record mode.
+    test.each([
+      { order: ["keydown", "forwarded"] },
+      { order: ["forwarded", "keydown"] }
+    ] as const)("mic picker under the Burst card: one Escape as $order closes only the card", async ({ order }) => {
+      await mountScene({ mode: "auto", quickCaptureAction: "ask", burstOffered: true, sources: MIC_ON });
+      await settle();
+      await drawRect();
+      await keyDown("r");
+      await settle();
+      await act(async () => {
+        micChip()!.querySelector<HTMLButtonElement>(".ps-chip__devices")!.click();
+      });
+      expect(container!.querySelector(".mic-pop")).not.toBeNull();
+      vi.useFakeTimers();
+      await act(async () => {
+        container!
+          .querySelector<HTMLElement>(".region-hud__burst")!
+          .dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: null }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(BURST_CARD_OPEN_MS);
+      });
+      expect(container!.querySelector('[data-testid="region-hud-burst-card"]')).not.toBeNull();
+      for (const delivery of order) {
+        if (delivery === "forwarded") await emitKey("Escape");
+        else await keyDown("Escape");
+      }
+      expect(container!.querySelector('[data-testid="region-hud-burst-card"]')).toBeNull();
+      expect(container!.querySelector(".mic-pop")).not.toBeNull();
+      vi.useRealTimers();
+      expect(submitRegion).not.toHaveBeenCalled();
+    });
+
     test("turning the microphone on or off never writes settings", async () => {
       await mountScene({ mode: "auto", intent: "video", sources: MIC_ON, devices: { microphone: GRANOLA, camera: null } });
       await keyDown("m");

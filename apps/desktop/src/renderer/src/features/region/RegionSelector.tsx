@@ -95,14 +95,9 @@ import {
   type Point,
   type Rect
 } from "./region-math";
-import { CursorChip, SourceChip, ValueChip } from "../shared/SourceChip";
-import {
-  burstPlanSummary,
-  limitDetail,
-  limitLabel,
-  rateDetail,
-  rateLabel
-} from "../burst/burst-options";
+import { CursorChip, SourceChip } from "../shared/SourceChip";
+import { burstPlanSummary, burstPlanTag, rateLabel } from "../burst/burst-options";
+import { BurstModeButton } from "./BurstModeButton";
 import {
   microphoneChipState,
   microphoneChipWhy
@@ -1483,6 +1478,23 @@ export function RegionSelector() {
     void dispatch("settings:write", {
       recording: field === "fps" ? { burstFps: next.fps } : { burstLimitSeconds: next.limitSeconds }
     }).catch(() => undefined);
+  }
+
+  /** A rate or limit picked in the Burst card: this take and every later
+   *  one, and — since setting how a burst runs means wanting one — Burst
+   *  becomes the mode. */
+  function setBurstFromCard(next: BurstOptions): void {
+    const current = burstOptionsRef.current;
+    burstOptionsRef.current = next;
+    setBurstOptions(next);
+    chooseTerminal("burst");
+    const recording = {
+      ...(next.fps !== current.fps ? { burstFps: next.fps } : {}),
+      ...(next.limitSeconds !== current.limitSeconds ? { burstLimitSeconds: next.limitSeconds } : {})
+    };
+    if (Object.keys(recording).length > 0) {
+      void dispatch("settings:write", { recording }).catch(() => undefined);
+    }
   }
 
   /** Flip one audio source for this take. */
@@ -2944,6 +2956,9 @@ export function RegionSelector() {
       <CursorChip
         key="cursor"
         density={density}
+        // A burst never bakes the pointer in: it tracks it beside the
+        // stills, and each kept snap gets it as a layer that can be hidden.
+        {...(commitsBurst ? { tip: "Track the pointer as a layer you can hide" } : {})}
         on={captureCursor}
         onToggle={() => setCaptureCursor((prev) => !prev)}
         testId="region-hud-cursor"
@@ -3021,46 +3036,12 @@ export function RegionSelector() {
         }}
       />
     ) : null;
-    // A burst's own settings: how often, and for how long. Burst mode
-    // only — a recording has neither.
-    const burstChips = commitsBurst
-      ? [
-          <ValueChip
-            key="burst-rate"
-            density={density}
-            source="burstRate"
-            name="Rate"
-            value={rateLabel(burstOptions.fps)}
-            meaning={burstOptions.fps === 1 ? "1 still a second" : `${burstOptions.fps} stills a second`}
-            active={burstOptions.fps !== BURST_OPTIONS_DEFAULT.fps}
-            tip={`Up to ${burstOptions.fps} ${burstOptions.fps === 1 ? "still" : "stills"} a second`}
-            tipDetail={`${rateDetail(burstOptions.fps)}\nClick to step ${BURST_FPS_CHOICES.join(" → ")} a second (${shiftKey} back)`}
-            kbd="F"
-            onStep={(direction) => stepBurst("fps", direction)}
-            testId="region-hud-burst-rate"
-          />,
-          <ValueChip
-            key="burst-limit"
-            density={density}
-            source="burstLimit"
-            name="Limit"
-            value={limitLabel(burstOptions.limitSeconds)}
-            meaning={burstOptions.limitSeconds > 0 ? `Stops after ${burstOptions.limitSeconds} s` : "Until you stop"}
-            active={burstOptions.limitSeconds > 0}
-            tip={burstOptions.limitSeconds > 0 ? `Stop after ${burstOptions.limitSeconds} s` : "No time limit"}
-            tipDetail={`${limitDetail(burstOptions.fps, burstOptions.limitSeconds)}\nClick to step ${BURST_LIMIT_CHOICES.map(limitLabel).join(" → ")} (${shiftKey} back)`}
-            kbd="L"
-            onStep={(direction) => stepBurst("limitSeconds", direction)}
-            testId="region-hud-burst-limit"
-          />
-        ]
-      : [];
     // The Shutter leads with the cursor, the narrowest orb, beside the
     // shutter; the Clapperboard's slate reads like a call sheet, sources
     // first.
     return density === "orb"
-      ? [cursorChip, ...burstChips, ...audioChips, cameraChip]
-      : [...burstChips, ...audioChips, cameraChip, cursorChip];
+      ? [cursorChip, ...audioChips, cameraChip]
+      : [...audioChips, cameraChip, cursorChip];
   };
 
   // Hint copy varies by mode + snap target so the user always knows
@@ -3715,6 +3696,12 @@ export function RegionSelector() {
               2+ picks, refused, rather than vanishing: the user just saw
               it offered, and a control that disappears explains nothing. */}
           {recordOffered && (
+            // The Shutter names its glyphs underneath (design: "PwrSnap
+            // Burst Rate Limit.html", L2) — in the demo that prompted it
+            // nobody could tell the three apart. In the Clapperboard the
+            // buttons already say SNAP / BURST / REC, so this wrapper is
+            // `display: contents` there and the caption is not drawn.
+            <div className="region-hud__modecol">
             <div
               className="region-hud__mode"
               role="group"
@@ -3736,27 +3723,18 @@ export function RegionSelector() {
                 {hudStyle === "shutter" ? <HudGlyph kind="still" /> : "SNAP"}
               </button>
               {burstShown && (
-                <button
-                  type="button"
-                  className="region-hud__mode-btn region-hud__mode-btn--burst"
-                  data-testid="region-hud-mode-burst"
-                  aria-pressed={primary === "burst"}
-                  aria-disabled={!burstUsable}
-                  aria-label={burstUsable ? "Burst" : "Burst unavailable"}
-                  data-tip={burstUsable ? "Burst" : "Burst unavailable"}
-                  {...(burstUsable
-                    ? {
-                        "data-tip-keys": "B",
-                        "data-tip-detail": `A run of stills, ${burstPlanSummary(burstOptions.fps, burstOptions.limitSeconds)}.\nThen pick the ones to keep, or make a timed contact sheet.`
-                      }
-                    : {
-                        "data-tip-detail":
-                          "A burst is one rectangle. Remove picks or drag a region."
-                      })}
-                  onClick={() => chooseTerminal("burst")}
+                // Its own component: the button plus the card a resting
+                // pointer opens (rate and limit), which stands in for the
+                // tooltip. See BurstModeButton.tsx.
+                <BurstModeButton
+                  pressed={primary === "burst"}
+                  usable={burstUsable}
+                  options={burstOptions}
+                  onChoose={() => chooseTerminal("burst")}
+                  onSet={setBurstFromCard}
                 >
                   {hudStyle === "shutter" ? <HudGlyph kind="burst" /> : "BURST"}
-                </button>
+                </BurstModeButton>
               )}
               <button
                 type="button"
@@ -3786,6 +3764,30 @@ export function RegionSelector() {
                   </>
                 )}
               </button>
+            </div>
+            {hudStyle === "shutter" && (
+              // aria-hidden: the buttons carry their names. The Burst slot
+              // shows the plan instead of the word when it is not the
+              // default, so a remembered 1/s is visible before ↵.
+              <div
+                className="region-hud__modecap"
+                aria-hidden="true"
+                data-burst={burstShown}
+                data-testid="region-hud-mode-caption"
+              >
+                <span data-on={primary === "snap"}>Snap</span>
+                {burstShown && (
+                  <span
+                    data-on={primary === "burst"}
+                    data-plan={burstPlanTag(burstOptions.fps, burstOptions.limitSeconds) !== null}
+                    data-testid="region-hud-burst-plan"
+                  >
+                    {burstPlanTag(burstOptions.fps, burstOptions.limitSeconds) ?? "Burst"}
+                  </span>
+                )}
+                <span data-on={primary === "record"}>Rec</span>
+              </div>
+            )}
             </div>
           )}
           {hudStyle === "clapperboard" && <span className="region-hud__fill" />}

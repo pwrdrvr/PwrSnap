@@ -774,11 +774,15 @@ export function CursorChip({
   density,
   on,
   onToggle,
+  tip = "Bake the pointer into the recording",
   testId
 }: {
   readonly density: "orb" | "cell";
   readonly on: boolean;
   readonly onToggle: () => void;
+  /** What the toggle does in this mode: a video bakes the pointer in, a
+   *  burst tracks it as a layer. */
+  readonly tip?: string;
   readonly testId?: string;
 }): ReactElement {
   const captionId = useId();
@@ -811,7 +815,7 @@ export function CursorChip({
         aria-label={`Record cursor: ${on ? "on" : "off"}`}
         aria-describedby={captionId}
         aria-keyshortcuts="C"
-        data-tip="Bake the pointer into the recording"
+        data-tip={tip}
         data-tip-keys="C"
         {...(testId !== undefined ? { "data-testid": testId } : {})}
         onClick={onToggle}
@@ -832,82 +836,3 @@ export function CursorChip({
   );
 }
 
-/**
- * A setting with a few values, shown as its current value and stepped by a
- * press — the burst's rate and limit. Built like `CursorChip` so it sits in
- * the same row: the orb shows the value, the caption names the setting
- * (orb) or says what the value means (cell). A press steps forward, ⇧ a
- * press steps back, and the key chip in the tooltip names the key that
- * does the same.
- *
- * `active` paints it as engaged — a value other than the default — so a
- * glance at the row says the take will not run the way it usually does.
- */
-export function ValueChip({
-  density,
-  source,
-  name,
-  value,
-  meaning,
-  active,
-  tip,
-  tipDetail,
-  kbd,
-  onStep,
-  testId
-}: {
-  readonly density: "orb" | "cell";
-  /** Hook for per-chip styling (`data-source`). */
-  readonly source: string;
-  /** What the setting is: "Rate", "Limit". The accessible name leads with it. */
-  readonly name: string;
-  /** The value on the face: "3/s", "5 s", "∞". */
-  readonly value: string;
-  /** The value in words, for the cell caption and the accessible name. */
-  readonly meaning: string;
-  readonly active: boolean;
-  readonly tip: string;
-  readonly tipDetail: string;
-  readonly kbd: string;
-  readonly onStep: (direction: 1 | -1) => void;
-  readonly testId?: string;
-}): ReactElement {
-  const captionId = useId();
-  return (
-    <span
-      className={`ps-chip ps-chip--${density}`}
-      data-state={active ? "live" : "off"}
-      data-source={source}
-      {...(testId !== undefined ? { "data-testid": `${testId}-chip` } : {})}
-    >
-      <button
-        type="button"
-        className="ps-chip__body"
-        aria-label={`${name}: ${meaning}`}
-        aria-describedby={captionId}
-        aria-keyshortcuts={kbd}
-        data-tip={tip}
-        data-tip-detail={tipDetail}
-        data-tip-keys={kbd}
-        {...(testId !== undefined ? { "data-testid": testId } : {})}
-        onClick={(event) => onStep(event.shiftKey ? -1 : 1)}
-      >
-        {density === "orb" ? (
-          <span className="ps-orb">
-            <span className="ps-orb__value">{value}</span>
-          </span>
-        ) : (
-          <>
-            <span className="ps-cell__eye">{name.toUpperCase()}</span>
-            <span className="ps-cell__vis">
-              <span className="ps-cell__value">{value}</span>
-            </span>
-          </>
-        )}
-      </button>
-      <span className="ps-chip__cap" id={captionId}>
-        {density === "orb" ? name : meaning}
-      </span>
-    </span>
-  );
-}

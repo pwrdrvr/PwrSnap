@@ -103,6 +103,7 @@ import {
   microphoneChipWhy
 } from "../shared/source-chip-state";
 import { savedMicrophonePresence, useMicrophoneMonitor } from "../shared/useMicrophoneMonitor";
+import { mediaOpensSettled } from "../shared/media-opens";
 
 const HASH_PARAM_DISPLAY_ID = "displayId";
 const NUDGE_PX = 1;
@@ -1160,7 +1161,9 @@ export function RegionSelector() {
   // The answer to a revoke. A passive effect, and that is the point: React
   // runs every passive cleanup of a commit before any passive setup, so by
   // the time this runs the microphone monitor's effect has stopped its
-  // tracks and an unmounted camera chip has closed its stream. Main grants
+  // tracks and an unmounted camera chip has closed its stream. An open
+  // still in flight is not closed yet, so the answer also waits for those
+  // to settle (bounded: a permission prompt nobody answers). Main grants
   // the next display only on this answer, so two microphones are never
   // open at once.
   useEffect(() => {
@@ -1176,7 +1179,9 @@ export function RegionSelector() {
       cameraDevice: cameraPreference,
       burst: burstOptions
     };
-    window.pwrsnapApi?.reportSelectorChooserReleased?.({ screenUrl: screen, state });
+    void mediaOpensSettled(1500).then(() =>
+      window.pwrsnapApi?.reportSelectorChooserReleased?.({ screenUrl: screen, state })
+    );
     // Runs per revoke; the choices are read as of that render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chooserHeld, chooserRevoke]);

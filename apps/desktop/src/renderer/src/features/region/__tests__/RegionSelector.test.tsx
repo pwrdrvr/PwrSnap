@@ -31,6 +31,7 @@ import type {
 import { RegionSelector } from "../RegionSelector";
 import { BURST_CARD_CLOSE_MS, BURST_CARD_OPEN_MS } from "../BurstModeButton";
 import { __resetEscapeClaimForTests } from "../../../lib/useDismissable";
+import { __resetMediaOpensForTests } from "../../shared/media-opens";
 import { burstPlanTag } from "../../burst/burst-options";
 
 beforeAll(() => {
@@ -174,6 +175,9 @@ beforeEach(() => {
   // One Escape press may arrive twice; useDismissable pairs the copies by
   // time. Tests run closer together than real presses, so start clean.
   __resetEscapeClaimForTests();
+  // Some tests leave a device open unsettled on purpose; a later release
+  // would otherwise wait out the bound for it.
+  __resetMediaOpensForTests();
 });
 
 afterEach(async () => {

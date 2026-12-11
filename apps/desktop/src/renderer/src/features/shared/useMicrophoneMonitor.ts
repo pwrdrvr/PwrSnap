@@ -45,6 +45,7 @@
 // microphone?" than one that shows the default and says so.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { trackMediaOpen } from "./media-opens";
 import {
   displayDeviceLabel,
   isDefaultPseudoDevice,
@@ -362,9 +363,11 @@ export function useMicrophoneMonitor({ enabled, preference }: MonitorOptions): M
       context = null;
     };
     const open = (deviceId: string | undefined): Promise<MediaStream> =>
-      navigator.mediaDevices.getUserMedia({
-        audio: deviceId !== undefined ? { deviceId: { exact: deviceId } } : true
-      });
+      trackMediaOpen(
+        navigator.mediaDevices.getUserMedia({
+          audio: deviceId !== undefined ? { deviceId: { exact: deviceId } } : true
+        })
+      );
 
     void (async () => {
       try {

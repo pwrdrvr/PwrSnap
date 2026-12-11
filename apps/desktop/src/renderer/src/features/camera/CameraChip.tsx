@@ -24,6 +24,7 @@
 // can save it.
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
+import { trackMediaOpen } from "../shared/media-opens";
 import {
   displayDeviceLabel,
   isMissingDeviceError,
@@ -128,7 +129,9 @@ export function CameraChip({
     setError("");
     const saved = deviceId === "" ? pendingPreference.current : null;
     const openCamera = (id: string): Promise<MediaStream> =>
-      navigator.mediaDevices.getUserMedia({ video: id ? { deviceId: { exact: id } } : true, audio: false });
+      trackMediaOpen(
+        navigator.mediaDevices.getUserMedia({ video: id ? { deviceId: { exact: id } } : true, audio: false })
+      );
     void openCamera(deviceId || saved?.deviceId || "")
       .catch((cause: unknown) => {
         // The saved id is gone. Open any camera, so there is a grant to

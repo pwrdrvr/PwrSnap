@@ -1681,6 +1681,7 @@ export type LocalAgentAuditEntry = {
  *  write-only inputs are immediately persisted by main. Reads return status only. */
 export type DesktopSettingsSecretName =
   | "openaiApiKey"
+  | "chatgptPlanRegistration"
   | `localAgentToken:${string}`
   | `customModelCredential:${string}`;
 
@@ -3119,6 +3120,10 @@ export type Settings = {
      *  each; absent in older settings files. Main-owned. */
     customConnections?: CustomConnection[];
     customModels?: CustomModel[];
+    /** Public projection of the Sign in with ChatGPT session. Main-owned:
+     *  tokens stay in DesktopSecretStore (`chatgptPlanRegistration`), and only
+     *  the `chatgptPlan:*` verbs write this. Absent in older settings files. */
+    chatgptPlan?: ChatgptPlanSettings;
   };
   /** Global capture hotkeys. Each field is an Electron accelerator
    *  string (`CommandOrControl+Shift+C`-style) OR the empty string,
@@ -4161,6 +4166,8 @@ export type SettingsPatch = {
      *  also own the credential each connection holds. */
     customConnections?: CustomConnection[];
     customModels?: CustomModel[];
+    /** Main-owned; written only by the `chatgptPlan:*` verbs. */
+    chatgptPlan?: Partial<ChatgptPlanSettings>;
   };
   hotkeys?: Partial<Settings["hotkeys"]>;
   general?: Partial<Settings["general"]>;
@@ -5389,6 +5396,18 @@ export type Commands = {
   "settings:secretStatus": {
     req: Record<string, never>;
     res: Record<DesktopSettingsSecretName, SecretStatus>;
+  };
+  "chatgptPlan:status": { req: Record<string, never>; res: ChatgptPlanStatus };
+  /** Signs in (browser OAuth), then makes sure the ChatGPT Direct API
+   *  connection exists, so the status names it. */
+  "chatgptPlan:login": { req: { replaceAccount?: boolean }; res: ChatgptPlanStatus };
+  "chatgptPlan:logout": { req: Record<string, never>; res: { revocationConfirmed: boolean } };
+  "chatgptPlan:configure": { req: { backgroundConsent?: boolean; welcomeSeen?: boolean; resumeAutomatic?: boolean }; res: ChatgptPlanStatus };
+  /** Split Library chat only. The agent owns credentials and sends only inference output. */
+  "chatgptPlan:chat": {
+    req: { requestId: string; modelId: string; providerId: string;
+      messages: Array<{ role: "user" | "assistant"; text: string; images?: string[] }> };
+    res: { text: string; tokens: AiUsageTokenBreakdown | null };
   };
   "customModels:saveConnection": { req: { connection: CustomConnectionInput }; res: CustomConnection };
   "customModels:removeConnection": { req: { connectionId: string }; res: undefined };
@@ -6729,3 +6748,24 @@ export type Res<C extends CommandName> = Commands[C]["res"];
 /** Which screen edge the float-over's tab dock hugs. */
 export type FloatOverDockSide = "left" | "right";
 
+/** `ai.chatgptPlan`: what Settings may show about the SIWC session. */
+export type ChatgptPlanSettings = {
+  /** Email or name from the validated ID token; "" when signed out. */
+  accountLabel: string;
+  /** The token carries the plan-usage scope. Signing in alone does not. */
+  planGranted: boolean;
+  /** Automatic post-capture enrichment may use the plan. Off by default;
+   *  a clicked action never needs it. */
+  backgroundConsent: boolean;
+  /** Automatic use awaits explicit resumption after a plan limit. */
+  usagePaused?: boolean;
+  /** The one-time "You're using your ChatGPT plan" welcome was dismissed. */
+  welcomeSeen: boolean;
+};
+
+/** Public projection: no token, client id, host id, or authorization URL. */
+export type ChatgptPlanStatus = ChatgptPlanSettings & {
+  signedIn: boolean;
+  /** The ChatGPT Direct API connection, once one exists. */
+  connectionId: string | null;
+};

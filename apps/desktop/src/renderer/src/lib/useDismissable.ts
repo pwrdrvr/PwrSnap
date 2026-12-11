@@ -124,6 +124,13 @@ function escapeOwner(): Layer | undefined {
  */
 let lastClaim: { at: number; via: "keydown" | "forwarded"; windowMs: number } | null = null;
 
+/** Tests only: forget the last claimed press. Tests run closer together
+ *  than any two real presses, and some freeze the clock, so a claim left
+ *  by one test would read as the duplicate of the next test's press. */
+export function __resetEscapeClaimForTests(): void {
+  lastClaim = null;
+}
+
 /** Is this the other channel's copy of a press an overlay already took? */
 function isDuplicateOf(via: "keydown" | "forwarded"): boolean {
   return (

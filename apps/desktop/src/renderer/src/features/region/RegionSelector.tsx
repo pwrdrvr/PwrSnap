@@ -2209,8 +2209,11 @@ export function RegionSelector() {
       ) {
         // Burst-only: step the rate (`F`) or the limit (`L`); ⇧ steps
         // back. Modifier-guarded like the source keys: ⌘F and ⌘L are
-        // find and the location bar everywhere else.
+        // find and the location bar everywhere else. A held key is one
+        // step: auto-repeat would spin the value and save settings (a file
+        // write and a broadcast to every window) once per repeat.
         event.preventDefault();
+        if (event.repeat) return;
         stepBurst(event.key === "f" || event.key === "F" ? "fps" : "limitSeconds", event.shiftKey ? -1 : 1);
         return;
       }

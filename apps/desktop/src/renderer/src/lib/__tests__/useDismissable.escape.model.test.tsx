@@ -18,7 +18,7 @@ import fc from "fast-check";
 import { act, createElement, useRef, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { dismissForwardedEscape, useDismissable } from "../useDismissable";
+import { __resetEscapeClaimForTests, dismissForwardedEscape, useDismissable } from "../useDismissable";
 
 /** RegionSelector's ESCAPE_DEDUPE_MS. */
 const DEDUPE_MS = 50;
@@ -106,6 +106,7 @@ afterEach(() => {
 
 async function run(commands: readonly Command[]): Promise<void> {
   clock += 10_000; // clear any de-dupe window left by an earlier run
+  __resetEscapeClaimForTests();
   appEscapes = 0;
   appLast = Number.NEGATIVE_INFINITY;
   container = document.createElement("div");

@@ -29,6 +29,7 @@ import type {
 } from "../../../preload-types";
 import { RegionSelector } from "../RegionSelector";
 import { BURST_CARD_CLOSE_MS, BURST_CARD_OPEN_MS } from "../BurstModeButton";
+import { __resetEscapeClaimForTests } from "../../../lib/useDismissable";
 import { burstPlanTag } from "../../burst/burst-options";
 
 beforeAll(() => {
@@ -148,6 +149,9 @@ async function mount(): Promise<void> {
 
 beforeEach(() => {
   installSelectorApi();
+  // One Escape press may arrive twice; useDismissable pairs the copies by
+  // time. Tests run closer together than real presses, so start clean.
+  __resetEscapeClaimForTests();
 });
 
 afterEach(async () => {
@@ -3447,6 +3451,27 @@ describe("U8 — Burst", () => {
       { numRuns: 30 }
     );
     vi.useRealTimers();
+  });
+
+  // Scaling rule: holding F or L is ONE step. Key auto-repeat (~30/s on
+  // macOS) must not turn a held key into a settings write per repeat — each
+  // write is an atomic file save plus a settings broadcast to every PwrSnap
+  // window, so the cost grew with how long the key was held. Work counter:
+  // settings:write dispatches across one press of n repeats, n = 10, 20, 40.
+  test.each([10, 20, 40])("holding F or L through %i auto-repeats steps once and writes once", async (repeats) => {
+    await mountScene({ mode: "auto", quickCaptureAction: "ask", burstOffered: true });
+    await drawRect();
+    await keyDown("b");
+    vi.mocked(window.pwrsnapApi!.dispatch).mockClear();
+    for (const key of ["f", "l"]) {
+      await keyDown(key);
+      for (let i = 0; i < repeats; i += 1) await keyDown(key, { repeat: true });
+    }
+    const writes = vi
+      .mocked(window.pwrsnapApi!.dispatch)
+      .mock.calls.filter(([channel]) => channel === "settings:write");
+    expect(writes).toHaveLength(2);
+    expect((await commitAndRead()).burst).toEqual({ fps: 1, limitSeconds: 3 });
   });
 
   test("F and L are unbound outside Burst, and no rate or limit rides a Snap or Record", async () => {

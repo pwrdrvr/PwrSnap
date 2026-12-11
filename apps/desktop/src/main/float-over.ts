@@ -1560,7 +1560,8 @@ export function floatOverCapabilities(): { dock: boolean } {
  */
 export function popFloatOverOverflowMenu(
   items: readonly FloatOverOverflowItem[],
-  canClearFinished: boolean
+  canClearFinished: boolean,
+  moreCount = 0
 ): Promise<FloatOverOverflowChoice> {
   return new Promise((resolve) => {
     if (singleton === null || singleton.isDestroyed()) {
@@ -1577,6 +1578,12 @@ export function popFloatOverOverflowMenu(
       label: item.label,
       click: () => settle({ kind: "open", captureId: item.captureId })
     }));
+    if (moreCount > 0) {
+      template.push({
+        label: `${moreCount.toLocaleString()} more in the Library…`,
+        click: () => settle({ kind: "library" })
+      });
+    }
     if (canClearFinished) {
       if (template.length > 0) template.push({ type: "separator" });
       template.push({ label: "Clear finished", click: () => settle({ kind: "clear-finished" }) });

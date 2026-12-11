@@ -5635,7 +5635,14 @@ export type Commands = {
    * menu closed without one.
    */
   "float-over:overflowMenu": {
-    req: { items: FloatOverOverflowItem[]; canClearFinished: boolean };
+    req: {
+      /** At most {@link FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS}; main refuses more. */
+      items: FloatOverOverflowItem[];
+      canClearFinished: boolean;
+      /** Waiting snaps past `items` that the menu cannot list. The menu
+       *  says how many and offers the Library instead. */
+      moreCount?: number;
+    };
     res: { choice: FloatOverOverflowChoice };
   };
 
@@ -6739,6 +6746,12 @@ export type Res<C extends CommandName> = Commands[C]["res"];
 /** Which screen edge the float-over's tab dock hugs. */
 export type FloatOverDockSide = "left" | "right";
 
+/** The most rows the dock's overflow menu lists. The renderer sends at
+ *  most this many and main refuses a longer list, so both sides read it
+ *  from here: when they disagreed, a dock past the cap sent every snap,
+ *  main refused it, and the ⋮ +N tab silently did nothing. */
+export const FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS = 50;
+
 /** One row of the dock's overflow menu (the snaps past the visible cap). */
 export type FloatOverOverflowItem = {
   captureId: string;
@@ -6749,4 +6762,6 @@ export type FloatOverOverflowItem = {
 export type FloatOverOverflowChoice =
   | { kind: "open"; captureId: string }
   | { kind: "clear-finished" }
+  /** "N more in the Library…": the snaps past the menu's own cap. */
+  | { kind: "library" }
   | null;

@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   EVENT_CHANNELS,
+  FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS,
   type CaptureEnrichment,
   type CaptureRecord,
   type FloatOverOverflowChoice,
@@ -144,6 +145,14 @@ function installHostApi(options: {
       case "float-over:tuck":
         return { ok: true, value: { docked: options.dock ?? true } };
       case "float-over:overflowMenu":
+        // Main refuses a list past the shared cap (float-over-handlers.ts);
+        // the mock must too, or a renderer that oversends looks fine here.
+        if ((req.items as unknown[]).length > FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS) {
+          return {
+            ok: false,
+            error: { kind: "validation", code: "invalid_request", message: "too many" }
+          };
+        }
         return { ok: true, value: { choice: options.overflowChoice ?? null } };
       case "settings:read":
         return { ok: true, value: options.settings ?? settings };
@@ -1053,9 +1062,34 @@ describe("FloatOverHost dock", () => {
     expect(api.calls("float-over:overflowMenu")).toEqual([
       {
         items: [{ captureId: "s1", label: expect.stringContaining("reading") }],
-        canClearFinished: false
+        canClearFinished: false,
+        moreCount: 0
       }
     ]);
+  });
+
+  test("a dock past the menu's cap still opens the menu, and the rest go to the Library", async () => {
+    const api = installHostApi({ overflowChoice: { kind: "library" } });
+    const el = await mountHost();
+    const total = 3 + FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS + 11;
+    for (let i = 0; i < total; i += 1) {
+      await showSnap(api, `s${i}`, "running");
+      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
+    }
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+
+    const more = el.querySelector(".fod-more");
+    expect(more?.textContent).toContain(`+${total - 3}`);
+    await press(more!);
+
+    const request = api.calls("float-over:overflowMenu").at(-1) as {
+      items: { captureId: string }[];
+      moreCount: number;
+    };
+    expect(request.items).toHaveLength(FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS);
+    expect(request.items[0]?.captureId).toBe(`s${total - 4}`);
+    expect(request.moreCount).toBe(11);
+    expect(api.calls("library:focus")).toEqual([{}]);
   });
 });
 

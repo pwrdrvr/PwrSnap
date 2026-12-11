@@ -1,5 +1,10 @@
+import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import type { CaptureEnrichment, CaptureRecord } from "@pwrsnap/shared";
+import {
+  FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS,
+  type CaptureEnrichment,
+  type CaptureRecord
+} from "@pwrsnap/shared";
 import {
   clearFinishedDockItems,
   dockItemLabel,
@@ -11,6 +16,7 @@ import {
   mayAwaitFirstRun,
   catalogRailItems,
   mergeCatalogRecords,
+  overflowMenuRequest,
   railInFlightCount,
   removeCatalogRecords,
   removeDockItem,
@@ -268,5 +274,38 @@ describe("labels", () => {
 
   test("an overflow row says what the snap is and where it stands", () => {
     expect(dockItemLabel(item("a", 1_000))).toBe("Snap · 1,280 × 800 — reading");
+  });
+});
+
+describe("overflow menu request", () => {
+  // Main refuses a list longer than FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS.
+  // The renderer used to send every overflow snap, so a dock of 54+
+  // snaps got a refusal and the ⋮ +N tab did nothing at all.
+  test("for any dock size, main would accept the request and no snap goes unaccounted", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 3 * FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS }),
+        fc.boolean(),
+        (size, canClearFinished) => {
+          const dock = Array.from({ length: size }, (_, i) => item(`s${i}`, i));
+          const { visible, overflow } = splitDockItems(dock);
+          const request = overflowMenuRequest(overflow, canClearFinished);
+
+          expect(request.items.length).toBeLessThanOrEqual(FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS);
+          expect(request.canClearFinished).toBe(canClearFinished);
+          expect(request.moreCount).toBeGreaterThanOrEqual(0);
+          // Every snap is on a tab, a menu row, or in the "N more" count.
+          expect(visible.length + request.items.length + request.moreCount).toBe(size);
+          // The rows are the newest of the overflow, in the dock's order.
+          expect(request.items.map((row) => row.captureId)).toEqual(
+            overflow.slice(0, request.items.length).map((entry) => entry.captureId)
+          );
+          // Rows are only dropped when the cap forces it.
+          if (request.moreCount > 0) {
+            expect(request.items).toHaveLength(FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS);
+          }
+        }
+      )
+    );
   });
 });

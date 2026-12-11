@@ -52,12 +52,12 @@ import { FloatOverDock, FloatOverRail } from "./FloatOverDock";
 import {
   DOCK_VISIBLE_CAP,
   clearFinishedDockItems,
-  dockItemLabel,
   firstRunDeadline,
   hasFinishedDockItems,
   mayAwaitFirstRun,
   catalogRailItems,
   mergeCatalogRecords,
+  overflowMenuRequest,
   railInFlightCount,
   removeCatalogRecords,
   removeDockItem,
@@ -512,14 +512,20 @@ export function FloatOverHost({
   const popOverflow = (overflow: readonly DockItem[], exceptCaptureId: string | null): void => {
     if (menuOpen) return;
     setMenuOpen(true);
-    void dispatch("float-over:overflowMenu", {
-      items: overflow.map((item) => ({ captureId: item.captureId, label: dockItemLabel(item) })),
-      canClearFinished: hasFinishedDockItems(queueRef.current, exceptCaptureId)
-    }).then((result) => {
+    void dispatch(
+      "float-over:overflowMenu",
+      overflowMenuRequest(overflow, hasFinishedDockItems(queueRef.current, exceptCaptureId))
+    ).then((result) => {
       setMenuOpen(false);
-      if (!result.ok) return;
+      if (!result.ok) {
+        // A refused menu is a bug, not a choice: say so instead of
+        // leaving the ⋮ tab looking dead.
+        console.error("[float-over] overflow menu refused", result.error);
+        return;
+      }
       const choice = result.value.choice;
       if (choice?.kind === "open") openSnap(choice.captureId);
+      else if (choice?.kind === "library") void dispatch("library:focus", {});
       else if (choice?.kind === "clear-finished") {
         commitQueue(clearFinishedDockItems(queueRef.current, exceptCaptureId));
       }

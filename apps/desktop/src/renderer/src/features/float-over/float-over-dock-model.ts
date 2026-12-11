@@ -10,7 +10,12 @@
 // snap's enrichment status; main only knows where the dock sits. Pure
 // functions, so every membership rule is testable without a window.
 
-import type { CaptureEnrichment, CaptureRecord } from "@pwrsnap/shared";
+import {
+  FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS,
+  type CaptureEnrichment,
+  type CaptureRecord,
+  type FloatOverOverflowItem
+} from "@pwrsnap/shared";
 
 /** Tabs shown before the rest fold into ⋮ +N. */
 export const DOCK_VISIBLE_CAP = 3;
@@ -282,6 +287,21 @@ export function dockItemTitle(item: DockItem): string {
   return source !== undefined && source.length > 0
     ? `${source} ${kind.toLowerCase()} · ${dims}`
     : `${kind} · ${dims}`;
+}
+
+/** The `float-over:overflowMenu` request for the snaps past the visible
+ *  cap. Main refuses more than FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS rows,
+ *  so the newest that many are listed and the rest are only counted. */
+export function overflowMenuRequest(
+  overflow: readonly DockItem[],
+  canClearFinished: boolean
+): { items: FloatOverOverflowItem[]; canClearFinished: boolean; moreCount: number } {
+  const listed = overflow.slice(0, FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS);
+  return {
+    items: listed.map((item) => ({ captureId: item.captureId, label: dockItemLabel(item) })),
+    canClearFinished,
+    moreCount: overflow.length - listed.length
+  };
 }
 
 /** One overflow-menu row: `Title — reading`. */

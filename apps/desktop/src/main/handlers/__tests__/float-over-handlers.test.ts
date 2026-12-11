@@ -3,6 +3,7 @@
 // the window code.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS } from "@pwrsnap/shared";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (req: unknown) => Promise<unknown>>(),
@@ -77,10 +78,14 @@ describe("float-over handlers", () => {
     });
     expect(mocks.popFloatOverOverflowMenu).toHaveBeenCalledWith(
       [{ captureId: "cap_1", label: "y".repeat(120) }],
-      true
+      true,
+      0
     );
 
-    const tooMany = Array.from({ length: 51 }, (_, i) => ({ captureId: `cap_${i}`, label: "Snap" }));
+    const tooMany = Array.from({ length: FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS + 1 }, (_, i) => ({
+      captureId: `cap_${i}`,
+      label: "Snap"
+    }));
     for (const items of [tooMany, [{ captureId: "cap_1" }], [null], "cap_1"]) {
       const result = (await call("float-over:overflowMenu", { items, canClearFinished: false })) as {
         ok: boolean;
@@ -92,6 +97,25 @@ describe("float-over handlers", () => {
 
   it("only a literal true offers Clear finished", async () => {
     await call("float-over:overflowMenu", { items: [], canClearFinished: "true" });
-    expect(mocks.popFloatOverOverflowMenu).toHaveBeenLastCalledWith([], false);
+    expect(mocks.popFloatOverOverflowMenu).toHaveBeenLastCalledWith([], false, 0);
+  });
+
+  it("lists exactly the shared cap and passes the rest through as a count", async () => {
+    const full = Array.from({ length: FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS }, (_, i) => ({
+      captureId: `cap_${i}`,
+      label: "Snap"
+    }));
+    const result = (await call("float-over:overflowMenu", {
+      items: full,
+      canClearFinished: false,
+      moreCount: 11
+    })) as { ok: boolean };
+    expect(result.ok).toBe(true);
+    expect(mocks.popFloatOverOverflowMenu).toHaveBeenLastCalledWith(full, false, 11);
+
+    for (const moreCount of [-1, 1.5, "11", Number.NaN, null]) {
+      await call("float-over:overflowMenu", { items: [], canClearFinished: false, moreCount });
+      expect(mocks.popFloatOverOverflowMenu).toHaveBeenLastCalledWith([], false, 0);
+    }
   });
 });

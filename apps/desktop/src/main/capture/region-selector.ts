@@ -147,8 +147,9 @@ type MultiDisplaySession = {
    *  snapshot has been handed to a consumer. */
   primaryScreenUrl: string | null;
   /** Which display's selector holds the chooser, and any hand-off in
-   *  flight. */
-  chooser: ChooserHandoff;
+   *  flight. Null when this show offers no chooser: there is nothing to
+   *  hand off, and every display is seeded as holding (a Snap-only show). */
+  chooser: ChooserHandoff | null;
   /** The window list, normalized to Electron DIPs, once it arrives —
    *  secondaries prepare their own candidate list from it. */
   windowList: {
@@ -1264,12 +1265,14 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
       if (surface.secondary !== null && !surface.secondary.visible) return;
       // The chooser goes where the keyboard goes: the display the user is
       // working on. A renderer asks while either one is elsewhere.
-      sendChooserMessages(
-        invocation,
-        claimChooser(invocation.multi.chooser, surface.displayId, (id) =>
-          visibleSurfaces(invocation).some((s) => s.displayId === id)
-        )
-      );
+      if (invocation.multi.chooser !== null) {
+        sendChooserMessages(
+          invocation,
+          claimChooser(invocation.multi.chooser, surface.displayId, (id) =>
+            visibleSurfaces(invocation).some((s) => s.displayId === id)
+          )
+        );
+      }
       if (surface.window.isFocused()) return;
       surface.window.focus();
       surface.window.webContents.focus();
@@ -1288,12 +1291,16 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
           ? invocation.multi.primaryScreenUrl
           : surface.secondary.screenUrl;
       if (report.screenUrl !== expectedUrl) return;
+      if (invocation.multi.chooser === null) return;
+      // A malformed report still RELEASES: the renderer has let its media
+      // go either way, and refusing the release would leave no display
+      // holding the chooser for the rest of the session. Only the choices
+      // it carried are dropped; the next holder keeps the last good ones.
       const state = parseChooserState(report.state);
       if (state === null) {
-        log.warn("selector chooser release refused: malformed state", {
+        log.warn("selector chooser release carried malformed state; handing on without it", {
           displayId: surface.displayId
         });
-        return;
       }
       sendChooserMessages(
         invocation,
@@ -1554,7 +1561,12 @@ async function prepareRegion(
       outputMode: "windows",
       reportedOutputMode: new Map(),
       primaryScreenUrl: null,
-      chooser: newChooserHandoff(targetDisplay.id),
+      // Only a show whose policy offers Record has a chooser to hand off
+      // (the renderer reads an omitted policy as "snap").
+      chooser:
+        quickCaptureAction !== undefined && quickCaptureAction !== "snap"
+          ? newChooserHandoff(targetDisplay.id)
+          : null,
       windowList: null
     };
   }
@@ -1865,7 +1877,7 @@ async function prepareRegion(
           ...(opts.burstDefault !== undefined ? { burst: opts.burstDefault } : {}),
           quickCaptureAction,
           ...(hudStyle !== undefined ? { hudStyle } : {}),
-          ...(invocation.multi !== null ? { multiDisplay: true, chooserHeld: true } : {}),
+          ...(invocation.multi !== null ? { multiDisplay: true } : {}),
           ...(latencyTrace !== undefined && presentationGeneration !== undefined
             ? {
                 invocationId: latencyTrace.invocation.id,
@@ -1911,7 +1923,8 @@ async function prepareRegion(
         quickCaptureAction,
         ...(hudStyle !== undefined ? { hudStyle } : {}),
         multiDisplay: true,
-        chooserHeld: false
+        // Omitted (held) when there is no chooser to hand off.
+        ...(invocation.multi?.chooser != null ? { chooserHeld: false } : {})
       })
     }).catch((error: unknown) => {
       log.warn("secondary selector preparation failed", {

@@ -443,7 +443,11 @@ type ChooserAction =
   | { kind: "escape" }
   | { kind: "commit"; target: number };
 
-async function exerciseChooser(scheduler: fc.Scheduler, actions: readonly ChooserAction[]): Promise<void> {
+async function exerciseChooser(
+  scheduler: fc.Scheduler,
+  actions: readonly ChooserAction[],
+  policy: "ask" | "snap" = "ask"
+): Promise<void> {
   vi.useFakeTimers();
   vi.resetModules();
   Object.assign(h, { windows: [], nextSnapshot: 0, scheduler, focused: null });
@@ -527,7 +531,7 @@ async function exerciseChooser(scheduler: fc.Scheduler, actions: readonly Choose
       if (step.kind === "start") {
         void selector.pickRegion({
           keepPwrSnapChrome: true,
-          quickCaptureAction: "ask",
+          quickCaptureAction: policy,
           burstOffered: true,
           cameraOffered: true,
           cursorDefault: true,
@@ -593,7 +597,7 @@ async function exerciseChooser(scheduler: fc.Scheduler, actions: readonly Choose
           const r = w.renderer!;
           // (2) The display the user commits from offers Record and Burst
           // wherever its picks allow a take.
-          if (picksAllowTake(r)) {
+          if (policy === "ask" && picksAllowTake(r)) {
             expect(recordUsable(r), `Record offered on display ${w.displayId}`).toBe(true);
             expect(burstUsable(r), `Burst offered on display ${w.displayId}`).toBe(true);
           }
@@ -638,6 +642,14 @@ async function exerciseChooser(scheduler: fc.Scheduler, actions: readonly Choose
         await flush();
       }
       check(step.kind);
+      // A show with no chooser has nothing to hand off: no messages, and
+      // every display is seeded as holding.
+      if (policy === "snap") {
+        for (const w of live()) {
+          expect(w.inbox, "no chooser messages without a chooser").toEqual([]);
+          expect(w.renderer!.held).toBe(true);
+        }
+      }
     }
   } finally {
     selector.hideSelector();
@@ -709,3 +721,17 @@ test.each(["darwin", "win32"])(
   },
   60_000
 );
+
+test("a Snap-only show hands nothing off, however the pointer moves", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  await fc.assert(
+    fc.asyncProperty(
+      fc.scheduler(),
+      fc.array(chooserAction, { minLength: 1, maxLength: 20 }),
+      async (scheduler, steps) => {
+        await exerciseChooser(scheduler, [{ kind: "start" }, ...steps], "snap");
+      }
+    ),
+    { numRuns: 40 }
+  );
+}, 60_000);

@@ -1122,6 +1122,11 @@ export function RegionSelector() {
       if (!payload.held) {
         chooserHeldRef.current = false;
         setChooserHeld(false);
+        // A Record check still in flight belongs to the chooser this
+        // display just gave up; its answer must not commit or open the
+        // microphone picker here.
+        micCheckGenRef.current += 1;
+        micCheckInFlightRef.current = false;
         chooserReleaseRef.current = payload.screenUrl;
         setChooserRevoke((n) => n + 1);
         return;

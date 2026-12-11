@@ -73,15 +73,17 @@ export function claimChooser(
   return [];
 }
 
-/** `displayId`'s selector has let its media go and reports the choices. */
+/** `displayId`'s selector has let its media go and reports the choices,
+ *  or null when its report was unreadable: it is released all the same,
+ *  and the last good choices are handed on. */
 export function chooserReleased(
   handoff: ChooserHandoff,
   displayId: number,
-  state: SelectorChooserState
+  state: SelectorChooserState | null
 ): ChooserMessage[] {
   if (handoff.releasing !== displayId) return [];
   handoff.releasing = null;
-  handoff.state = state;
+  if (state !== null) handoff.state = state;
   return grant(handoff);
 }
 

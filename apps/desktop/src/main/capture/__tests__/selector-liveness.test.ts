@@ -109,6 +109,19 @@ describe("selector liveness monitor", () => {
     expect(t.losses).toHaveLength(1); // nobody answered after that one
   });
 
+  test("a main thread that is late on every tick still detects a dead renderer", () => {
+    const t = harness();
+    t.monitor.watch(1, "pwrsnap-screen://r/a");
+    // Every tick fires 400 ms late, forever; the renderer never answers.
+    for (let ms = 0; ms <= 20_000 && t.losses.length === 0; ms += SELECTOR_LIVENESS_PING_INTERVAL_MS + 400) {
+      t.stallTo(ms);
+    }
+    expect(t.losses).toHaveLength(1);
+    expect(t.now()).toBeLessThanOrEqual(
+      SELECTOR_LIVENESS_TIMEOUT_MS + 3 * (SELECTOR_LIVENESS_PING_INTERVAL_MS + 400)
+    );
+  });
+
   test("clear stops every timer and ping", () => {
     const t = harness();
     t.monitor.watch(1, "pwrsnap-screen://r/a");

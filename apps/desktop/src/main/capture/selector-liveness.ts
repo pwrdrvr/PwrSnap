@@ -75,6 +75,10 @@ export function createSelectorLivenessMonitor(
   let tokenCounter = 0;
   let tickTimer: TimerHandle | null = null;
   let probeTimer: TimerHandle | null = null;
+  /** The last check was late and deferred judgment. The next one judges
+   *  whatever its timing, so a main thread that is late on every tick
+   *  cannot keep a dead renderer on screen forever. */
+  let deferredLastCheck = false;
 
   const stopTimers = (): void => {
     if (tickTimer !== null) options.clearTimer(tickTimer);
@@ -89,15 +93,17 @@ export function createSelectorLivenessMonitor(
 
   // Judge every deadline. A late check means main stalled: push the
   // deadlines out past this moment instead of blaming the renderer for
-  // answers main has not read yet.
+  // answers main has not read yet — once. Two late checks in a row judge.
   const check = (scheduledFor: number): void => {
     const now = options.now();
-    if (now - scheduledFor > SELECTOR_LIVENESS_STALL_TOLERANCE_MS) {
+    if (!deferredLastCheck && now - scheduledFor > SELECTOR_LIVENESS_STALL_TOLERANCE_MS) {
+      deferredLastCheck = true;
       for (const entry of watched.values()) {
         entry.deadlineAt = Math.max(entry.deadlineAt, now + SELECTOR_LIVENESS_PING_INTERVAL_MS);
       }
       return;
     }
+    deferredLastCheck = false;
     for (const [key, entry] of watched) {
       if (now < entry.deadlineAt) continue;
       const loss: SelectorLivenessLoss = {
@@ -180,6 +186,7 @@ export function createSelectorLivenessMonitor(
     },
     clear(): void {
       watched.clear();
+      deferredLastCheck = false;
       stopTimers();
     }
   };

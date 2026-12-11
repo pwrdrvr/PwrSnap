@@ -1,19 +1,25 @@
 // The float-over's screen-edge dock, as data.
 //
-// A slow (local) enrichment model can take 40s+ per snap. The toast's
-// countdown runs anyway; when it runs out, the toast tucks to a stack
-// of recent-capture tabs on the screen edge, regardless of AI status.
-// Snaps stay available until explicitly dismissed or cleared. While a
-// toast is open, they also appear in the recent-snaps rail beside it.
+// The dock is the user's recent captures: the newest DOCK_RECENT_LIMIT
+// snaps in the Library, newest first. Nothing else decides what is on it,
+// so it does not depend on how a toast closed, how fast the model
+// answered, or how long the app has been running. A snap leaves the dock
+// when it leaves the Library (Trash, Discard) or when newer captures push
+// it past the limit.
 //
-// The RENDERER owns this list because it is the one that knows each
-// snap's enrichment status; main only knows where the dock sits. Pure
-// functions, so every membership rule is testable without a window.
+// The renderer also tracks the snaps its toasts have shown this session
+// (`DockItem`s), only to lay their AI status over the tabs: a slow
+// (local) model can take 40s+ per snap, and the glyph says where it
+// stands. Pure functions, so every rule is testable without a window.
 
 import type { CaptureEnrichment, CaptureRecord } from "@pwrsnap/shared";
 
 /** Tabs shown before the rest fold into ⋮ +N. */
 export const DOCK_VISIBLE_CAP = 3;
+
+/** How many of the newest captures the dock offers: three tabs and at
+ *  most +17 behind them. */
+export const DOCK_RECENT_LIMIT = 20;
 
 /** The countdown a toast gets when it can tuck: long enough to reach it
  *  with the pointer (hovering pauses it), short enough that a snap the
@@ -143,28 +149,6 @@ export function updateDockEnrichment(
   );
 }
 
-export function hasFinishedDockItems(
-  queue: readonly DockItem[],
-  exceptCaptureId?: string | null
-): boolean {
-  return queue.some(
-    (entry) =>
-      entry.captureId !== exceptCaptureId && !isDockStatusInFlight(dockItemStatus(entry))
-  );
-}
-
-/** "Clear finished": drop every snap the model is done with, except the
- *  one the toast is showing right now. */
-export function clearFinishedDockItems(
-  queue: readonly DockItem[],
-  exceptCaptureId?: string | null
-): DockItem[] {
-  return queue.filter(
-    (entry) =>
-      entry.captureId === exceptCaptureId || isDockStatusInFlight(dockItemStatus(entry))
-  );
-}
-
 /**
  * The rail beside an open toast is the recent-snaps catalog: every snap,
  * newest first, not only the ones waiting on the model. It never drops a
@@ -253,8 +237,8 @@ export function railInFlightCount(items: readonly RailItem[]): number {
   return items.filter((item) => item.status !== null && isDockStatusInFlight(item.status)).length;
 }
 
-/** The first `cap` items, newest first, with the rest folded into the
- *  overflow menu. */
+/** The first `cap` items, newest first, with the rest folded behind the
+ *  ⋮ +N tab. */
 export function splitDockItems(
   items: readonly DockItem[],
   cap: number = DOCK_VISIBLE_CAP
@@ -263,12 +247,35 @@ export function splitDockItems(
   return { visible: ordered.slice(0, cap), overflow: ordered.slice(cap) };
 }
 
-const STATUS_WORDS: Record<DockStatus, string> = {
-  waiting: "waiting",
-  reading: "reading",
-  ready: "ready",
-  failed: "failed"
-};
+/**
+ * What the dock shows: the newest `limit` snaps in the catalog (the
+ * Library, newest first), each carrying the AI status the host tracked
+ * for it this session, if any. A snap the host has not tracked has no
+ * glyph: its AI ran, or did not, before anyone was watching.
+ *
+ * A tab's place is its capture time, the same order as the Library and
+ * the rail, so opening a snap never moves it.
+ */
+export function recentDockItems(
+  catalog: readonly CaptureRecord[],
+  tracked: readonly DockItem[],
+  limit: number = DOCK_RECENT_LIMIT
+): DockItem[] {
+  const byId = new Map(tracked.map((item) => [item.captureId, item]));
+  return [...catalog]
+    .filter((record) => record.deleted_at === null)
+    .sort(compareCatalog)
+    .slice(0, limit)
+    .map((record, index) => {
+      const entry = byId.get(record.id);
+      // Newest first by position, so `splitDockItems` keeps this order
+      // even when two snaps share a capture time.
+      const addedAt = limit - index;
+      return entry === undefined
+        ? { captureId: record.id, addedAt, record, enrichment: null, awaitingFirstRun: false }
+        : { ...entry, addedAt, record };
+    });
+}
 
 /** The snap's name as the user would know it: the title the model gave
  *  it once there is one, otherwise where it came from and its size. */
@@ -282,10 +289,4 @@ export function dockItemTitle(item: DockItem): string {
   return source !== undefined && source.length > 0
     ? `${source} ${kind.toLowerCase()} · ${dims}`
     : `${kind} · ${dims}`;
-}
-
-/** One overflow-menu row: `Title — reading`. */
-export function dockItemLabel(item: DockItem): string {
-  const status = dockItemStatus(item);
-  return status === null ? dockItemTitle(item) : `${dockItemTitle(item)} — ${STATUS_WORDS[status]}`;
 }

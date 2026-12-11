@@ -257,8 +257,8 @@ Read [docs/agents/float-over.md](docs/agents/float-over.md) before changing
 float-over state delivery, the dock, or how the toast closes:
 
 - **The float-over asks for its state; main never sends it on a timer.**
-- **The float-over dock is the toast's own window, and it never lands in a
-  capture.**
+- **The float-over dock is the toast's own window and shows the newest
+  snaps in the Library; PwrSnap's own captures park it.**
 - **Taking the snap (copy click, ⌘1–3, drag out), then a leave, closes
   the toast; a close onto the tabs folds.**
 

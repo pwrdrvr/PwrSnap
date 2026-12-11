@@ -5626,19 +5626,9 @@ export type Commands = {
    * the user is about to look at.
    */
   "float-over:tuck": { req: { markOnly?: boolean }; res: { docked: boolean } };
-  /** Open the toast on a snap picked from the dock, its rail, or the
-   *  overflow menu. Arms the copy shortcuts for that snap. */
+  /** Open the toast on a snap picked from the dock or its rail. Arms the
+   *  copy shortcuts for that snap. */
   "float-over:open": { req: { captureId: string }; res: void };
-  /**
-   * Pop the dock's overflow list (the snaps past the visible cap) as a
-   * native menu at the pointer. Resolves with the pick, or null when the
-   * menu closed without one.
-   */
-  "float-over:overflowMenu": {
-    req: { items: FloatOverOverflowItem[]; canClearFinished: boolean };
-    res: { choice: FloatOverOverflowChoice };
-  };
-
   // ---- recording (Phase 5 — Fast Video Capture, issue #64) ----
   /**
    * Resolve operational recording readiness plus presentation-safe permission
@@ -6739,14 +6729,3 @@ export type Res<C extends CommandName> = Commands[C]["res"];
 /** Which screen edge the float-over's tab dock hugs. */
 export type FloatOverDockSide = "left" | "right";
 
-/** One row of the dock's overflow menu (the snaps past the visible cap). */
-export type FloatOverOverflowItem = {
-  captureId: string;
-  label: string;
-};
-
-/** What the user picked from the dock's overflow menu, if anything. */
-export type FloatOverOverflowChoice =
-  | { kind: "open"; captureId: string }
-  | { kind: "clear-finished" }
-  | null;

@@ -14,7 +14,9 @@ vi.mock("electron", () => ({
     get isPackaged() { return state.isPackaged; }
   },
   screen: {
-    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1024, height: 768 } })
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1024, height: 768 } }),
+    getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1024, height: 768 } })
   },
   BrowserWindow: class {
     constructor(options: BrowserWindowConstructorOptions) {

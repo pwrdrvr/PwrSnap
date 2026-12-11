@@ -36,7 +36,7 @@ type Step =
   | { readonly kind: "move"; readonly to: Where }
   /** Rest on a thumb in the rail and click it; main opens that snap. */
   | { readonly kind: "railClick"; readonly pick: number }
-  /** Main opens a snap on its own (an agent, the overflow menu). */
+  /** Main opens a snap on its own (an agent, the dock's ⋮ +N tab). */
   | { readonly kind: "mainOpen"; readonly pick: number }
   /** A new capture: chrome hide, selector, then the new toast. */
   | { readonly kind: "newCapture" }

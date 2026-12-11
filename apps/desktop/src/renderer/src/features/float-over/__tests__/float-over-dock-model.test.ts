@@ -1,16 +1,17 @@
+import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import type { CaptureEnrichment, CaptureRecord } from "@pwrsnap/shared";
 import {
-  clearFinishedDockItems,
-  dockItemLabel,
+  DOCK_RECENT_LIMIT,
+  DOCK_VISIBLE_CAP,
   dockItemTitle,
   dockItemStatus,
   dockStatus,
-  hasFinishedDockItems,
   isLeavingSnapInFlight,
   mayAwaitFirstRun,
   catalogRailItems,
   mergeCatalogRecords,
+  recentDockItems,
   railInFlightCount,
   removeCatalogRecords,
   removeDockItem,
@@ -87,12 +88,9 @@ function item(
 }
 
 describe("dock status", () => {
-  test("a retained snap with no expected AI run has no status glyph and can be cleared", () => {
+  test("a retained snap with no expected AI run has no status glyph", () => {
     const saved = { ...item("saved", 1, null), awaitingFirstRun: false };
     expect(dockItemStatus(saved)).toBeNull();
-    expect(dockItemLabel(saved)).toBe(dockItemTitle(saved));
-    expect(hasFinishedDockItems([saved])).toBe(true);
-    expect(clearFinishedDockItems([saved])).toEqual([]);
     expect(catalogRailItems([saved.record!], [saved], null, false)[0]?.status).toBeNull();
     expect(dockItemStatus({ ...saved, enrichment: enrichment("saved", "running") })).toBe("reading");
   });
@@ -153,22 +151,6 @@ describe("dock membership", () => {
     expect(updateDockEnrichment(queue, enrichment("zzz", "completed"))).toEqual(queue);
     expect(removeDockItem(queue, "a").map((entry) => entry.captureId)).toEqual(["b"]);
   });
-
-  test("Clear finished keeps every snap still being read, and the one on screen", () => {
-    const queue = [
-      item("reading", 1),
-      item("done", 2, "completed"),
-      item("broken", 3, "failed"),
-      item("showing", 4, "completed")
-    ];
-    expect(hasFinishedDockItems(queue)).toBe(true);
-    expect(hasFinishedDockItems([item("reading", 1)])).toBe(false);
-    expect(hasFinishedDockItems([item("showing", 4, "completed")], "showing")).toBe(false);
-    expect(
-      clearFinishedDockItems(queue, "showing").map((entry) => entry.captureId)
-    ).toEqual(["reading", "showing"]);
-  });
-
 });
 
 describe("the rail's catalog", () => {
@@ -265,8 +247,72 @@ describe("labels", () => {
     ).toBe("Cereal box pricing grid");
     expect(dockItemTitle({ ...base, record: null, enrichment: null })).toBe("Snap");
   });
+});
 
-  test("an overflow row says what the snap is and where it stands", () => {
-    expect(dockItemLabel(item("a", 1_000))).toBe("Snap · 1,280 × 800 — reading");
+describe("the dock is the newest snaps in the Library", () => {
+  // Generated Libraries: capture times may collide, some rows are
+  // deleted, and any subset of snaps was tracked by a toast this session
+  // with any AI status.
+  const libraryArb = fc
+    .array(
+      fc.record({
+        minute: fc.nat(59),
+        deleted: fc.boolean(),
+        tracked: fc.option(fc.constantFrom<CaptureEnrichment["status"]>(
+          "queued", "running", "completed", "failed"
+        ), { nil: null })
+      }),
+      { maxLength: 3 * DOCK_RECENT_LIMIT }
+    )
+    .map((rows) =>
+      rows.map((row, index) => {
+        const id = `s${index}`;
+        const captured = `2026-09-27T10:${String(row.minute).padStart(2, "0")}:00.000Z`;
+        return {
+          record: record(id, {
+            captured_at: captured,
+            deleted_at: row.deleted ? "2026-09-27T11:00:00.000Z" : null
+          }),
+          tracked: row.tracked === null ? null : item(id, index, row.tracked)
+        };
+      })
+    );
+
+  test("whatever the session did, the dock is the Library's newest snaps, in Library order", () => {
+    fc.assert(
+      fc.property(libraryArb, fc.boolean(), (library, reversed) => {
+        const records = library.map((row) => row.record);
+        const tracked = library.flatMap((row) => (row.tracked === null ? [] : [row.tracked]));
+        // The order the host heard about snaps is not the dock's business.
+        const dock = recentDockItems(reversed ? [...records].reverse() : records, tracked);
+
+        // Oracle: the Library's own order (library:list), live rows only.
+        const live = records
+          .filter((row) => row.deleted_at === null)
+          .sort((a, b) =>
+            a.captured_at === b.captured_at ? (a.id < b.id ? 1 : -1) : a.captured_at < b.captured_at ? 1 : -1
+          );
+        expect(dock.map((entry) => entry.captureId)).toEqual(
+          live.slice(0, DOCK_RECENT_LIMIT).map((row) => row.id)
+        );
+
+        // The tabs and +N together are exactly that list, in that order.
+        const { visible, overflow } = splitDockItems(dock);
+        expect([...visible, ...overflow].map((entry) => entry.captureId)).toEqual(
+          dock.map((entry) => entry.captureId)
+        );
+        expect(visible).toHaveLength(Math.min(DOCK_VISIBLE_CAP, dock.length));
+
+        // A glyph only for a snap a toast tracked this session.
+        const trackedIds = new Set(tracked.map((entry) => entry.captureId));
+        for (const entry of dock) {
+          if (!trackedIds.has(entry.captureId)) expect(dockItemStatus(entry)).toBeNull();
+          else {
+            const source = tracked.find((t) => t.captureId === entry.captureId)!;
+            expect(dockItemStatus(entry)).toBe(dockItemStatus(source));
+          }
+        }
+      })
+    );
   });
 });

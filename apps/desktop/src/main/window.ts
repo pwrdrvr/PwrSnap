@@ -425,6 +425,23 @@ function initialWindowsLibraryBounds(): Rectangle {
   return fitLibraryWindowBoundsToWorkArea(saved, display.workArea);
 }
 
+/**
+ * macOS: open the Library on the display the user is working on, centered
+ * in its work area. With no position, AppKit picks the main display, which
+ * can be another monitor entirely, or one running a full-screen app.
+ * Opening there made PwrSnap the active app on that display; its menu bar
+ * was hidden by the full-screen app, and the PwrSnap status item went with
+ * it until the window was dragged to the display the user was on.
+ *
+ * E2E keeps its requested size: hosted macOS CI has a 1024x768 display,
+ * and its visual goldens are taken at a larger viewport.
+ */
+function macLibraryWindowBounds(): Rectangle | null {
+  if (process.platform !== "darwin" || isE2E()) return null;
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  return defaultLibraryWindowBounds(display.workArea);
+}
+
 function wireWindowsLibraryBoundsPersistence(window: BrowserWindow): void {
   let timer: NodeJS.Timeout | null = null;
 
@@ -1014,7 +1031,7 @@ export function createMainWindow(): BrowserWindow {
   const windowsBounds = process.platform === "win32" ? initialWindowsLibraryBounds() : null;
   const window = new BrowserWindow({
     ...linuxSquareCorners(),
-    ...(windowsBounds ?? { width: 1440, height: 960 }),
+    ...(windowsBounds ?? macLibraryWindowBounds() ?? { width: 1440, height: 960 }),
     // Hosted macOS CI has a 1024x768 display. Let E2E keep its requested
     // viewport (including visual goldens) beyond the screen's work area.
     // The fixture opts in; packaged builds and ordinary launches cannot.

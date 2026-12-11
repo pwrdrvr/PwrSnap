@@ -43,6 +43,8 @@ type WindowSpy = {
   focus: ReturnType<typeof vi.fn>;
   blur: ReturnType<typeof vi.fn>;
   hide: ReturnType<typeof vi.fn>;
+  isVisible: ReturnType<typeof vi.fn>;
+  setIgnoreMouseEvents: ReturnType<typeof vi.fn>;
   moveTop: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
   loadFile: ReturnType<typeof vi.fn>;
@@ -113,6 +115,8 @@ function makeWindowSpy(options: Record<string, unknown>): WindowSpy {
     focus: vi.fn(),
     blur: vi.fn(),
     hide: vi.fn(),
+    isVisible: vi.fn().mockReturnValue(false),
+    setIgnoreMouseEvents: vi.fn(),
     moveTop: vi.fn(),
     loadURL: vi.fn(() => selectorLoadPromise()),
     loadFile: vi.fn(() => selectorLoadPromise()),

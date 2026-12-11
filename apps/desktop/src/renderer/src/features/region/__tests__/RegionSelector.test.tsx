@@ -65,6 +65,9 @@ let snapshotHandler: ((p: SnapshotPayload) => void) | null = null;
 let keyHandler: ((p: { key: string }) => void) | null = null;
 let presentationHandler: ((p: PresentationPayload) => void) | null = null;
 let peerPicksHandler: ((p: SelectorPeerPicks) => void) | null = null;
+let livenessPingHandler: ((p: { token: string }) => void) | null = null;
+const answerSelectorLiveness = vi.fn();
+const unsubscribeLivenessPing = vi.fn();
 const submitRegion = vi.fn();
 const reportSelectorPicks = vi.fn();
 const requestSelectorFocus = vi.fn();
@@ -78,6 +81,9 @@ function installSelectorApi(): void {
   keyHandler = null;
   presentationHandler = null;
   peerPicksHandler = null;
+  livenessPingHandler = null;
+  answerSelectorLiveness.mockReset();
+  unsubscribeLivenessPing.mockReset();
   submitRegion.mockReset();
   reportSelectorPicks.mockReset();
   requestSelectorFocus.mockReset();
@@ -106,6 +112,11 @@ function installSelectorApi(): void {
       keyHandler = h;
       return () => undefined;
     },
+    onSelectorLivenessPing: (h: (p: { token: string }) => void) => {
+      livenessPingHandler = h;
+      return unsubscribeLivenessPing;
+    },
+    answerSelectorLiveness,
     onSelectorMode: (h: (p: ModePayload) => void) => {
       modeHandler = h;
       return () => undefined;
@@ -311,6 +322,51 @@ const WIN: WindowSnapEntry = {
   rect: { x: 200, y: 150, w: 400, h: 300 },
   rawRect: { x: 200, y: 150, w: 400, h: 300 }
 };
+
+describe("selector liveness", () => {
+  async function ping(token: string): Promise<void> {
+    await act(async () => {
+      livenessPingHandler?.({ token });
+    });
+  }
+
+  test("answers with the snapshot its tree has rendered, and nothing before one", async () => {
+    await mount();
+    // Mounted but never told what to draw: nothing to vouch for.
+    await ping("t1");
+    expect(answerSelectorLiveness).not.toHaveBeenCalled();
+
+    await emitMode({ mode: "auto", screenUrl: "pwrsnap-screen://r/live-1" });
+    await ping("t2");
+    expect(answerSelectorLiveness).toHaveBeenLastCalledWith({
+      token: "t2",
+      screenUrl: "pwrsnap-screen://r/live-1"
+    });
+
+    // The next show's snapshot replaces it.
+    await emitMode({ mode: "auto", screenUrl: "pwrsnap-screen://r/live-2" });
+    await ping("t3");
+    expect(answerSelectorLiveness).toHaveBeenLastCalledWith({
+      token: "t3",
+      screenUrl: "pwrsnap-screen://r/live-2"
+    });
+  });
+
+  test("an unmounted tree stops answering", async () => {
+    await mount();
+    await emitMode({ mode: "auto", screenUrl: "pwrsnap-screen://r/live-3" });
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+    expect(unsubscribeLivenessPing).toHaveBeenCalledOnce();
+    answerSelectorLiveness.mockReset();
+    // A ping that still reaches the stale handler is not answered either:
+    // the root is out of the document.
+    await ping("t4");
+    expect(answerSelectorLiveness).not.toHaveBeenCalled();
+  });
+});
 
 describe("diagnostic first-visible acknowledgement", () => {
   function installFrameHarness(): {

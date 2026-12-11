@@ -66,6 +66,10 @@ import type {
   CaptureLatencyStageToken,
   CaptureLatencyTrace
 } from "./capture-latency-trace";
+import {
+  createSelectorLivenessMonitor,
+  type SelectorLivenessLoss
+} from "./selector-liveness";
 
 const MIN_AREA_PX = 400; // 20×20 — anything smaller isn't a meaningful snap target.
 const SELECTOR_WINDOW_TITLE = "PwrSnap Region Selector";
@@ -78,6 +82,10 @@ const selectorWindowLoads = new WeakMap<BrowserWindow, Promise<boolean>>();
 const loadedSelectorWindows = new WeakSet<BrowserWindow>();
 const standbyWarmScheduled = new Set<number>();
 const selectorDisplaysNeedingFreshPanel = new Set<number>();
+// Displays whose selector renderer stopped answering (liveness lost) or
+// went away. Its window is never shown again: the next hide or the next
+// capture replaces it with a freshly loaded one.
+const selectorDisplaysWithDeadRenderer = new Set<number>();
 // Admission happens before any asynchronous preparation. The object identity
 // owns every continuation; settled sessions remain here only until their caller
 // retires the overlay with the returned token.
@@ -94,6 +102,9 @@ type SelectorInvocation = {
   /** Multi-display session state. `null` for a one-display show, which
    *  then behaves exactly as the selector always has. */
   multi: MultiDisplaySession | null;
+  /** The snapshot URL the primary's renderer was told to draw, once the
+   *  mode signal has gone out. What its liveness answers must name. */
+  primaryScreenUrl: string | null;
 };
 
 /**
@@ -160,6 +171,8 @@ function settleSelector(invocation: SelectorInvocation, result: SelectorOutcome)
   invocation.phase = "settled";
   invocation.releaseProtection();
   if (activeInvocation === invocation) {
+    selectorLiveness.clear();
+    scheduleSettledSelectorBackstop(invocation, result.ok);
     activeSelectorSenderId = null;
     snapshotPaintObservation = null;
     if (pendingPaintWait !== null) {
@@ -304,6 +317,8 @@ function abortActiveSelector(
     (surface) => surface.senderId === senderId
   );
   if (!fromSecondary && invocation.window?.webContents.id !== senderId) return;
+  log.warn("selector session aborted by its renderer", { invocationId: invocation.id, reason });
+  releaseSelectorMouse(invocation);
   finishPendingPresentation("destroy", reason, senderId);
   settleSelector(invocation, { ok: false, reason: "destroyed" });
   if (invocation.snapshot !== null) {
@@ -313,6 +328,195 @@ function abortActiveSelector(
   }
   releaseSecondarySurfaces(invocation);
   invocation.previousAppPid = null;
+}
+
+// ---------------------------------------------------------------------------
+// A selector may never keep the user's mouse.
+//
+// Every selector window is a full-screen, always-on-top, transparent panel
+// that takes every click on its display. A session normally ends when its
+// renderer sends a result, and the caller then hides the windows. If the
+// renderer cannot send one — it crashed, failed to mount, wedged, or lost
+// its listeners to a bad hot reload — nothing used to end it, and the only
+// way out was killing the app. Main now ends it itself:
+//
+//   - LIVENESS: every visible surface must answer a ping with the snapshot
+//     its React tree has rendered (selector-liveness.ts). One that stops
+//     answering cancels the session.
+//   - ESCAPE: a forwarded Escape probes every surface; a renderer that
+//     cannot answer within a second cannot have heard it, and main
+//     cancels in its place.
+//   - HOTKEY: re-pressing a capture hotkey while a selector is up cancels
+//     it (`cancelSelectorForUser`, wired from the hotkey gate).
+//   - A cancel that main forces makes every window click-through at once,
+//     before the caller's own hide, and a backstop retires a settled
+//     session whose caller never hid it.
+//   - Every hide asserts that no selector window is left visible.
+// ---------------------------------------------------------------------------
+
+/**
+ * Escape reached main. Every surface of the session that has been told
+ * what to draw must answer — including one still waiting out its paint
+ * gate, which is not on screen yet but is about to be.
+ */
+function probeSessionAfterEscape(): void {
+  const invocation = activeInvocation;
+  if (invocation === null || invocation.phase !== "selecting") return;
+  const primary = invocation.window;
+  if (
+    primary !== null &&
+    !primary.isDestroyed() &&
+    invocation.primaryScreenUrl !== null &&
+    !selectorLiveness.isWatching(primary.webContents.id)
+  ) {
+    selectorLiveness.watch(primary.webContents.id, invocation.primaryScreenUrl);
+  }
+  for (const surface of invocation.multi?.secondaries.values() ?? []) {
+    if (
+      surface.screenUrl !== null &&
+      !surface.window.isDestroyed() &&
+      !selectorLiveness.isWatching(surface.senderId)
+    ) {
+      selectorLiveness.watch(surface.senderId, surface.screenUrl);
+    }
+  }
+  selectorLiveness.probe();
+}
+
+/** A cancelled session's caller hides it within ~50 ms. */
+const SETTLED_CANCEL_HIDE_BACKSTOP_MS = 2_000;
+/** A committed session stays up while the capture is cropped and the
+ *  float-over loads, which is far shorter than this. */
+const SETTLED_COMMIT_HIDE_BACKSTOP_MS = 15_000;
+
+const selectorLiveness = createSelectorLivenessMonitor({
+  now: () => performance.now(),
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  sendPing: (key, payload) => {
+    const win = sessionWindowForSender(key);
+    if (win !== null) win.webContents.send(SELECTOR_LIVENESS_PING_CHANNEL, payload);
+  },
+  onLost: (loss) => onSelectorLivenessLost(loss)
+});
+
+/** Every window of a session, primary first. */
+function sessionWindows(invocation: SelectorInvocation): BrowserWindow[] {
+  const out: BrowserWindow[] = [];
+  if (invocation.window !== null) out.push(invocation.window);
+  for (const surface of invocation.multi?.secondaries.values() ?? []) out.push(surface.window);
+  return out.filter((win) => !win.isDestroyed());
+}
+
+function sessionWindowForSender(senderId: number): BrowserWindow | null {
+  const invocation = activeInvocation;
+  if (invocation === null) return null;
+  return sessionWindows(invocation).find((win) => win.webContents.id === senderId) ?? null;
+}
+
+/** Let clicks through every window of the session NOW, ahead of the
+ *  caller's hide. A reveal turns mouse events back on. */
+function releaseSelectorMouse(invocation: SelectorInvocation): void {
+  for (const win of sessionWindows(invocation)) win.setIgnoreMouseEvents(true);
+}
+
+function onSelectorLivenessLost(loss: SelectorLivenessLoss): void {
+  const invocation = activeInvocation;
+  const surface = invocation === null ? null : surfaceForSender(invocation, loss.key);
+  log.error("selector renderer stopped answering; cancelling the session", {
+    invocationId: invocation?.id ?? null,
+    displayId: surface?.displayId ?? null,
+    cause: loss.cause,
+    sinceLastAnswerMs: Math.round(loss.sinceLastAnswerMs),
+    answeredBefore: loss.answered
+  });
+  if (invocation === null) return;
+  if (surface !== null) selectorDisplaysWithDeadRenderer.add(surface.displayId);
+  forceCancelSelector(invocation, "destroyed", `renderer_unresponsive_${loss.cause}`);
+}
+
+/**
+ * End a session from main, whatever its renderer is doing: release the
+ * mouse immediately, settle the caller's promise (which hides the
+ * windows), and leave a backstop in case the caller never does.
+ */
+function forceCancelSelector(
+  invocation: SelectorInvocation,
+  outcome: "cancelled" | "destroyed",
+  reason: string
+): void {
+  if (activeInvocation !== invocation) return;
+  releaseSelectorMouse(invocation);
+  if (invocation.phase === "settled") return;
+  finishPendingPresentation(outcome === "destroyed" ? "destroy" : "cancel", reason);
+  const previousAppPid = invocation.previousAppPid;
+  invocation.previousAppPid = null;
+  settleSelector(invocation, { ok: false, reason: outcome, previousAppPid });
+}
+
+function scheduleSettledSelectorBackstop(invocation: SelectorInvocation, committed: boolean): void {
+  const lifetime = selectorLifetime;
+  const settledAt = Date.now();
+  setTimeout(
+    () => {
+      if (lifetime !== selectorLifetime || activeInvocation !== invocation) return;
+      log.error("selector outlived its settled session; retiring it", {
+        invocationId: invocation.id,
+        committed,
+        settledForMs: Date.now() - settledAt
+      });
+      releaseSelectorMouse(invocation);
+      // A cancel's caller parks the pre-shown toast before it hides; this
+      // caller never got that far.
+      if (!committed) setFloatOverState({ kind: "cancel" });
+      hideAllSelectors();
+    },
+    committed ? SETTLED_COMMIT_HIDE_BACKSTOP_MS : SETTLED_CANCEL_HIDE_BACKSTOP_MS
+  );
+}
+
+/**
+ * The user asked, from outside the selector, for it to go away (a capture
+ * hotkey pressed again while it is up). Cancels whatever session is live;
+ * with none, makes sure no selector window is left on screen.
+ */
+export function cancelSelectorForUser(reason: "hotkey_repress"): boolean {
+  const invocation = activeInvocation;
+  if (invocation === null) {
+    assertSelectorWindowsRetired(`user_cancel_${reason}`);
+    return false;
+  }
+  log.info("selector cancelled from main at the user's request", {
+    reason,
+    invocationId: invocation.id,
+    phase: invocation.phase
+  });
+  forceCancelSelector(invocation, "cancelled", reason);
+  return true;
+}
+
+/**
+ * Defence in depth for every path that retires the selector: no selector
+ * window may stay visible once no session owns it. Anything that does is
+ * a bug elsewhere — log it loudly and take the window down anyway.
+ */
+function assertSelectorWindowsRetired(context: string): void {
+  const leaked: number[] = [];
+  const candidates = [...selectorWindows, ...standbySelectorWindows];
+  for (const [displayId, win] of candidates) {
+    if (win.isDestroyed() || !win.isVisible()) continue;
+    leaked.push(displayId);
+    win.setIgnoreMouseEvents(true);
+    leaveMenuBarOverlayMode(win);
+    win.hide();
+    if (win.isVisible()) win.destroy();
+  }
+  if (leaked.length > 0) {
+    log.error("selector window still visible after the selector was retired", {
+      context,
+      displayIds: leaked
+    });
+  }
 }
 
 function finishPendingPresentation(
@@ -599,6 +803,12 @@ const SELECTOR_PEER_PICKS_CHANNEL = "region-selector:peer-picks";
 // ↵ / Esc / T act on the display the user is looking at — not on the
 // display that happened to be under the cursor at hotkey time.
 const SELECTOR_FOCUS_CHANNEL = "region-selector:focus";
+// Liveness (see selector-liveness.ts). Main → renderer: a ping with a
+// per-surface token, to every visible surface, every second and on Escape.
+// Renderer → main: the token back, with the snapshot URL its mounted React
+// tree has rendered. A surface that stops answering ends the session.
+const SELECTOR_LIVENESS_PING_CHANNEL = "region-selector:liveness-ping";
+const SELECTOR_LIVENESS_PONG_CHANNEL = "region-selector:liveness-pong";
 
 /** How long to wait for the renderer's "snapshot painted" ack before
  *  showing the selector anyway. Decode of a full-screen PNG is well
@@ -998,6 +1208,10 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
       }
       // (intentionally no hideAllSelectors here — caller owns it)
     });
+    ipcMain.on(SELECTOR_LIVENESS_PONG_CHANNEL, (event, payload: unknown) => {
+      if (!isTopLevelSelectorFrame(event)) return;
+      selectorLiveness.answer(event.sender.id, payload);
+    });
     ipcMain.on(SELECTOR_FOCUS_CHANNEL, (event, payload: unknown) => {
       const invocation = activeInvocation;
       if (invocation === null || invocation.phase !== "selecting" || invocation.multi === null) {
@@ -1162,7 +1376,8 @@ export function pickRegion(opts: SelectorOptions = {}): Promise<SelectorResult> 
     windowListSnapshot: [],
     releaseProtection: () => undefined,
     resolve: resolveResult,
-    multi: null
+    multi: null,
+    primaryScreenUrl: null
   };
   activeInvocation = invocation;
   lastSnapshot = [];
@@ -1239,8 +1454,13 @@ async function prepareRegion(
     ...selectorPrewarmAgePayload(targetDisplay.id)
   });
   let targetWindow = selectorWindows.get(targetDisplay.id);
-  if (targetWindow === undefined || targetWindow.isDestroyed()) {
-    // Stale entry — rebuild lazily and try again.
+  if (
+    targetWindow === undefined ||
+    targetWindow.isDestroyed() ||
+    selectorDisplaysWithDeadRenderer.has(targetDisplay.id)
+  ) {
+    // Stale entry, or a renderer that already failed a session — rebuild
+    // lazily and try again.
     rebuildSelectorForDisplay(targetDisplay.id);
     targetWindow = selectorWindows.get(targetDisplay.id);
   }
@@ -1582,6 +1802,7 @@ async function prepareRegion(
         }
       : null;
   const presentationScreenUrl = modePayload?.screenUrl;
+  invocation.primaryScreenUrl = presentationScreenUrl ?? null;
   if (!win.isDestroyed() && modePayload !== null) {
     win.webContents.send(SELECTOR_MODE_CHANNEL, modePayload);
   }
@@ -1661,7 +1882,12 @@ async function prepareRegion(
     // Matches every native Mac capture tool (Cleanshot, Shottr,
     // SnagIt).
     enterMenuBarOverlayMode(win);
+    // A forced cancel leaves a reused window click-through.
+    win.setIgnoreMouseEvents(false);
     win.show();
+    if (presentationScreenUrl !== undefined) {
+      selectorLiveness.watch(win.webContents.id, presentationScreenUrl);
+    }
     selectorDisplaysNeedingFreshPanel.add(targetDisplay.id);
     win.focus();
     // webContents.focus() in addition to BrowserWindow.focus() —
@@ -1895,7 +2121,7 @@ async function prepareSecondaries(
     for (const display of others) {
       if (!ownsSelector(invocation)) return;
       let win = selectorWindows.get(display.id);
-      if (win === undefined || win.isDestroyed()) {
+      if (win === undefined || win.isDestroyed() || selectorDisplaysWithDeadRenderer.has(display.id)) {
         rebuildSelectorForDisplay(display.id);
         win = selectorWindows.get(display.id);
       }
@@ -1964,9 +2190,11 @@ async function revealSecondaryWhenPainted(
   });
   if (outcome === "superseded" || !ownsSelector(invocation) || win.isDestroyed()) return;
   enterMenuBarOverlayMode(win);
+  win.setIgnoreMouseEvents(false);
   win.showInactive();
   win.moveTop();
   surface.visible = true;
+  if (surface.screenUrl !== null) selectorLiveness.watch(surface.senderId, surface.screenUrl);
   selectorDisplaysNeedingFreshPanel.add(display.id);
   scheduleStandbySelectorWarm(display, invocation);
   log.info("secondary capture selector displayed", {
@@ -2506,6 +2734,9 @@ function armSelectorGlobalShortcuts(): void {
         win.webContents.send(SELECTOR_KEY_CHANNEL, {
           key: accelerator === "Escape" ? "Escape" : "Enter"
         });
+        // The user is trying to leave. If a renderer cannot answer, it
+        // cannot have heard the Escape either; main cancels for it.
+        if (accelerator === "Escape") probeSessionAfterEscape();
       });
       if (registered) {
         ownedSelectorShortcuts.add(accelerator);
@@ -2600,6 +2831,7 @@ function hideAllSelectors(): void {
   const invocation = activeInvocation;
   if (invocation !== null) settleSelector(invocation, { ok: false, reason: "cancelled" });
   activeInvocation = null;
+  selectorLiveness.clear();
   snapshotPaintObservation = null;
   // Release the globalShortcut binding before we lower the window;
   // leaving Esc / ↵ globally bound after the selector is gone would
@@ -2645,9 +2877,10 @@ function hideAllSelectors(): void {
     // while the reused panel after Esc/commit can fall back under that
     // system chrome. Destroy and recreate the hidden panel so every
     // subsequent capture starts from the same state as the first one.
+    // A renderer that stopped answering is replaced on every platform.
     if (
-      process.platform === "darwin" &&
-      selectorDisplaysNeedingFreshPanel.has(displayId)
+      (process.platform === "darwin" && selectorDisplaysNeedingFreshPanel.has(displayId)) ||
+      selectorDisplaysWithDeadRenderer.has(displayId)
     ) {
       rebuildAfterHide.push({ displayId, staleWindow: win });
     }
@@ -2655,6 +2888,7 @@ function hideAllSelectors(): void {
   for (const { displayId, staleWindow } of rebuildAfterHide) {
     swapFreshSelectorForDisplay(displayId, staleWindow);
   }
+  assertSelectorWindowsRetired("hide");
   // Note: previously-frontmost app activation moved OUT of here. The
   // capture handler now calls `activateApp(previousAppPid)` AFTER it
   // has populated the float-over to LOADED, so the toast is up on
@@ -2881,13 +3115,24 @@ function createSelectorWindow(
     );
     abortActiveSelector(selectorSenderId, "selector_window_closed");
   });
+  // A renderer that is gone or navigated away from the selector never
+  // serves another capture: the next hide or capture replaces its window.
+  const retireRenderer = (): void => {
+    if (selectorWindows.get(display.id) === window) {
+      selectorDisplaysWithDeadRenderer.add(display.id);
+    } else if (standbySelectorWindows.get(display.id) === window) {
+      destroyStandbySelectorForDisplay(display.id);
+    }
+  };
   window.webContents.on("render-process-gone", () => {
+    retireRenderer();
     abortActiveSelector(selectorSenderId, "selector_renderer_gone");
   });
   window.webContents.on(
     "did-start-navigation",
     (_event, _url, _isInPlace, isMainFrame) => {
       if (isMainFrame && loadedSelectorWindows.has(window)) {
+        retireRenderer();
         abortActiveSelector(selectorSenderId, "selector_renderer_navigated");
       }
     }
@@ -3037,6 +3282,7 @@ async function waitForSelectorWindowLoad(
 }
 
 function rebuildSelectorForDisplay(displayId: number): void {
+  selectorDisplaysWithDeadRenderer.delete(displayId);
   destroyStandbySelectorForDisplay(displayId);
   const existing = selectorWindows.get(displayId);
   if (existing !== undefined && !existing.isDestroyed()) {
@@ -3051,6 +3297,7 @@ function rebuildSelectorForDisplay(displayId: number): void {
 
 function swapFreshSelectorForDisplay(displayId: number, staleWindow: BrowserWindow): void {
   selectorDisplaysNeedingFreshPanel.delete(displayId);
+  selectorDisplaysWithDeadRenderer.delete(displayId);
   const standby = standbySelectorWindows.get(displayId);
   standbySelectorWindows.delete(displayId);
   selectorWindows.delete(displayId);
@@ -3243,6 +3490,7 @@ export function disposeRegionSelector(): void {
     releaseSecondarySurfaces(invocation);
   }
   activeInvocation = null;
+  selectorLiveness.clear();
   activeSelectorSenderId = null;
   snapshotPaintObservation = null;
   uninstallSelectorGlobalShortcuts();
@@ -3261,7 +3509,9 @@ export function disposeRegionSelector(): void {
   standbySelectorWindows.clear();
   standbyWarmScheduled.clear();
   selectorDisplaysNeedingFreshPanel.clear();
+  selectorDisplaysWithDeadRenderer.clear();
   if (resultListenerAttached) {
+    ipcMain.removeAllListeners(SELECTOR_LIVENESS_PONG_CHANNEL);
     ipcMain.removeAllListeners(SELECTOR_DIAGNOSTICS_CHANNEL);
     ipcMain.removeAllListeners(SELECTOR_RESULT_CHANNEL);
     ipcMain.removeAllListeners(SELECTOR_PAINTED_CHANNEL);

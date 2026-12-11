@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import fc from "fast-check";
 import {
   INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS,
   createInteractiveCaptureHotkeyGate
@@ -60,24 +61,34 @@ describe("interactive capture hotkey gate", () => {
     if (first.status === "accepted") await first.completion;
   });
 
-  test("an active picker suppresses another shortcut beyond the debounce", async () => {
+  test("a re-press beyond the debounce while a picker is active is reported, not ignored", async () => {
     let nowMs = 2_000;
     const pending = deferred();
+    const task = vi.fn(() => pending.promise);
     const gate = createInteractiveCaptureHotkeyGate({ now: () => nowMs });
-    const first = gate.tryStart(() => pending.promise);
+    const first = gate.tryStart(task);
 
+    // The user presses the hotkey again to get out of the picker.
     nowMs += 5_000;
-    expect(gate.tryStart(async () => undefined)).toEqual({
-      status: "suppressed",
+    expect(gate.tryStart(task)).toEqual({
+      status: "repressed",
       reason: "active",
       ageMs: 5_000
     });
+    // That re-press's own duplicate callbacks are one chord.
+    nowMs += INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS - 1;
+    expect(gate.tryStart(task)).toMatchObject({ status: "suppressed", reason: "active" });
 
+    // The cancel lands; a duplicate still inside the re-press's debounce
+    // must not open a fresh picker.
     pending.resolve();
     if (first.status === "accepted") await first.completion;
+    expect(gate.tryStart(task)).toMatchObject({ status: "suppressed", reason: "debounce" });
+    nowMs += 1;
     const next = gate.tryStart(async () => undefined);
     expect(next.status).toBe("accepted");
     if (next.status === "accepted") await next.completion;
+    expect(task).toHaveBeenCalledOnce();
   });
 
   test("a fast exit still suppresses the rest of the callback burst", async () => {
@@ -108,5 +119,65 @@ describe("interactive capture hotkey gate", () => {
     expect(() =>
       createInteractiveCaptureHotkeyGate({ debounceMs: Number.NaN })
     ).toThrow(RangeError);
+  });
+
+  // Property: whatever the press timing and however long captures run,
+  //  1. at most one capture task is ever active;
+  //  2. one chord acts at most once: two actions (a start or a re-press)
+  //     are never closer than the debounce;
+  //  3. the escape hatch: a press while a task is active, with no action
+  //     in the debounce before it, is reported as a re-press — never
+  //     silently suppressed.
+  test("generated press and completion orders keep the gate's promises", async () => {
+    type Step = { kind: "press" | "finish"; dtMs: number };
+    const step = fc.record({
+      kind: fc.constantFrom<Step["kind"]>("press", "press", "finish"),
+      dtMs: fc.oneof(fc.integer({ min: 0, max: 200 }), fc.integer({ min: 0, max: 5_000 }))
+    });
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { maxLength: 40 }), async (steps) => {
+        let nowMs = 0;
+        const gate = createInteractiveCaptureHotkeyGate({ now: () => nowMs });
+        const running: Array<() => void> = [];
+        let active = 0;
+        let lastActionAtMs: number | null = null;
+        for (const s of steps) {
+          nowMs += s.dtMs;
+          if (s.kind === "finish") {
+            running.shift()?.();
+            await Promise.resolve();
+            await Promise.resolve();
+            continue;
+          }
+          const wasActive = active > 0;
+          const quiet = lastActionAtMs === null || nowMs - lastActionAtMs >= INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS;
+          const decision = gate.tryStart(
+            () =>
+              new Promise<void>((resolve) => {
+                active += 1;
+                expect(active, "at most one capture task at a time").toBe(1);
+                running.push(() => {
+                  active -= 1;
+                  resolve();
+                });
+              })
+          );
+          if (decision.status !== "suppressed") {
+            if (lastActionAtMs !== null) {
+              expect(nowMs - lastActionAtMs, "one chord acts once").toBeGreaterThanOrEqual(
+                INTERACTIVE_CAPTURE_HOTKEY_DEBOUNCE_MS
+              );
+            }
+            lastActionAtMs = nowMs;
+          }
+          if (wasActive && quiet) {
+            expect(decision.status, "a deliberate re-press is never swallowed").toBe("repressed");
+          }
+          if (decision.status === "accepted") void decision.completion;
+        }
+        for (const finish of running.splice(0)) finish();
+      }),
+      { numRuns: 300 }
+    );
   });
 });

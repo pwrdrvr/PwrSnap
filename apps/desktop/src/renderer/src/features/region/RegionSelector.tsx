@@ -344,6 +344,25 @@ export function RegionSelector() {
   // can no longer change what's under the cursor.
   const [screenUrl, setScreenUrl] = useState<string | null>(null);
   const resultScreenUrlRef = useRef<string | null>(null);
+  // Liveness. Main pings every visible selector and cancels the session
+  // when one stops answering, so a selector whose tree failed to mount,
+  // wedged or lost its listeners cannot keep a full-screen, click-eating
+  // window up. The answer names the snapshot this tree has COMMITTED (not
+  // the one the IPC callback last saw) and is sent only while the root is
+  // in the document, so answering proves the selector is actually drawn.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const renderedScreenUrlRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    renderedScreenUrlRef.current = screenUrl;
+  }, [screenUrl]);
+  useEffect(() => {
+    const unsubscribe = window.pwrsnapApi?.onSelectorLivenessPing(({ token }) => {
+      const rendered = renderedScreenUrlRef.current;
+      if (rendered === null || rootRef.current?.isConnected !== true) return;
+      window.pwrsnapApi?.answerSelectorLiveness({ token, screenUrl: rendered });
+    });
+    return () => unsubscribe?.();
+  }, []);
   const [rawSnapshot, setRawSnapshot] =
     useState<SelectorRawSnapshotDescriptor | null>(null);
   const [rawSnapshotFallback, setRawSnapshotFallback] = useState(false);
@@ -3124,7 +3143,7 @@ export function RegionSelector() {
   })();
 
   return (
-    <div className="region-root">
+    <div ref={rootRef} className="region-root">
       {/* Cursor-tracking crosshair guide-lines. Positioned by direct
           DOM writes (positionCrosshair); CSS gates visibility off
           body[data-interaction] + body[data-mode]. pointer-events:none

@@ -115,6 +115,11 @@ const REGION_SELECTOR_PRESENTED_CHANNEL = "region-selector:presented";
 const REGION_SELECTOR_PICKS_CHANNEL = "region-selector:picks";
 const REGION_SELECTOR_PEER_PICKS_CHANNEL = "region-selector:peer-picks";
 const REGION_SELECTOR_FOCUS_CHANNEL = "region-selector:focus";
+// Selector liveness: main pings every visible selector surface; the mounted
+// selector answers with the snapshot it has rendered. A surface that stops
+// answering is cancelled by main, so a dead renderer cannot keep the mouse.
+const REGION_SELECTOR_LIVENESS_PING_CHANNEL = "region-selector:liveness-ping";
+const REGION_SELECTOR_LIVENESS_PONG_CHANNEL = "region-selector:liveness-pong";
 
 // One opaque epoch per preload execution. The renderer cannot choose or reuse
 // it; main binds it to the current top-level WebFrameMain before admitting a
@@ -665,6 +670,23 @@ const pwrsnapApi = {
    * the user has clicked). Renderer treats these as if the user
    * pressed the key directly.
    */
+  /** Main → selector liveness ping, every second while the selector is on
+   *  screen and on Escape. Answer with `answerSelectorLiveness`. */
+  onSelectorLivenessPing(handler: (payload: { token: string }) => void): () => void {
+    const wrapped = (_event: unknown, payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const token = (payload as { token?: unknown }).token;
+      if (typeof token === "string") handler({ token });
+    };
+    ipcRenderer.on(REGION_SELECTOR_LIVENESS_PING_CHANNEL, wrapped);
+    return () => ipcRenderer.off(REGION_SELECTOR_LIVENESS_PING_CHANNEL, wrapped);
+  },
+  /** The mounted selector's answer: the ping's token and the snapshot URL
+   *  its React tree has rendered. Main ends a session whose visible
+   *  surfaces stop answering. */
+  answerSelectorLiveness(payload: { token: string; screenUrl: string }): void {
+    ipcRenderer.send(REGION_SELECTOR_LIVENESS_PONG_CHANNEL, payload);
+  },
   onSelectorKey(handler: (payload: { key: string }) => void): () => void {
     const wrapped = (_event: unknown, payload: unknown) =>
       handler(payload as { key: string });

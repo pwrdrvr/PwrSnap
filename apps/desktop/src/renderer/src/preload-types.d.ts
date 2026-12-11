@@ -160,6 +160,8 @@ declare global {
           cursor?: { x: number; y: number };
         }) => void
       ): () => void;
+      onSelectorLivenessPing(handler: (payload: { token: string }) => void): () => void;
+      answerSelectorLiveness(payload: { token: string; screenUrl: string }): void;
       onSelectorKey(handler: (payload: { key: string }) => void): () => void;
       onSelectorMode(
         handler: (payload: {

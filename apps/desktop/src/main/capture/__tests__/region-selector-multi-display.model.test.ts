@@ -84,6 +84,8 @@ class FakeWindow {
   show() { this.visible = true; }
   showInactive() { this.visible = true; }
   hide() { this.visible = false; }
+  isVisible() { return this.visible; }
+  setIgnoreMouseEvents() {}
   destroy() { this.visible = false; this.destroyed = true; this.events.get("closed")?.(); }
   loadFile() { return Promise.resolve(); }
   loadURL() { return Promise.resolve(); }

@@ -54,7 +54,9 @@ const h = vi.hoisted(() => ({
   listeners: new Map<string, (event: unknown, payload: unknown) => void>(),
   nextSnapshot: 0,
   scheduler: null as fc.Scheduler | null,
-  focused: null as number | null
+  focused: null as number | null,
+  /** Chooser grants and revokes main has sent: the hand-off's work count. */
+  chooserSent: 0
 }));
 
 type ModeSeen = { screenUrl: string; displayId: number };
@@ -96,6 +98,7 @@ class FakeWindow {
         this.renderer = seedRenderer(payload);
         this.inbox.length = 0;
       } else if (channel === "region-selector:chooser") {
+        h.chooserSent += 1;
         this.inbox.push(payload as FakeWindow["inbox"][number]);
       } else if (channel === "region-selector:peer-picks" && this.renderer !== null) {
         if (payload.screenUrl !== this.mode?.screenUrl) return;
@@ -450,7 +453,7 @@ async function exerciseChooser(
 ): Promise<void> {
   vi.useFakeTimers();
   vi.resetModules();
-  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler, focused: null });
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler, focused: null, chooserSent: 0 });
   h.registry.clear(); h.released.clear(); h.listeners.clear();
   const selector = await import("../region-selector");
   const results: SelectorResult[] = [];
@@ -488,6 +491,12 @@ async function exerciseChooser(
     }
   };
   const deliverOne = (w: FakeWindow): void => {
+    const sentBefore = h.chooserSent;
+    deliver(w);
+    // One delivery costs at most the one grant it unblocks.
+    expect(h.chooserSent - sentBefore, "messages caused by one delivery").toBeLessThanOrEqual(1);
+  };
+  const deliver = (w: FakeWindow): void => {
     const message = w.inbox.shift();
     const r = w.renderer;
     if (message === undefined || r === null || message.screenUrl !== w.mode?.screenUrl) return;
@@ -550,7 +559,21 @@ async function exerciseChooser(
         chosen = live()[0]?.renderer?.choice ? structuredClone(live()[0]!.renderer!.choice) : null;
       } else if (step.kind === "move") {
         const w = at(step.target);
-        if (w !== undefined) pointerOn(w);
+        if (w !== undefined) {
+          // Work budget: the pointer on the display that already holds the
+          // chooser (nothing in flight) costs no hand-off at all, and any
+          // move costs at most one message (a revoke; the grant waits).
+          const settledHolder =
+            w.renderer!.held && w.isFocused() && live().every((o) => o.inbox.length === 0);
+          const before = h.chooserSent;
+          pointerOn(w);
+          // A request can still arrive from the settled holder: the late
+          // copy of one sent before its grant landed. It must cost nothing.
+          if (settledHolder) {
+            h.listeners.get("region-selector:focus")?.(event(w as never), { screenUrl: w.mode!.screenUrl });
+          }
+          expect(h.chooserSent - before, "messages for one pointer move").toBeLessThanOrEqual(settledHolder ? 0 : 1);
+        }
       } else if (step.kind === "pick") {
         const w = at(step.target);
         if (w !== undefined) {
@@ -735,3 +758,23 @@ test("a Snap-only show hands nothing off, however the pointer moves", async () =
     { numRuns: 40 }
   );
 }, 60_000);
+
+test("hand-off work grows with display crossings, never with moves or picks", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  // Scaling probe: n moves and picks on the holder, then n crossings. The
+  // moves and picks cost no chooser messages at any n; each crossing costs
+  // exactly a revoke and a grant.
+  const counts: number[] = [];
+  for (const n of [5, 10, 20]) {
+    const steps: ChooserAction[] = [{ kind: "start" }, { kind: "move", target: 0 }];
+    for (let i = 0; i < n; ++i) {
+      steps.push({ kind: "move", target: 0 }, { kind: "pick", target: 0, id: i % 2 === 0 ? 3 : 4 });
+    }
+    for (let i = 0; i < n; ++i) {
+      steps.push({ kind: "move", target: (i + 1) % 2 }, { kind: "deliver", target: i % 2 }, { kind: "deliver", target: (i + 1) % 2 });
+    }
+    await exerciseChooser(fc.schedulerFor([1, 2]), steps);
+    counts.push(h.chooserSent);
+  }
+  expect(counts).toEqual([10, 20, 40]);
+}, 30_000);

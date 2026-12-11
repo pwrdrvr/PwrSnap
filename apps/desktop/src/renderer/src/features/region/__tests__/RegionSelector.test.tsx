@@ -3972,6 +3972,32 @@ describe("multi-display chooser hand-off", () => {
     expect(document.body.dataset.pickCount).toBe("1");
   });
 
+  test("pointer moves cost the holder no requests, and a non-holder one per throttle window", async () => {
+    // Scaling probe: n, 2n, 4n moves in one burst. A focused holder sends
+    // nothing at any n; a display without the chooser sends one request per
+    // 200 ms window however many moves land in it.
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    // One burst is one instant: the count must not depend on how fast the
+    // runner dispatches the moves.
+    const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    for (const held of [true, false]) {
+      const counts: number[] = [];
+      for (const n of [50, 100, 200]) {
+        requestSelectorFocus.mockReset();
+        await mountScene({ ...CHOOSER_SEED, ...(held ? {} : { chooserHeld: false }) });
+        for (let i = 0; i < n; ++i) await mouseMove(10 + (i % 300), 20);
+        counts.push(requestSelectorFocus.mock.calls.length);
+        await act(async () => {
+          root?.unmount();
+        });
+        container?.remove();
+      }
+      expect(counts).toEqual(held ? [0, 0, 0] : [1, 1, 1]);
+    }
+    hasFocus.mockRestore();
+    now.mockRestore();
+  });
+
   test("a revoke for an earlier show is ignored, and a new show starts holding", async () => {
     await mountScene(CHOOSER_SEED);
     await act(async () => {

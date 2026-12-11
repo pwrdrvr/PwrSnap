@@ -8,17 +8,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   EVENT_CHANNELS,
-  FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS,
   type CaptureEnrichment,
   type CaptureRecord,
-  type FloatOverOverflowChoice,
   type Settings,
   type VideoRange
 } from "@pwrsnap/shared";
 import { FloatOver } from "../FloatOver";
 import { FloatOverDockPeek } from "../FloatOverDockPeek";
 import { FloatOverHost } from "../FloatOverHost";
-import { DOCK_TUCK_COUNTDOWN_MS, FIRST_RUN_GRACE_MS } from "../float-over-dock-model";
+import {
+  DOCK_RECENT_LIMIT,
+  DOCK_TUCK_COUNTDOWN_MS,
+  FIRST_RUN_GRACE_MS
+} from "../float-over-dock-model";
 import { PEEK_INTENT_MS } from "../float-over-dock-peek";
 
 beforeAll(() => {
@@ -134,7 +136,6 @@ function installHostApi(options: {
   byId?: (id: string) => CaptureRecord | null | Promise<CaptureRecord | null>;
   library?: CaptureRecord[];
   pageSize?: number;
-  overflowChoice?: FloatOverOverflowChoice;
 } = {}): HostApi {
   const subscribers = new Map<string, Set<EventHandler>>();
   const library: CaptureRecord[] = options.library ?? [];
@@ -144,16 +145,6 @@ function installHostApi(options: {
         return { ok: true, value: { dock: options.dock ?? true } };
       case "float-over:tuck":
         return { ok: true, value: { docked: options.dock ?? true } };
-      case "float-over:overflowMenu":
-        // Main refuses a list past the shared cap (float-over-handlers.ts);
-        // the mock must too, or a renderer that oversends looks fine here.
-        if ((req.items as unknown[]).length > FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS) {
-          return {
-            ok: false,
-            error: { kind: "validation", code: "invalid_request", message: "too many" }
-          };
-        }
-        return { ok: true, value: { choice: options.overflowChoice ?? null } };
       case "settings:read":
         return { ok: true, value: options.settings ?? settings };
       case "settings:refreshCodexDiscovery":
@@ -620,7 +611,7 @@ describe("FloatOverHost dock", () => {
     expect(api.calls("float-over:dismiss")).toEqual([]);
   });
 
-  test("explicitly dismissing a failed toast clears it", async () => {
+  test("dismissing a failed toast closes it onto the dock, still marked failed", async () => {
     const api = installHostApi({ settings: offlineSettings });
     const el = await mountHost();
     await showSnap(api, "cap_1", "failed");
@@ -628,8 +619,10 @@ describe("FloatOverHost dock", () => {
       el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click();
     });
     await advance(300);
-    expect(api.calls("float-over:dismiss")).toEqual([{}]);
-    expect(api.calls("float-over:tuck")).toEqual([]);
+    expect(api.calls("float-over:dismiss")).toEqual([]);
+    expect(api.calls("float-over:tuck")).toEqual([{}]);
+    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
+    expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("failed");
   });
 
   test("opening a saved failure outside the catalog keeps it available without retrying", async () => {
@@ -728,27 +721,6 @@ describe("FloatOverHost dock", () => {
     expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("reading");
   });
 
-  test("Clear finished removes expired no-run snaps while keeping actual queued and running runs", async () => {
-    vi.setSystemTime(new Date("2026-09-27T10:00:00.000Z"));
-    const api = installHostApi({ overflowChoice: { kind: "clear-finished" } });
-    const el = await mountHost();
-    for (const id of ["no_run_1", "no_run_2", "no_run_3", "no_run_4"]) {
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-loaded", captureId: id, record: record(id) });
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
-    }
-    await showSnap(api, "queued", "queued");
-    await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
-    await showSnap(api, "running", "running");
-    await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
-    await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
-    await advance(FIRST_RUN_GRACE_MS);
-
-    await press(el.querySelector(".fod-more")!);
-    expect(api.calls("float-over:overflowMenu").at(-1)).toMatchObject({ canClearFinished: true });
-    expect(Array.from(el.querySelectorAll(".fod-tab"), (tab) => tab.getAttribute("data-status")))
-      .toEqual(["reading", "waiting"]);
-  });
-
   test("a snap still being read tucks to the dock, and opens from it", async () => {
     const api = installHostApi();
     const el = await mountHost();
@@ -791,8 +763,7 @@ describe("FloatOverHost dock", () => {
 
     await push(api, EVENT_CHANNELS.aiRunUpdated, { enrichment: enrichment("cap_1", "completed") });
     expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("ready");
-    // No ⋮ tab until there are more snaps than tabs: a finished snap
-    // leaves by being opened, or by "Clear finished" in that list.
+    // No ⋮ tab until there are more snaps than tabs.
     expect(el.querySelector(".fod-more")).toBeNull();
     // Nothing on a tab counts time.
     expect(el.querySelector(".fod-tab")?.textContent).toBe("");
@@ -814,8 +785,8 @@ describe("FloatOverHost dock", () => {
     expect(items.map((item) => item.classList.contains("is-current"))).toEqual([true, false]);
     expect(api.resize.mock.calls.at(-1)?.[0]).toMatchObject({ mode: "toast" });
 
-    // X on the second toast: the first is still waiting, so the window
-    // becomes the dock rather than going away.
+    // X on the second toast: the window becomes the dock rather than
+    // going away, and both snaps are on it.
     const dismiss = el.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]');
     await act(async () => {
       dismiss?.click();
@@ -825,11 +796,8 @@ describe("FloatOverHost dock", () => {
     expect(api.calls("float-over:dismiss")).toEqual([]);
 
     await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
-    // The dismissed snap is gone; the one still being read waits.
-    expect(Array.from(el.querySelectorAll(".fod-tab")).map((tab) => tab.getAttribute("aria-label"))).toEqual([
-      expect.stringContaining("Toaster snap")
-    ]);
-    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+    // The dock is the newest snaps: the dismissed one is still on it.
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
   });
 
   test("leaving the native window through the rail releases its countdown pause", async () => {
@@ -1046,50 +1014,35 @@ describe("FloatOverHost dock", () => {
     expect(el.querySelector(".fod-tab")?.getAttribute("data-status")).toBe("ready");
   });
 
-  test("snaps past three fold into the overflow menu", async () => {
+  test("snaps past three fold behind ⋮ +N, which opens the newest of them on the toast", async () => {
     const api = installHostApi();
     const el = await mountHost();
-    for (const id of ["s1", "s2", "s3", "s4"]) {
-      await showSnap(api, id, "running");
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
+    // Older than s5, which showSnap captures at 10:00:00.
+    for (const [i, id] of ["s1", "s2", "s3", "s4"].entries()) {
+      api.library.push(record(id, `2026-09-27T09:59:5${i}.000Z`));
     }
+    await showSnap(api, "s5", "running");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
     await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
     expect(el.querySelectorAll(".fod-tab")).toHaveLength(3);
 
     const more = el.querySelector(".fod-more");
-    expect(more?.textContent).toContain("+1");
+    expect(more?.textContent).toContain("+2");
     await press(more!);
-    expect(api.calls("float-over:overflowMenu")).toEqual([
-      {
-        items: [{ captureId: "s1", label: expect.stringContaining("reading") }],
-        canClearFinished: false,
-        moreCount: 0
-      }
-    ]);
+    expect(api.calls("float-over:open")).toEqual([{ captureId: "s2" }]);
   });
 
-  test("a dock past the menu's cap still opens the menu, and the rest go to the Library", async () => {
-    const api = installHostApi({ overflowChoice: { kind: "library" } });
+  test("the dock offers the newest twenty snaps, however many the Library holds", async () => {
+    const api = installHostApi();
     const el = await mountHost();
-    const total = 3 + FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS + 11;
-    for (let i = 0; i < total; i += 1) {
-      await showSnap(api, `s${i}`, "running");
-      await push(api, EVENT_CHANNELS.floatOverState, { kind: "show-idle" });
+    for (let i = 0; i < 30; i += 1) {
+      api.library.push(record(`s${i}`, new Date(Date.UTC(2026, 8, 27, 9, 0, i)).toISOString()));
     }
+    await showSnap(api, "s30", "completed");
+    await advance(DOCK_TUCK_COUNTDOWN_MS + 500);
     await push(api, EVENT_CHANNELS.floatOverState, { kind: "tucked", side: "right" });
-
-    const more = el.querySelector(".fod-more");
-    expect(more?.textContent).toContain(`+${total - 3}`);
-    await press(more!);
-
-    const request = api.calls("float-over:overflowMenu").at(-1) as {
-      items: { captureId: string }[];
-      moreCount: number;
-    };
-    expect(request.items).toHaveLength(FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS);
-    expect(request.items[0]?.captureId).toBe(`s${total - 4}`);
-    expect(request.moreCount).toBe(11);
-    expect(api.calls("library:focus")).toEqual([{}]);
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(3);
+    expect(el.querySelector(".fod-more")?.textContent).toContain(`+${DOCK_RECENT_LIMIT - 3}`);
   });
 });
 
@@ -1276,7 +1229,7 @@ describe("FloatOverHost dock peek", () => {
     expect(sizes[1]!.textContent).toBe("Copied");
   });
 
-  test("Open full size hands the snap to the Library and takes it off the dock", async () => {
+  test("Open full size hands the snap to the Library and leaves it on the dock", async () => {
     const { api, el } = await dockWithTwoSnaps();
     await hover(tab(el, 0));
     await advance(PEEK_INTENT_MS + 10);
@@ -1286,7 +1239,7 @@ describe("FloatOverHost dock peek", () => {
     await flush();
     expect(api.calls("library:openInLibrary")).toEqual([{ captureId: "cap_2" }]);
     expect(peek(el)).toBeNull();
-    expect(el.querySelectorAll(".fod-tab")).toHaveLength(1);
+    expect(el.querySelectorAll(".fod-tab")).toHaveLength(2);
   });
 
   test("Trash takes two clicks, then moves the snap to Trash and off the dock", async () => {

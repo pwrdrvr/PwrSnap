@@ -5626,26 +5626,9 @@ export type Commands = {
    * the user is about to look at.
    */
   "float-over:tuck": { req: { markOnly?: boolean }; res: { docked: boolean } };
-  /** Open the toast on a snap picked from the dock, its rail, or the
-   *  overflow menu. Arms the copy shortcuts for that snap. */
+  /** Open the toast on a snap picked from the dock or its rail. Arms the
+   *  copy shortcuts for that snap. */
   "float-over:open": { req: { captureId: string }; res: void };
-  /**
-   * Pop the dock's overflow list (the snaps past the visible cap) as a
-   * native menu at the pointer. Resolves with the pick, or null when the
-   * menu closed without one.
-   */
-  "float-over:overflowMenu": {
-    req: {
-      /** At most {@link FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS}; main refuses more. */
-      items: FloatOverOverflowItem[];
-      canClearFinished: boolean;
-      /** Waiting snaps past `items` that the menu cannot list. The menu
-       *  says how many and offers the Library instead. */
-      moreCount?: number;
-    };
-    res: { choice: FloatOverOverflowChoice };
-  };
-
   // ---- recording (Phase 5 — Fast Video Capture, issue #64) ----
   /**
    * Resolve operational recording readiness plus presentation-safe permission
@@ -6746,22 +6729,3 @@ export type Res<C extends CommandName> = Commands[C]["res"];
 /** Which screen edge the float-over's tab dock hugs. */
 export type FloatOverDockSide = "left" | "right";
 
-/** The most rows the dock's overflow menu lists. The renderer sends at
- *  most this many and main refuses a longer list, so both sides read it
- *  from here: when they disagreed, a dock past the cap sent every snap,
- *  main refused it, and the ⋮ +N tab silently did nothing. */
-export const FLOAT_OVER_OVERFLOW_MENU_MAX_ITEMS = 50;
-
-/** One row of the dock's overflow menu (the snaps past the visible cap). */
-export type FloatOverOverflowItem = {
-  captureId: string;
-  label: string;
-};
-
-/** What the user picked from the dock's overflow menu, if anything. */
-export type FloatOverOverflowChoice =
-  | { kind: "open"; captureId: string }
-  | { kind: "clear-finished" }
-  /** "N more in the Library…": the snaps past the menu's own cap. */
-  | { kind: "library" }
-  | null;

@@ -30,7 +30,7 @@
 // reveals the already-painted toast — no post-hoc show race with
 // previous-app activation.
 
-import { BrowserWindow, globalShortcut, ipcMain, Menu, screen } from "electron";
+import { BrowserWindow, globalShortcut, ipcMain, screen } from "electron";
 import {
   EVENT_CHANNELS,
   FLOAT_OVER_ANCHOR_MARGIN_DIP,
@@ -40,8 +40,6 @@ import {
   IMAGE_PRESET_COPY_VERB,
   type FloatOverDockSide,
   type FloatOverEvent,
-  type FloatOverOverflowChoice,
-  type FloatOverOverflowItem,
   type RenderPreset
 } from "@pwrsnap/shared";
 import { bus } from "./command-bus";
@@ -130,9 +128,6 @@ let recentSidebarVisible = true;
 function dockParked(): boolean {
   return recordingOwnsScreen || !recentSidebarVisible;
 }
-/** Whether the window is currently excluded from screen capture. A new
- *  window starts capturable. */
-let dockContentProtected = false;
 /** On screen and taking the mouse (not parked). The renderer may only
  *  turn click-through on while this holds. */
 let takingMouse = false;
@@ -238,7 +233,6 @@ function resetFloatOverRuntimeState(): void {
   layoutPending = null;
   windowShape = "toast";
   dockDrag = null;
-  dockContentProtected = false;
   takingMouse = false;
   passThrough = false;
   stopPassThroughWatch();
@@ -1337,7 +1331,6 @@ export function setFloatOverState(event: FloatOverEvent): void {
     case "show-idle": {
       const window = getOrCreate();
       state = { kind: "idle" };
-      setDockContentProtection(window, false);
       // Anchor BEFORE restoring opacity — the window may currently be
       // parked at (PARK_X, PARK_Y) from a previous dismiss; moving it
       // first while still at opacity 0 avoids a one-frame flash.
@@ -1349,7 +1342,6 @@ export function setFloatOverState(event: FloatOverEvent): void {
     case "show-loaded": {
       const window = getOrCreate();
       state = { kind: "loaded", captureId: event.captureId };
-      setDockContentProtection(window, false);
       prepareToastWindow(window);
       armCopyShortcuts(event.captureId);
       break;
@@ -1433,23 +1425,6 @@ function broadcastState(event: FloatOverEvent): void {
 }
 
 /**
- * Keep the dock out of every screen capture — ours and anyone else's.
- * The dock lingers for as long as a slow model reads, which is exactly
- * when the user is taking more snaps, and a tab on the screen edge is
- * the kind of thing that ends up baked into a full-screen capture.
- * macOS: `NSWindow.sharingType = .none`; Windows 10 2004+:
- * `WDA_EXCLUDEFROMCAPTURE`. Linux has no equivalent — the chrome hide
- * before a snapshot is all there is there. The toast itself stays
- * capturable, as it always was.
- */
-function setDockContentProtection(window: BrowserWindow, on: boolean): void {
-  if (on === dockContentProtected) return;
-  dockContentProtected = on;
-  if (process.platform !== "darwin" && process.platform !== "win32") return;
-  window.setContentProtection(on);
-}
-
-/**
  * Show the dock. The window changes shape, so it is parked until the
  * renderer has drawn the tabs and posted their size (`applyDockLayout`
  * places and shows it). While a recording owns the screen, or the user has
@@ -1460,7 +1435,6 @@ function enterTucked(window: BrowserWindow): void {
   const wasTucked = state.kind === "tucked";
   docked = true;
   disarmCopyShortcuts();
-  setDockContentProtection(window, true);
   if (dockParked()) {
     state = { kind: "hidden" };
     layoutPending = null;
@@ -1545,60 +1519,6 @@ export function openFloatOverCapture(captureId: string): void {
 /** `float-over:capabilities` — see `tuckFloatOver`. */
 export function floatOverCapabilities(): { dock: boolean } {
   return { dock: windowPlacementIsOurs() };
-}
-
-/**
- * `float-over:overflowMenu` — the snaps past the dock's visible cap, as a
- * native menu at the pointer. Native because it has to extend past the
- * dock's window (which is as narrow as the tabs, since transparent
- * pixels still take clicks) and because a native menu brings its own
- * keyboard handling and dismissal.
- *
- * `callback` is not ordered against an item's `click` on every
- * platform, so a pick resolves at once and a close without one resolves
- * a beat later — whichever comes first wins.
- */
-export function popFloatOverOverflowMenu(
-  items: readonly FloatOverOverflowItem[],
-  canClearFinished: boolean,
-  moreCount = 0
-): Promise<FloatOverOverflowChoice> {
-  return new Promise((resolve) => {
-    if (singleton === null || singleton.isDestroyed()) {
-      resolve(null);
-      return;
-    }
-    let settled = false;
-    const settle = (choice: FloatOverOverflowChoice): void => {
-      if (settled) return;
-      settled = true;
-      resolve(choice);
-    };
-    const template: Electron.MenuItemConstructorOptions[] = items.map((item) => ({
-      label: item.label,
-      click: () => settle({ kind: "open", captureId: item.captureId })
-    }));
-    if (moreCount > 0) {
-      template.push({
-        label: `${moreCount.toLocaleString()} more in the Library…`,
-        click: () => settle({ kind: "library" })
-      });
-    }
-    if (canClearFinished) {
-      if (template.length > 0) template.push({ type: "separator" });
-      template.push({ label: "Clear finished", click: () => settle({ kind: "clear-finished" }) });
-    }
-    if (template.length === 0) {
-      settle(null);
-      return;
-    }
-    Menu.buildFromTemplate(template).popup({
-      window: singleton,
-      callback: () => {
-        setTimeout(() => settle(null), 100);
-      }
-    });
-  });
 }
 
 /** Snapshot of the current state. Used by tests + the cancel path. */

@@ -55,23 +55,40 @@ effect after the first render, and nothing bounds how long that takes.
 Measurements, the two failure timelines, and the probe:
 [docs/solutions/2026-09-26-float-over-first-state-lost.md](../../docs/solutions/2026-09-26-float-over-first-state-lost.md).
 
-## The float-over dock is the toast's own window, and it never lands in a capture
+## The float-over dock is the toast's own window and shows the newest snaps in the Library; PwrSnap's own captures park it
 
-**When a toast's countdown ends, the snap stays in tabs on the screen edge,
-regardless of whether AI is off, running, completed, or failed. The dock is the SAME
-BrowserWindow as the toast, reshaped. It is placed inside the work area,
-excluded from screen capture, and hidden for every snapshot and every
-recording.** Owners: `enterTucked` / `applyDockLayout` /
-`releaseFloatOverDock` in [float-over.ts](../../apps/desktop/src/main/float-over.ts)
-(where the dock is and whether it shows), and the queue in
-[FloatOverHost.tsx](../../apps/desktop/src/renderer/src/features/float-over/FloatOverHost.tsx)
-with its rules in
+**The dock is the newest `DOCK_RECENT_LIMIT` (20) snaps in the Library,
+newest first: three tabs, the rest behind ⋮ +N. However a toast closes
+(countdown, Tuck, copy-and-leave, Dismiss, Open, a new capture), the
+window becomes the dock whenever the Library has a snap. The dock is the
+SAME BrowserWindow as the toast, reshaped. It is placed inside the work
+area and parked for every PwrSnap snapshot and every recording. Other
+apps' screen captures may show it.** Owners: `enterTucked` /
+`applyDockLayout` / `releaseFloatOverDock` in
+[float-over.ts](../../apps/desktop/src/main/float-over.ts) (where the dock
+is and whether it shows), and `recentDockItems` in
 [float-over-dock-model.ts](../../apps/desktop/src/renderer/src/features/float-over/float-over-dock-model.ts)
-(which snaps wait). The renderer owns the list because only it knows each
-snap's enrichment status. Pinned by
-[float-over-dock.test.ts](../../apps/desktop/src/main/__tests__/float-over-dock.test.ts)
+over the catalog in
+[FloatOverHost.tsx](../../apps/desktop/src/renderer/src/features/float-over/FloatOverHost.tsx)
+(what is on it). Pinned by
+[float-over-dock.test.ts](../../apps/desktop/src/main/__tests__/float-over-dock.test.ts),
+[FloatOverDock.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverDock.test.tsx)
 and
-[FloatOverDock.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverDock.test.tsx).
+[FloatOverHost-dock-membership.model.test.tsx](../../apps/desktop/src/renderer/src/features/float-over/__tests__/FloatOverHost-dock-membership.model.test.tsx),
+a model of captures, AI updates, copies, the toast's buttons and dock
+clicks whose oracle is the Library's own order.
+
+- **Nothing but the Library decides what is on the dock.** The dock used
+  to be a list the toasts handed snaps to, with rules for which closes
+  kept a snap (a countdown did, Dismiss and Open did not) and no memory
+  across a relaunch. Users could not predict it, and the ⋮ +N count grew
+  only while the app ran. Do not bring back per-close membership. A snap
+  leaves the dock when it leaves the Library (Trash, Discard) or when
+  newer captures push it past the limit; Trash takes it off at once,
+  without waiting for the captures-changed broadcast.
+- **⋮ +N opens the toast on the newest snap behind the tabs.** The rail
+  beside the toast scrolls through the rest of the Library. There is no
+  overflow menu.
 
 - **A shape change parks the window until the renderer draws the new
   shape.** Every layout post carries `mode: "toast" | "dock"`, main drops a
@@ -183,10 +200,12 @@ and
   window placed outside it (see "macOS MOVES a window placed outside the
   work area"). The tabs only look like they run off the screen, because
   the window's own edge clips them.
-- **Never in a capture.** While tucked, the window is content-protected on
-  macOS and Windows. The chrome-hide `cancel` before every snapshot parks
-  it on every platform, which is the only protection on Linux. A
-  recording parks it for the whole take (`subscribeToRecordingState`).
+- **Never in a PwrSnap capture; visible to everyone else's.** The
+  chrome-hide `cancel` before every snapshot parks it on every platform,
+  and a recording parks it for the whole take
+  (`subscribeToRecordingState`). It is NOT content-protected: it used to
+  be, and that made it impossible to screenshot the dock to report a
+  problem with it.
 - **Only a cancel that ENDS a capture session brings the dock back.** That
   is a cancel from `idle` or `hidden`. The same event from `loaded` or
   `tucked` is the chrome hide before a snapshot, and must only park.
@@ -200,20 +219,20 @@ and
   that snaps are waiting without touching the screen. A plain tuck that
   lands after the new capture's `show-loaded` would collapse the toast the
   user is about to look at.
-- **The rail is the recent-snaps catalog, not the dock's list.** It pages
+- **The rail and the dock read the same catalog.** It pages
   `library:list` newest first, keeps itself current from the
-  captures-changed broadcast, and scrolls past the toast's height. Opening
-  a snap from it never removes or reorders anything: the order is capture
-  time. The dock's glyphs sit on the snaps that are waiting; everything
-  else is a plain thumbnail with its age. Ages count from `captured_at`,
-  never from when a snap joined the dock.
-- **Dock membership does not depend on enrichment status.** Timeout or
-  replacement by another capture keeps the snap; opening it does not
-  remove it. Explicit dismissal, discard, Library handoff, deletion, or
-  "Clear finished" removes it. A failed run shows `!`; a completed run
-  shows `✓`. A snap with no expected AI run has no AI glyph.
-  Re-read an active image on capture-change broadcasts too: deletion
-  closes its toast before it can be retained on the dock.
+  captures-changed broadcast, and scrolls past the toast's height. The
+  toast's own snap joins it as soon as the first page lands, even if the
+  page was read before the capture was saved. Opening a snap from either
+  never removes or reorders anything: the order is capture time. Ages
+  count from `captured_at`.
+- **AI glyphs come from the snaps this session's toasts tracked.** The
+  host keeps a status list of the snaps its toasts showed (`retainSnap`),
+  only to lay their glyphs over the tabs: `!` failed, `✓` completed while
+  waiting, a ring while the model reads. A snap nobody tracked this
+  session (older, or from before a relaunch) has no glyph. Re-read an
+  active image on capture-change broadcasts too: a deletion closes its
+  toast and takes it off the catalog.
 - **`recording.showRecentCaptureSidebar` decides whether the dock is SEEN,
   never what is on it.** Off parks the window through the same
   `dockParked()` gate a recording uses (`setFloatOverRecentSidebarVisible`
@@ -221,7 +240,7 @@ and
   renderer still retains, tucks and shows status glyphs exactly as with it
   on, and main never sends `dismiss` for it, so turning it back on shows
   the same tabs. Do not implement "off" as a dismiss or as a renderer-side
-  skip of `retainSnap`: either one makes the switch delete dock state. The
+  skip of `retainSnap`: either one makes the switch lose the glyphs. The
   only renderer change is that the toast drops its Tuck button, which
   would send the snap somewhere invisible. The countdown is unchanged.
 - **"No run yet" means "not yet" only for a snap just taken**
@@ -229,11 +248,7 @@ and
   keeps an older snap or one with AI off from showing a waiting glyph
   or being counted as in-flight. A real queued/running run still wins.
   Expire that expectation after `FIRST_RUN_GRACE_MS` when no run arrives,
-  so a skipped enrichment becomes a plain tab eligible for "Clear finished".
-- **A snap's fate is decided once, at the close the host caused.**
-  `settledRef` stops main's echo of that close from deciding again. By
-  then the model may have answered. A snap that has been on the dock
-  stays, ✓ and all, until explicitly dismissed or cleared.
+  so a skipped enrichment becomes a plain tab.
 - **No dock where placement is not ours** (`windowPlacementIsOurs()`,
   native Wayland). `float-over:capabilities` says so. The toast then holds
   the corner while the model reads, as it did before the dock existed.

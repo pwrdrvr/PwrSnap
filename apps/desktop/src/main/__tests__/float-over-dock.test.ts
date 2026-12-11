@@ -541,15 +541,18 @@ describe("float-over dock", () => {
     expect(onScreen(window)).toBe(false);
     postLayout({ width: 18, height: 174, mode: "dock" });
     expect(onScreen(window)).toBe(true);
-    expect(window.setContentProtection).toHaveBeenLastCalledWith(true);
   });
 
-  it("keeps the dock out of screen captures, and the toast in them", () => {
+  // Other apps' screenshots and recordings may show the dock: the user
+  // has to be able to capture it to show someone. PwrSnap's own captures
+  // still park it first (the chrome hide), and a recording parks it for
+  // the whole take.
+  it("never hides the dock or the toast from other apps' screen captures", () => {
     const window = showDock();
-    expect(window.setContentProtection).toHaveBeenLastCalledWith(true);
-
     setFloatOverState({ kind: "show-loaded", captureId: "cap_2" });
-    expect(window.setContentProtection).toHaveBeenLastCalledWith(false);
+    tuckFloatOver();
+    postLayout({ width: 18, height: 174, mode: "dock" });
+    expect(window.setContentProtection).not.toHaveBeenCalledWith(true);
   });
 
   it("lets clicks fall through the see-through parts of an on-screen window", () => {

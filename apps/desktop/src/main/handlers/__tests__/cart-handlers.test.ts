@@ -3,6 +3,10 @@
 // broadcast firing, commit orchestration), not the persistence layer
 // (covered by cart-store.test.ts / sizzle-store.test.ts).
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CartStore } from "../../cart/cart-store";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { DraftCart, SizzleProject, SizzleScene } from "@pwrsnap/shared";
 
@@ -41,8 +45,16 @@ vi.mock("../../command-bus", () => ({
   }
 }));
 
+let realCart: CartStore | undefined;
 vi.mock("../../cart/cart-store", () => ({
-  getCartStore: () => mocks.cart
+  getCartStore: () => realCart ?? {
+    ...mocks.cart,
+    consume: async (save: (draft: DraftCart) => Promise<SizzleProject>) => {
+      const draft = await mocks.cart.get();
+      if (draft.captureIds.length === 0) return null;
+      return { saved: await save(draft), cart: await mocks.cart.clear() };
+    }
+  }
 }));
 
 vi.mock("../../sizzle/sizzle-store", () => ({
@@ -188,6 +200,45 @@ describe("cart:clear", () => {
     expect(mocks.send).toHaveBeenCalled();
   });
 });
+
+test.each(["cart:commitToNewProject", "cart:commitToExisting"])(
+  "%s preserves a toggle submitted during the project write",
+  async (verb) => {
+    const { CartStore } = await vi.importActual<typeof import("../../cart/cart-store")>("../../cart/cart-store");
+    const dir = await mkdtemp(join(tmpdir(), "cart-commit-"));
+    const filePath = join(dir, "cart.json");
+    let started!: () => void;
+    let finish!: () => void;
+    const entered = new Promise<void>((resolve) => { started = resolve; });
+    const release = new Promise<void>((resolve) => { finish = resolve; });
+    try {
+      const cart = new CartStore({ filePath });
+      realCart = cart;
+      await cart.toggle("a");
+      const project = makeProject();
+      mocks.sizzle.create.mockResolvedValue(project);
+      mocks.sizzle.get.mockResolvedValue(project);
+      mocks.sizzle.list.mockResolvedValue([project]);
+      mocks.sizzle.update.mockImplementation(async (_id, patch) => {
+        started();
+        await release;
+        return { ...project, ...patch };
+      });
+      const commit = await load(verb);
+      const pending = commit(verb === "cart:commitToExisting" ? { projectId: project.id } : {});
+      await entered;
+      const addition = cart.toggle("b");
+      finish();
+      const [result] = await Promise.all([pending, addition]);
+      expect(result).toMatchObject({ ok: true, value: { scenes: [{ captureId: "a" }] } });
+      expect((await new CartStore({ filePath }).get()).captureIds).toEqual(["b"]);
+    } finally {
+      finish();
+      realCart = undefined;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+);
 
 describe("cart:commitToNewProject", () => {
   test("rejects an empty cart", async () => {

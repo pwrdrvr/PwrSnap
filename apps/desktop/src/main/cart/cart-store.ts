@@ -102,6 +102,20 @@ export class CartStore {
     });
   }
 
+  /** Keep the snapshot, project write and clear in one queue slot. A toggle
+   * submitted during the write belongs to the next draft. The callback must
+   * only use the project store, never re-enter the cart queue. */
+  async consume<T>(save: (draft: DraftCart) => Promise<T>): Promise<{ saved: T; cart: DraftCart } | null> {
+    return this.serialize(async () => {
+      const blob = await this.readBlob();
+      if (blob.cart.captureIds.length === 0) return null;
+      const saved = await save(blob.cart);
+      blob.cart = { ...emptyCart(), createdAt: blob.cart.createdAt };
+      await this.writeBlob(blob);
+      return { saved, cart: clone(blob.cart) };
+    });
+  }
+
   /** Empty the cart back to a fresh draft. Resets the name + clears
    *  ids; keeps `createdAt` so "when did I start this cart" survives
    *  a clear-and-refill, but bumps `modifiedAt`. */

@@ -52,6 +52,14 @@ import {
 } from "./screen-snapshot";
 import { isExtentRect, MAX_SELECTOR_EXTENTS } from "./extent-mask";
 import {
+  chooserReleased,
+  claimChooser,
+  newChooserHandoff,
+  parseChooserState,
+  type ChooserHandoff,
+  type ChooserMessage
+} from "./selector-chooser";
+import {
   mergeSessionPicks,
   planSessionCommit,
   sessionPickFromRenderer,
@@ -114,10 +122,11 @@ type SelectorInvocation = {
  * monitors make one capture.
  *
  * The display under the cursor is the PRIMARY: it owns the latency
- * trace, the keyboard, the float-over pre-show and the Snap/Record
- * chooser, exactly as the lone selector always did. Every other display
- * gets a SECONDARY surface: its own frozen snapshot and window list, a
- * snap-only HUD, and no focus until the user clicks it.
+ * trace and the float-over pre-show, and starts with the keyboard and the
+ * Snap / Burst / Record chooser. Every other display gets a SECONDARY
+ * surface: its own frozen snapshot and window list, shown inactive. The
+ * keyboard and the chooser then follow the pointer to whichever display
+ * the user works on (`chooser`, and see selector-chooser.ts).
  *
  * Picks live in each renderer (that is where the hit-testing and the
  * pick set's whole interaction model are); each renderer reports its set
@@ -137,6 +146,10 @@ type MultiDisplaySession = {
   /** The primary surface's snapshot URL, for addressing it after its
    *  snapshot has been handed to a consumer. */
   primaryScreenUrl: string | null;
+  /** Which display's selector holds the chooser, and any hand-off in
+   *  flight. Null when this show offers no chooser: there is nothing to
+   *  hand off, and every display is seeded as holding (a Snap-only show). */
+  chooser: ChooserHandoff | null;
   /** The window list, normalized to Electron DIPs, once it arrives —
    *  secondaries prepare their own candidate list from it. */
   windowList: {
@@ -819,6 +832,14 @@ const SELECTOR_FOCUS_CHANNEL = "region-selector:focus";
 // tree has rendered. A surface that stops answering ends the session.
 const SELECTOR_LIVENESS_PING_CHANNEL = "region-selector:liveness-ping";
 const SELECTOR_LIVENESS_PONG_CHANNEL = "region-selector:liveness-pong";
+// Multi-display only. Main → renderer: this display's selector now holds
+// the Snap / Burst / Record chooser (with the choices the last holder
+// released), or must give it up. Never the per-show mode signal: that one
+// resets the renderer's picks, rect and interaction.
+const SELECTOR_CHOOSER_CHANNEL = "region-selector:chooser";
+// Renderer → main: the answer to a revoke, sent once the renderer has let
+// its microphone and camera go, carrying the choices to hand on.
+const SELECTOR_CHOOSER_RELEASED_CHANNEL = "region-selector:chooser-released";
 
 /** How long to wait for the renderer's "snapshot painted" ack before
  *  showing the selector anyway. Decode of a full-screen PNG is well
@@ -1242,9 +1263,49 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
           : surface.secondary.screenUrl;
       if (screenUrl !== expectedUrl) return;
       if (surface.secondary !== null && !surface.secondary.visible) return;
+      // The chooser goes where the keyboard goes: the display the user is
+      // working on. A renderer asks while either one is elsewhere.
+      if (invocation.multi.chooser !== null) {
+        sendChooserMessages(
+          invocation,
+          claimChooser(invocation.multi.chooser, surface.displayId, (id) =>
+            visibleSurfaces(invocation).some((s) => s.displayId === id)
+          )
+        );
+      }
       if (surface.window.isFocused()) return;
       surface.window.focus();
       surface.window.webContents.focus();
+    });
+    ipcMain.on(SELECTOR_CHOOSER_RELEASED_CHANNEL, (event, payload: unknown) => {
+      const invocation = activeInvocation;
+      if (invocation === null || invocation.phase !== "selecting" || invocation.multi === null) {
+        return;
+      }
+      const surface = surfaceForSender(invocation, event.sender.id);
+      if (surface === null || !isTopLevelSelectorFrame(event)) return;
+      if (typeof payload !== "object" || payload === null) return;
+      const report = payload as { screenUrl?: unknown; state?: unknown };
+      const expectedUrl =
+        surface.secondary === null
+          ? invocation.multi.primaryScreenUrl
+          : surface.secondary.screenUrl;
+      if (report.screenUrl !== expectedUrl) return;
+      if (invocation.multi.chooser === null) return;
+      // A malformed report still RELEASES: the renderer has let its media
+      // go either way, and refusing the release would leave no display
+      // holding the chooser for the rest of the session. Only the choices
+      // it carried are dropped; the next holder keeps the last good ones.
+      const state = parseChooserState(report.state);
+      if (state === null) {
+        log.warn("selector chooser release carried malformed state; handing on without it", {
+          displayId: surface.displayId
+        });
+      }
+      sendChooserMessages(
+        invocation,
+        chooserReleased(invocation.multi.chooser, surface.displayId, state)
+      );
     });
     ipcMain.on(SELECTOR_PICKS_CHANNEL, (event, payload: unknown) => {
       const invocation = activeInvocation;
@@ -1500,6 +1561,12 @@ async function prepareRegion(
       outputMode: "windows",
       reportedOutputMode: new Map(),
       primaryScreenUrl: null,
+      // Only a show whose policy offers Record has a chooser to hand off
+      // (the renderer reads an omitted policy as "snap").
+      chooser:
+        quickCaptureAction !== undefined && quickCaptureAction !== "snap"
+          ? newChooserHandoff(targetDisplay.id)
+          : null,
       windowList: null
     };
   }
@@ -1841,14 +1908,23 @@ async function prepareRegion(
         ...(snapshot.selectorDescriptor !== undefined
           ? { snapshot: snapshot.selectorDescriptor }
           : {}),
-        // Secondary displays are snap-only. The Snap/Record chooser, its
-        // microphone meter and camera preview belong to ONE renderer —
-        // N of them would open N microphone streams — and a recording
-        // cannot span displays anyway.
-        intent: "snap",
-        quickCaptureAction: "snap",
+        // Every display gets the same chooser seed, but only the display
+        // holding the chooser draws it: its microphone meter and camera
+        // preview belong to ONE renderer at a time, or N displays would
+        // open N microphone streams. It starts on the primary and follows
+        // the user (`region-selector:chooser`).
+        intent,
+        cursor: cursorDefault,
+        ...(sourcesDefault !== undefined ? { sources: sourcesDefault } : {}),
+        ...(devicesDefault !== undefined ? { devices: devicesDefault } : {}),
+        cameraOffered: opts.cameraOffered === true,
+        burstOffered: opts.burstOffered === true,
+        ...(opts.burstDefault !== undefined ? { burst: opts.burstDefault } : {}),
+        quickCaptureAction,
         ...(hudStyle !== undefined ? { hudStyle } : {}),
-        multiDisplay: true
+        multiDisplay: true,
+        // Omitted (held) when there is no chooser to hand off.
+        ...(invocation.multi?.chooser != null ? { chooserHeld: false } : {})
       })
     }).catch((error: unknown) => {
       log.warn("secondary selector preparation failed", {
@@ -2115,8 +2191,8 @@ type SecondaryPrepContext = {
  * Freeze, paint and show every display other than the primary, one at a
  * time (screencapture races itself when run concurrently).
  *
- * A secondary is shown INACTIVE: the primary keeps the keyboard until
- * the user clicks another display. Every step re-checks ownership, and a
+ * A secondary is shown INACTIVE: the primary keeps the keyboard (and the
+ * chooser) until the pointer moves onto another display. Every step re-checks ownership, and a
  * snapshot taken for a session that has meanwhile ended is released
  * here, because nothing else will ever see it.
  */
@@ -2221,6 +2297,27 @@ async function revealSecondaryWhenPainted(
   });
   ctx.deliverWindowList(surface);
   sendPeerPicks(invocation, surface.displayId, null);
+}
+
+/** Deliver chooser grants and revokes to the displays they name. A
+ *  display no longer on screen gets nothing; `claimChooser` already
+ *  treats it as holding nothing. */
+function sendChooserMessages(invocation: SelectorInvocation, messages: ChooserMessage[]): void {
+  if (messages.length === 0) return;
+  const surfaces = visibleSurfaces(invocation);
+  for (const message of messages) {
+    const surface = surfaces.find((s) => s.displayId === message.displayId);
+    if (surface === undefined || surface.window.isDestroyed()) continue;
+    log.info(message.held ? "selector chooser granted" : "selector chooser revoked", {
+      displayId: message.displayId
+    });
+    surface.window.webContents.send(
+      SELECTOR_CHOOSER_CHANNEL,
+      message.held
+        ? { screenUrl: surface.screenUrl, held: true, ...(message.state !== null ? { state: message.state } : {}) }
+        : { screenUrl: surface.screenUrl, held: false }
+    );
+  }
 }
 
 /** Every surface of a multi-display session that a renderer message can
@@ -3543,6 +3640,7 @@ export function disposeRegionSelector(): void {
     ipcMain.removeAllListeners(SELECTOR_PRESENTED_CHANNEL);
     ipcMain.removeAllListeners(SELECTOR_PICKS_CHANNEL);
     ipcMain.removeAllListeners(SELECTOR_FOCUS_CHANNEL);
+    ipcMain.removeAllListeners(SELECTOR_CHOOSER_RELEASED_CHANNEL);
     ipcMain.removeHandler(SELECTOR_SNAPSHOT_READ_CHANNEL);
     resultListenerAttached = false;
   }

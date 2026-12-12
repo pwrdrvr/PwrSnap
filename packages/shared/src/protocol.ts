@@ -3076,6 +3076,25 @@ export function isSelectorTerminalAction(value: unknown): value is SelectorTermi
 }
 
 /**
+ * What the user has chosen in the capture selector's chooser, as one
+ * selector renderer hands it to the next in a multi-display session. Only
+ * one display's selector holds the chooser at a time (it is where the
+ * microphone meter and the camera preview live), and it follows the
+ * display the user works on, carrying these with it.
+ */
+export type SelectorChooserState = {
+  terminal: SelectorTerminalAction;
+  captureCursor: boolean;
+  /** The source chips, or null on a show that was given no seed. */
+  sources: RecordingCapabilities | null;
+  /** The camera chip's arm state. */
+  cameraOn: boolean;
+  microphoneDevice: RecordingDevicePreference | null;
+  cameraDevice: RecordingDevicePreference | null;
+  burst: BurstOptions;
+};
+
+/**
  * How an interactive capture ended.
  *
  * `capture:interactive` used to return a `CaptureRecord` unconditionally

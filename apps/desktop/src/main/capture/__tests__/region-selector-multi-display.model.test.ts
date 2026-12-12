@@ -1,5 +1,12 @@
 import { afterEach, expect, test, vi } from "vitest";
 import fc from "fast-check";
+import {
+  BURST_FPS_CHOICES,
+  stepChoice,
+  type RecordingDevicePreference,
+  type SelectorChooserState,
+  type SelectorTerminalAction
+} from "@pwrsnap/shared";
 import type { ScreenSnapshot } from "../screen-snapshot";
 import type { SelectorResult } from "../region-selector";
 
@@ -13,6 +20,16 @@ import type { SelectorResult } from "../region-selector";
 // still alive when the consumer gets it; and every request settles once.
 // The oracle is a strict native registry; it knows nothing of the
 // selector's surfaces, phases or pick merging.
+//
+// Second promise (the chooser model, below): across picks on either
+// display, pointer moves, mode changes, source toggles, Escape and commit,
+// (1) at most one display's selector offers the Snap / Burst / Record
+// chooser, and at most one microphone and one camera are open, at every
+// step — with main's messages to the two renderers delivered in any order,
+// because they are separate processes; (2) the display the user commits
+// from offers Record and Burst whenever its picks would allow them
+// (`recordUsable` / `burstUsable`); and (3) what the user chose there is
+// what they chose last, wherever they chose it.
 
 type Action = {
   kind: "start" | "capture" | "paint" | "clock" | "report" | "commit" | "cancel" | "hide";
@@ -36,10 +53,26 @@ const h = vi.hoisted(() => ({
   pendingCaptures: [] as Array<() => void>,
   listeners: new Map<string, (event: unknown, payload: unknown) => void>(),
   nextSnapshot: 0,
-  scheduler: null as fc.Scheduler | null
+  scheduler: null as fc.Scheduler | null,
+  focused: null as number | null,
+  /** Chooser grants and revokes main has sent: the hand-off's work count. */
+  chooserSent: 0
 }));
 
 type ModeSeen = { screenUrl: string; displayId: number };
+
+/** The renderer's side of the chooser, as the chooser model plays it:
+ *  what `RegionSelector` does with the mode signal, the grant and revoke,
+ *  and the user's keys. */
+type FakeRenderer = {
+  /** `payload.chooserHeld !== false`, then grants and revokes. */
+  held: boolean;
+  quick: "ask" | "snap" | "record";
+  burstOffered: boolean;
+  choice: SelectorChooserState;
+  picks: number[];
+  peers: number;
+};
 
 class FakeWindow {
   readonly id = 500 + h.windows.length;
@@ -47,17 +80,32 @@ class FakeWindow {
   visible = false;
   displayId: number;
   mode: ModeSeen | null = null;
+  renderer: FakeRenderer | null = null;
+  /** Main → renderer chooser messages not yet delivered. Another process:
+   *  the model delivers them when it chooses. */
+  readonly inbox: Array<{ screenUrl: string; held: boolean; state?: SelectorChooserState }> = [];
   readonly events = new Map<string, (...args: unknown[]) => void>();
   readonly webContents = {
     id: this.id,
     focus: () => undefined,
     on: () => undefined,
-    send: (channel: string, payload: { screenUrl?: string }) => {
+    send: (channel: string, payload: Record<string, unknown> & { screenUrl?: string }) => {
       expect(this.destroyed, "a destroyed renderer cannot receive IPC").toBe(false);
       if (channel === "region-selector:mode" && payload.screenUrl !== undefined) {
         const id = payload.screenUrl.replace("pwrsnap-screen://r/", "");
         expect(h.registry.has(id), "a mode signal must name a live snapshot").toBe(true);
         this.mode = { screenUrl: payload.screenUrl, displayId: this.displayId };
+        this.renderer = seedRenderer(payload);
+        this.inbox.length = 0;
+      } else if (channel === "region-selector:chooser") {
+        h.chooserSent += 1;
+        this.inbox.push(payload as FakeWindow["inbox"][number]);
+      } else if (channel === "region-selector:peer-picks" && this.renderer !== null) {
+        if (payload.screenUrl !== this.mode?.screenUrl) return;
+        const r = this.renderer;
+        if (payload.dropAll === true) r.picks = [];
+        else if (Array.isArray(payload.drop)) r.picks = r.picks.filter((p) => !(payload.drop as number[]).includes(p));
+        r.peers = (payload.picks as unknown[]).length;
       }
     }
   };
@@ -66,7 +114,7 @@ class FakeWindow {
     h.windows.push(this);
   }
   isDestroyed() { return this.destroyed; }
-  isFocused() { return false; }
+  isFocused() { return h.focused === this.id; }
   on(name: string, callback: (...args: unknown[]) => void) { this.events.set(name, callback); }
   setTitle() {}
   setAlwaysOnTop() {}
@@ -78,15 +126,20 @@ class FakeWindow {
   setContentBounds() {}
   getBounds() { return DISPLAYS.find((d) => d.id === this.displayId)!.bounds; }
   getContentBounds() { return this.getBounds(); }
-  focus() {}
-  blur() {}
+  focus() { h.focused = this.id; }
+  blur() { if (h.focused === this.id) h.focused = null; }
   moveTop() {}
   show() { this.visible = true; }
   showInactive() { this.visible = true; }
   hide() { this.visible = false; }
   isVisible() { return this.visible; }
   setIgnoreMouseEvents() {}
-  destroy() { this.visible = false; this.destroyed = true; this.events.get("closed")?.(); }
+  destroy() {
+    this.visible = false;
+    this.destroyed = true;
+    if (h.focused === this.id) h.focused = null;
+    this.events.get("closed")?.();
+  }
   loadFile() { return Promise.resolve(); }
   loadURL() { return Promise.resolve(); }
 }
@@ -166,7 +219,7 @@ async function flush() { for (let i = 0; i < 30; ++i) await Promise.resolve(); }
 async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Promise<SelectorResult[]> {
   vi.useFakeTimers();
   vi.resetModules();
-  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler });
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler, focused: null });
   h.registry.clear(); h.released.clear(); h.listeners.clear();
   const selector = await import("../region-selector");
   const results: SelectorResult[] = [];
@@ -337,3 +390,391 @@ test.each(["darwin", "win32", "linux"])(
   },
   60_000
 );
+
+// ---------------------------------------------------------------------------
+// The chooser model.
+
+const MIC: RecordingDevicePreference = { deviceId: "mic-a", label: "Desk Microphone" };
+const CAMERA: RecordingDevicePreference = { deviceId: "cam-a", label: "Desk Camera" };
+
+function seedRenderer(payload: Record<string, unknown>): FakeRenderer {
+  const quick = (payload.quickCaptureAction as FakeRenderer["quick"] | undefined) ?? "snap";
+  const devices = payload.devices as { microphone: RecordingDevicePreference | null; camera: RecordingDevicePreference | null } | undefined;
+  return {
+    held: payload.chooserHeld !== false,
+    quick,
+    burstOffered: payload.burstOffered === true,
+    choice: {
+      terminal: quick === "record" ? "record" : "snap",
+      captureCursor: (payload.cursor as boolean | undefined) ?? true,
+      sources: (payload.sources as SelectorChooserState["sources"] | undefined) ?? null,
+      cameraOn: false,
+      microphoneDevice: devices?.microphone ?? null,
+      cameraDevice: devices?.camera ?? null,
+      burst: (payload.burst as SelectorChooserState["burst"] | undefined) ?? { fps: 10, limitSeconds: 0 }
+    },
+    picks: [],
+    peers: 0
+  };
+}
+
+/** `recordOffered` in RegionSelector: the policy offers Record and this
+ *  display holds the chooser. */
+const offersChooser = (r: FakeRenderer): boolean => r.held && r.quick !== "snap";
+/** The picks alone allow a take: one rectangle on one display. */
+const picksAllowTake = (r: FakeRenderer): boolean => r.picks.length <= 1 && r.peers === 0;
+const recordUsable = (r: FakeRenderer): boolean => offersChooser(r) && picksAllowTake(r);
+const burstUsable = (r: FakeRenderer): boolean => recordUsable(r) && r.burstOffered;
+/** What ↵ commits (`primaryAction`). */
+function primaryAction(r: FakeRenderer): SelectorTerminalAction {
+  if (r.choice.terminal === "record" && recordUsable(r)) return "record";
+  if (r.choice.terminal === "burst" && burstUsable(r)) return "burst";
+  return "snap";
+}
+/** The microphone monitor runs in Record mode with the mic chip on. */
+const micOpen = (r: FakeRenderer): boolean =>
+  primaryAction(r) === "record" && r.choice.sources?.microphone === true;
+const cameraOpen = (r: FakeRenderer): boolean => primaryAction(r) === "record" && r.choice.cameraOn;
+
+type ChooserAction =
+  | { kind: "start" }
+  | { kind: "move"; target: number }
+  | { kind: "pick"; target: number; id: number }
+  | { kind: "choose"; terminal: SelectorTerminalAction }
+  | { kind: "toggle"; field: "mic" | "cursor" | "fps" | "camera" | "micDevice" | "cameraDevice" }
+  | { kind: "deliver"; target: number }
+  | { kind: "escape" }
+  | { kind: "commit"; target: number };
+
+async function exerciseChooser(
+  scheduler: fc.Scheduler,
+  actions: readonly ChooserAction[],
+  policy: "ask" | "snap" = "ask"
+): Promise<void> {
+  vi.useFakeTimers();
+  vi.resetModules();
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler, focused: null, chooserSent: 0 });
+  h.registry.clear(); h.released.clear(); h.listeners.clear();
+  const selector = await import("../region-selector");
+  const results: SelectorResult[] = [];
+  let expected: Array<{ action: SelectorTerminalAction; choice: SelectorChooserState }> = [];
+  // What the user chose last, wherever they chose it; null before a show.
+  let chosen: SelectorChooserState | null = null;
+  let settled = 0;
+
+  const live = (): FakeWindow[] =>
+    h.windows
+      .filter((w) => w.mode !== null && w.renderer !== null && w.visible && !w.destroyed)
+      .sort((a, b) => a.displayId - b.displayId);
+  const at = (target: number): FakeWindow | undefined => {
+    const all = live();
+    return all.length > 0 ? all[target % all.length] : undefined;
+  };
+  const check = (when: string): void => {
+    const all = live().map((w) => w.renderer!);
+    expect(all.filter(offersChooser).length, `one chooser (${when})`).toBeLessThanOrEqual(1);
+    expect(all.filter(micOpen).length, `one microphone (${when})`).toBeLessThanOrEqual(1);
+    expect(all.filter(cameraOpen).length, `one camera (${when})`).toBeLessThanOrEqual(1);
+  };
+  const report = (w: FakeWindow): void => {
+    h.listeners.get("region-selector:picks")?.(event(w as never), {
+      screenUrl: w.mode!.screenUrl,
+      picks: w.renderer!.picks.map((id) => ({ id, rect: { x: 10 + Math.abs(id), y: 10, w: 100, h: 80 } })),
+      outputMode: "windows"
+    });
+  };
+  // The renderer's pointer handler: ask for the keyboard and the chooser
+  // while either is elsewhere.
+  const pointerOn = (w: FakeWindow): void => {
+    if (!w.isFocused() || !w.renderer!.held) {
+      h.listeners.get("region-selector:focus")?.(event(w as never), { screenUrl: w.mode!.screenUrl });
+    }
+  };
+  const deliverOne = (w: FakeWindow): void => {
+    const sentBefore = h.chooserSent;
+    deliver(w);
+    // One delivery costs at most the one grant it unblocks.
+    expect(h.chooserSent - sentBefore, "messages caused by one delivery").toBeLessThanOrEqual(1);
+  };
+  const deliver = (w: FakeWindow): void => {
+    const message = w.inbox.shift();
+    const r = w.renderer;
+    if (message === undefined || r === null || message.screenUrl !== w.mode?.screenUrl) return;
+    if (!message.held) {
+      r.held = false;
+      // Media closed (micOpen/cameraOpen read `held`), then the answer.
+      check("revoke applied");
+      h.listeners.get("region-selector:chooser-released")?.(event(w as never), {
+        screenUrl: w.mode!.screenUrl,
+        state: structuredClone(r.choice)
+      });
+    } else {
+      if (message.state !== undefined) r.choice = structuredClone(message.state);
+      r.held = true;
+    }
+  };
+  // A person moving the pointer and clicking is slower than any IPC
+  // round trip: before a commit, everything in flight lands.
+  const settle = async (): Promise<void> => {
+    for (let round = 0; round < 20; ++round) {
+      const pending = live().filter((w) => w.inbox.length > 0);
+      if (pending.length === 0) return;
+      for (const w of pending) { deliverOne(w); check("settle"); }
+      await flush();
+    }
+    throw new Error("chooser messages never settled");
+  };
+  /** The keyboard's renderer, when it is a live one. */
+  const keyboard = (): FakeWindow | undefined => live().find((w) => w.isFocused());
+  const choose = (mutate: (c: SelectorChooserState) => void): void => {
+    const w = keyboard();
+    if (w === undefined || !offersChooser(w.renderer!)) return;
+    mutate(w.renderer!.choice);
+    chosen = structuredClone(w.renderer!.choice);
+  };
+
+  try {
+    selector.preWarmRegionSelector();
+    await flush();
+    for (const step of actions) {
+      if (step.kind === "start") {
+        void selector.pickRegion({
+          keepPwrSnapChrome: true,
+          quickCaptureAction: policy,
+          burstOffered: true,
+          cameraOffered: true,
+          cursorDefault: true,
+          sourcesDefault: { microphone: true, systemAudio: false },
+          devicesDefault: { microphone: null, camera: null },
+          burstDefault: { fps: 5, limitSeconds: 3 }
+        }).then((result) => { results.push(result); });
+        expected = [];
+        // Bring every display up: captures land, paints time out.
+        for (let i = 0; i < 3; ++i) {
+          await flush();
+          while (scheduler.count() > 0) await scheduler.waitNext(1);
+          await vi.advanceTimersByTimeAsync(300);
+        }
+        await flush();
+        chosen = live()[0]?.renderer?.choice ? structuredClone(live()[0]!.renderer!.choice) : null;
+      } else if (step.kind === "move") {
+        const w = at(step.target);
+        if (w !== undefined) {
+          // Work budget: the pointer on the display that already holds the
+          // chooser (nothing in flight) costs no hand-off at all, and any
+          // move costs at most one message (a revoke; the grant waits).
+          const settledHolder =
+            w.renderer!.held && w.isFocused() && live().every((o) => o.inbox.length === 0);
+          const before = h.chooserSent;
+          pointerOn(w);
+          // A request can still arrive from the settled holder: the late
+          // copy of one sent before its grant landed. It must cost nothing.
+          if (settledHolder) {
+            h.listeners.get("region-selector:focus")?.(event(w as never), { screenUrl: w.mode!.screenUrl });
+          }
+          expect(h.chooserSent - before, "messages for one pointer move").toBeLessThanOrEqual(settledHolder ? 0 : 1);
+        }
+      } else if (step.kind === "pick") {
+        const w = at(step.target);
+        if (w !== undefined) {
+          pointerOn(w);
+          const r = w.renderer!;
+          r.picks = r.picks.includes(step.id) ? r.picks.filter((p) => p !== step.id) : [...r.picks, step.id];
+          report(w);
+        }
+      } else if (step.kind === "choose") {
+        const w = keyboard();
+        const r = w?.renderer;
+        const allowed =
+          r !== undefined && r !== null &&
+          (step.terminal === "record" ? recordUsable(r) : step.terminal === "burst" ? burstUsable(r) : offersChooser(r));
+        if (allowed) choose((c) => { c.terminal = step.terminal; });
+      } else if (step.kind === "toggle") {
+        choose((c) => {
+          if (step.field === "cursor") c.captureCursor = !c.captureCursor;
+          else if (step.field === "fps") c.burst = { ...c.burst, fps: stepChoice(BURST_FPS_CHOICES, c.burst.fps, 1) };
+          else if (step.field === "camera") c.cameraOn = !c.cameraOn;
+          else if (step.field === "micDevice") c.microphoneDevice = c.microphoneDevice === null ? MIC : null;
+          else if (step.field === "cameraDevice") c.cameraDevice = c.cameraDevice === null ? CAMERA : null;
+          else if (c.sources !== null) c.sources = { ...c.sources, microphone: !c.sources.microphone };
+        });
+      } else if (step.kind === "deliver") {
+        const w = at(step.target);
+        if (w !== undefined) deliverOne(w);
+      } else if (step.kind === "escape") {
+        const w = keyboard();
+        if (w !== undefined) {
+          if (w.renderer!.picks.length > 0) {
+            w.renderer!.picks = [];
+            report(w);
+          } else {
+            h.listeners.get("region-selector:result")?.(event(w as never), { ok: false, screenUrl: w.mode!.screenUrl });
+          }
+        }
+      } else if (step.kind === "commit") {
+        const w = at(step.target);
+        if (w !== undefined) {
+          pointerOn(w);
+          await flush();
+          await settle();
+          const r = w.renderer!;
+          // (2) The display the user commits from offers Record and Burst
+          // wherever its picks allow a take.
+          if (policy === "ask" && picksAllowTake(r)) {
+            expect(recordUsable(r), `Record offered on display ${w.displayId}`).toBe(true);
+            expect(burstUsable(r), `Burst offered on display ${w.displayId}`).toBe(true);
+          }
+          // (3) It carries what the user chose last.
+          if (offersChooser(r)) expect(r.choice).toEqual(chosen);
+          const action = primaryAction(r);
+          const many = r.picks.length > 1 || r.peers > 0;
+          expected.push({ action, choice: structuredClone(r.choice) });
+          h.listeners.get("region-selector:result")?.(event(w as never), {
+            ok: true,
+            screenUrl: w.mode!.screenUrl,
+            displayId: w.displayId,
+            rect: { x: 10, y: 10, w: 100, h: 80 },
+            captureCursor: r.choice.captureCursor,
+            ...(action !== "snap" ? { action } : {}),
+            ...(action === "burst" ? { burst: r.choice.burst } : {}),
+            ...(action === "record" && r.choice.sources !== null ? { sources: r.choice.sources } : {}),
+            ...(many
+              ? {
+                  extents: r.picks.map((id) => ({ x: 10 + Math.abs(id), y: 10, w: 100, h: 80 })),
+                  extentIds: r.picks,
+                  mergePeers: r.peers > 0,
+                  outputMode: "windows"
+                }
+              : {})
+          });
+          await flush();
+          // The commit carries the committing display's action and burst.
+          const result = results.at(-1);
+          if (result?.ok === true) {
+            const want = expected.at(-1)!;
+            expect(result.action ?? "snap").toBe(want.action);
+            if (want.action === "burst") expect(result.burst).toEqual(want.choice.burst);
+          }
+        }
+      }
+      await flush();
+      // A session that ended is taken down, as the capture handler does.
+      if (results.length > settled) {
+        settled = results.length;
+        selector.hideSelector();
+        await flush();
+      }
+      check(step.kind);
+      // A show with no chooser has nothing to hand off: no messages, and
+      // every display is seeded as holding.
+      if (policy === "snap") {
+        for (const w of live()) {
+          expect(w.inbox, "no chooser messages without a chooser").toEqual([]);
+          expect(w.renderer!.held).toBe(true);
+        }
+      }
+    }
+  } finally {
+    selector.hideSelector();
+    selector.disposeRegionSelector();
+    vi.useRealTimers();
+  }
+}
+
+const chooserAction: fc.Arbitrary<ChooserAction> = fc.oneof(
+  { arbitrary: fc.constant({ kind: "start" as const }), weight: 1 },
+  { arbitrary: fc.record({ kind: fc.constant("move" as const), target: fc.nat(3) }), weight: 4 },
+  {
+    arbitrary: fc.record({ kind: fc.constant("pick" as const), target: fc.nat(3), id: fc.constantFrom(-1, 3, 4, 5) }),
+    weight: 3
+  },
+  {
+    arbitrary: fc.record({
+      kind: fc.constant("choose" as const),
+      terminal: fc.constantFrom<SelectorTerminalAction>("snap", "record", "burst")
+    }),
+    weight: 3
+  },
+  {
+    arbitrary: fc.record({
+      kind: fc.constant("toggle" as const),
+      field: fc.constantFrom("mic", "cursor", "fps", "camera", "micDevice", "cameraDevice") as fc.Arbitrary<
+        "mic" | "cursor" | "fps" | "camera" | "micDevice" | "cameraDevice"
+      >
+    }),
+    weight: 3
+  },
+  { arbitrary: fc.record({ kind: fc.constant("deliver" as const), target: fc.nat(3) }), weight: 4 },
+  { arbitrary: fc.constant({ kind: "escape" as const }), weight: 1 },
+  { arbitrary: fc.record({ kind: fc.constant("commit" as const), target: fc.nat(3) }), weight: 2 }
+);
+
+test("the chooser follows the display the user commits from (the full-screen-app report)", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  // The hotkey resolves to display 1 (under the cursor); the app being
+  // captured is alone on display 2. The user chooses Burst there.
+  await exerciseChooser(fc.schedulerFor([1, 2]), [
+    { kind: "start" },
+    { kind: "move", target: 1 },
+    { kind: "deliver", target: 0 },
+    { kind: "deliver", target: 1 },
+    { kind: "choose", terminal: "burst" },
+    { kind: "toggle", field: "fps" },
+    { kind: "commit", target: 1 }
+  ]);
+});
+
+test.each(["darwin", "win32"])(
+  "one chooser, one microphone, and the user's choices, wherever they work (%s)",
+  async (targetPlatform) => {
+    Object.defineProperty(process, "platform", { value: targetPlatform, configurable: true });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.scheduler(),
+        fc.array(chooserAction, { minLength: 1, maxLength: 30 }).map((steps) => [
+          { kind: "start" } as ChooserAction,
+          ...steps
+        ]),
+        async (scheduler, actions) => {
+          await exerciseChooser(scheduler, actions);
+        }
+      ),
+      { numRuns: 120 }
+    );
+  },
+  60_000
+);
+
+test("a Snap-only show hands nothing off, however the pointer moves", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  await fc.assert(
+    fc.asyncProperty(
+      fc.scheduler(),
+      fc.array(chooserAction, { minLength: 1, maxLength: 20 }),
+      async (scheduler, steps) => {
+        await exerciseChooser(scheduler, [{ kind: "start" }, ...steps], "snap");
+      }
+    ),
+    { numRuns: 40 }
+  );
+}, 60_000);
+
+test("hand-off work grows with display crossings, never with moves or picks", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  // Scaling probe: n moves and picks on the holder, then n crossings. The
+  // moves and picks cost no chooser messages at any n; each crossing costs
+  // exactly a revoke and a grant.
+  const counts: number[] = [];
+  for (const n of [5, 10, 20]) {
+    const steps: ChooserAction[] = [{ kind: "start" }, { kind: "move", target: 0 }];
+    for (let i = 0; i < n; ++i) {
+      steps.push({ kind: "move", target: 0 }, { kind: "pick", target: 0, id: i % 2 === 0 ? 3 : 4 });
+    }
+    for (let i = 0; i < n; ++i) {
+      steps.push({ kind: "move", target: (i + 1) % 2 }, { kind: "deliver", target: i % 2 }, { kind: "deliver", target: (i + 1) % 2 });
+    }
+    await exerciseChooser(fc.schedulerFor([1, 2]), steps);
+    counts.push(h.chooserSent);
+  }
+  expect(counts).toEqual([10, 20, 40]);
+}, 30_000);

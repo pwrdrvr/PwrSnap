@@ -52,6 +52,12 @@ export type SelectorPeerPicks = {
   dropAll?: true;
 };
 
+/** Main → selector renderer in a multi-display session: whether this
+ *  display's selector holds the Snap / Burst / Record chooser. */
+export type SelectorChooserGrant =
+  | { screenUrl: string; held: true; state?: import("@pwrsnap/shared").SelectorChooserState }
+  | { screenUrl: string; held: false };
+
 export type SelectorRawSnapshotDescriptor = {
   id: string;
   transport: "raw-rgba";
@@ -114,6 +120,11 @@ declare global {
       }): void;
       onSelectorPeerPicks(handler: (payload: SelectorPeerPicks) => void): () => void;
       requestSelectorFocus(payload: { screenUrl: string }): void;
+      onSelectorChooser(handler: (payload: SelectorChooserGrant) => void): () => void;
+      reportSelectorChooserReleased(payload: {
+        screenUrl: string;
+        state: import("@pwrsnap/shared").SelectorChooserState;
+      }): void;
       notifySelectorSnapshotPainted(payload: {
         screenUrl: string;
         transport: "img" | "raw-rgba";
@@ -196,6 +207,9 @@ declare global {
           hudStyle?: import("@pwrsnap/shared").SelectorHudStyle;
           /** True when every display has a selector this show. */
           multiDisplay?: boolean;
+          /** Multi-display only: whether this display starts holding the
+           *  chooser. Absent = held, as a lone selector always does. */
+          chooserHeld?: boolean;
         }) => void
       ): () => void;
       requestTrayResize(payload: { width: number; height: number }): void;

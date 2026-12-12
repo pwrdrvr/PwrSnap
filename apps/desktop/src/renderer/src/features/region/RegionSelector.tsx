@@ -65,10 +65,12 @@ import type {
   QuickCaptureAction,
   RecordingCapabilities,
   RecordingDevicePreference,
+  SelectorChooserState,
   SelectorHudStyle,
   SelectorTerminalAction
 } from "@pwrsnap/shared";
 import type {
+  SelectorChooserGrant,
   SelectorPeerPicks,
   SelectorRawSnapshotDescriptor,
   WindowSnapEntry
@@ -101,6 +103,7 @@ import {
   microphoneChipWhy
 } from "../shared/source-chip-state";
 import { savedMicrophonePresence, useMicrophoneMonitor } from "../shared/useMicrophoneMonitor";
+import { mediaOpensSettled } from "../shared/media-opens";
 
 const HASH_PARAM_DISPLAY_ID = "displayId";
 const NUDGE_PX = 1;
@@ -490,6 +493,16 @@ export function RegionSelector() {
   // display, and the picks made on the OTHER displays (CSS px, this
   // window's coordinates), plus the whole session's union box.
   const [multiDisplay, setMultiDisplay] = useState(false);
+  // Multi-display: whether THIS display's selector holds the Snap / Burst /
+  // Record chooser. One display holds it at a time (its microphone meter
+  // and camera preview must not open on every monitor), and it follows the
+  // display the user works on: main revokes it here and grants it there
+  // with `region-selector:chooser`, never with the per-show mode signal,
+  // which would reset the picks. A lone selector always holds it.
+  const [chooserHeld, setChooserHeld] = useState(true);
+  // Bumped by every revoke, so the release answer below runs once per
+  // revoke even when nothing else about the render changed.
+  const [chooserRevoke, setChooserRevoke] = useState(0);
   const [peerPicks, setPeerPicks] = useState<readonly WindowSnapEntry[]>([]);
   const [sessionUnion, setSessionUnion] = useState<Rect | null>(null);
   // What to keep inside the union box of `picks`:
@@ -528,6 +541,9 @@ export function RegionSelector() {
   const shiftRef = useRef(false);
   const picksRef = useRef<readonly WindowSnapEntry[]>([]);
   const multiDisplayRef = useRef(false);
+  const chooserHeldRef = useRef(true);
+  // The screen a revoke named, until the release answer for it is sent.
+  const chooserReleaseRef = useRef<string | null>(null);
   const lastFocusRequestRef = useRef(-Infinity);
   const peerPicksRef = useRef<readonly WindowSnapEntry[]>([]);
   // The window under the current mousedown, if that press could still
@@ -790,13 +806,14 @@ export function RegionSelector() {
   picksRef.current = picks;
   outputModeRef.current = outputMode;
   multiDisplayRef.current = multiDisplay;
+  chooserHeldRef.current = chooserHeld;
   peerPicksRef.current = peerPicks;
 
   // Render-scope mirrors of the chooser predicates. The ref-reading
   // versions above serve the once-registered global handlers; these
   // serve JSX, and reading state here is what makes the bar re-render
   // when a pick lands or the policy arrives.
-  const recordOffered = intent !== "video" && quickAction !== "snap";
+  const recordOffered = intent !== "video" && quickAction !== "snap" && chooserHeld;
   const recordUsable = recordOffered && picks.length <= 1 && peerPicks.length === 0;
   const burstShown = recordOffered && burstOffered;
   const burstUsable = burstShown && picks.length <= 1 && peerPicks.length === 0;
@@ -919,6 +936,8 @@ export function RegionSelector() {
     // Multi-display: picks made on the other displays.
     document.body.dataset.peerPickCount = String(peerPicks.length);
     document.body.dataset.multiDisplay = multiDisplay ? "true" : "false";
+    // Multi-display E2E signal: this display's selector holds the chooser.
+    document.body.dataset.chooserHeld = chooserHeld ? "true" : "false";
     document.body.dataset.outputMode = outputMode;
     // The E2E signal for "the chooser is live in this show". The HUD can
     // be on screen without a pick set, so pick-count alone cannot stand
@@ -939,6 +958,7 @@ export function RegionSelector() {
     picks,
     peerPicks,
     multiDisplay,
+    chooserHeld,
     outputMode,
     chooserBar,
     sourceBar,
@@ -1042,6 +1062,12 @@ export function RegionSelector() {
       const nextMulti = payload.multiDisplay === true;
       multiDisplayRef.current = nextMulti;
       setMultiDisplay(nextMulti);
+      // Whether this display starts with the chooser. A revoke whose answer
+      // was never sent belonged to the previous show; main has moved on.
+      const nextHeld = payload.chooserHeld !== false;
+      chooserHeldRef.current = nextHeld;
+      setChooserHeld(nextHeld);
+      chooserReleaseRef.current = null;
       peerPicksRef.current = [];
       setPeerPicks([]);
       setSessionUnion(null);
@@ -1084,6 +1110,81 @@ export function RegionSelector() {
       unsub?.();
     };
   }, []);
+
+  // Multi-display: main grants this display the chooser, or revokes it.
+  // A grant carries what the user chose on the display that had it — the
+  // mode, the cursor bake, the armed sources and devices, the burst rate
+  // and limit — so moving to another monitor costs none of it. Picks, the
+  // rect and the interaction are untouched: they belong to the display.
+  // useLayoutEffect for the same reason as the subscriptions above.
+  useLayoutEffect(() => {
+    const unsubscribe = window.pwrsnapApi?.onSelectorChooser?.((payload: SelectorChooserGrant) => {
+      if (!multiDisplayRef.current || payload.screenUrl !== resultScreenUrlRef.current) return;
+      if (!payload.held) {
+        chooserHeldRef.current = false;
+        setChooserHeld(false);
+        // A Record check still in flight belongs to the chooser this
+        // display just gave up; its answer must not commit or open the
+        // microphone picker here.
+        micCheckGenRef.current += 1;
+        micCheckInFlightRef.current = false;
+        chooserReleaseRef.current = payload.screenUrl;
+        setChooserRevoke((n) => n + 1);
+        return;
+      }
+      chooserReleaseRef.current = null;
+      const state = payload.state;
+      if (state !== undefined) {
+        // Refs first, for the once-registered key handler (see the mode
+        // signal above).
+        terminalRef.current = state.terminal;
+        setTerminal(state.terminal);
+        captureCursorRef.current = state.captureCursor;
+        setCaptureCursor(state.captureCursor);
+        burstOptionsRef.current = state.burst;
+        setBurstOptions(state.burst);
+        sourcesRef.current = state.sources;
+        setSources(state.sources);
+        setCameraOn(state.cameraOn);
+        micPreferenceRef.current = state.microphoneDevice;
+        setMicPreference(state.microphoneDevice);
+        setCameraPreference(state.cameraDevice);
+      }
+      chooserHeldRef.current = true;
+      setChooserHeld(true);
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, []);
+
+  // The answer to a revoke. A passive effect, and that is the point: React
+  // runs every passive cleanup of a commit before any passive setup, so by
+  // the time this runs the microphone monitor's effect has stopped its
+  // tracks and an unmounted camera chip has closed its stream. An open
+  // still in flight is not closed yet, so the answer also waits for those
+  // to settle (bounded: a permission prompt nobody answers). Main grants
+  // the next display only on this answer, so two microphones are never
+  // open at once.
+  useEffect(() => {
+    const screen = chooserReleaseRef.current;
+    if (screen === null || chooserHeld) return;
+    chooserReleaseRef.current = null;
+    const state: SelectorChooserState = {
+      terminal,
+      captureCursor,
+      sources,
+      cameraOn,
+      microphoneDevice: micPreference,
+      cameraDevice: cameraPreference,
+      burst: burstOptions
+    };
+    void mediaOpensSettled(1500).then(() =>
+      window.pwrsnapApi?.reportSelectorChooserReleased?.({ screenUrl: screen, state })
+    );
+    // Runs per revoke; the choices are read as of that render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chooserHeld, chooserRevoke]);
 
   // Window-list snapshot from main. Empty until the helper resolves;
   // until then, snap defaults to display.
@@ -1354,7 +1455,12 @@ export function RegionSelector() {
    * chooser would offer "Record" next to a rect badged RECORD.
    */
   function recordOfferedByPolicy(): boolean {
-    return intentRef.current !== "video" && quickActionRef.current !== "snap";
+    return (
+      intentRef.current !== "video" &&
+      quickActionRef.current !== "snap" &&
+      // Multi-display: only the display holding the chooser offers it.
+      chooserHeldRef.current
+    );
   }
 
   /**
@@ -2376,8 +2482,25 @@ export function RegionSelector() {
       return hit;
     }
 
+    // Multi-display: the keyboard and the chooser follow the pointer.
+    // Without this the selector on the hotkey's display keeps both until
+    // the user clicks elsewhere: ↵ over another display commits the first
+    // one's stale selection, and Burst / Record stay on a display the user
+    // is not capturing. Moves are throttled (main ignores repeats anyway);
+    // a press asks at once.
+    function claimThisDisplay(press: boolean): void {
+      if (!multiDisplayRef.current) return;
+      if (document.hasFocus() && chooserHeldRef.current) return;
+      const now = performance.now();
+      const screen = resultScreenUrlRef.current;
+      if (screen === null || (!press && now - lastFocusRequestRef.current <= 200)) return;
+      lastFocusRequestRef.current = now;
+      window.pwrsnapApi?.requestSelectorFocus?.({ screenUrl: screen });
+    }
+
     function onMouseDown(event: MouseEvent): void {
       if (event.button !== 0) return;
+      claimThisDisplay(true);
       // The HUD is the one region of the overlay that owns its own
       // clicks. Bail before preventDefault so the button receives
       // focus and its onClick fires normally; treating a HUD press as
@@ -2538,18 +2661,7 @@ export function RegionSelector() {
     }
 
     function onMouseMove(event: MouseEvent): void {
-      // Multi-display: the keyboard follows the pointer. Without this the
-      // selector on the hotkey's display keeps it until the user clicks
-      // elsewhere, and ↵ over another display commits the first one's
-      // stale selection. Throttled: main ignores repeats anyway.
-      if (multiDisplayRef.current && !document.hasFocus()) {
-        const now = performance.now();
-        const screen = resultScreenUrlRef.current;
-        if (screen !== null && now - lastFocusRequestRef.current > 200) {
-          lastFocusRequestRef.current = now;
-          window.pwrsnapApi?.requestSelectorFocus?.({ screenUrl: screen });
-        }
-      }
+      claimThisDisplay(false);
       // Over the HUD there is nothing to aim at — the bar covers
       // whatever is behind it. Freeze the highlight rather than
       // snapping to a window the user can't see under the toolbar, and

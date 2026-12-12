@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4.13 - 2026-12-11
+
+- Library - Improved export protection for the live Library database and
+  original capture files. Cart edits survive temporary read failures, and
+  filtered views can load older matches, including older items in Trash.
+- macOS Recording - Fixed recording controls disappearing over remote
+  desktop. The controls stay visible to you while PwrSnap keeps them out
+  of its own recording.
+
 ## v1.4.12 - 2026-12-11
 
 - Capture Chooser - Fixed Snap, Burst, and Record controls staying on the

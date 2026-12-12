@@ -8,12 +8,13 @@ import { RECORDING_FRAME_BAND_PX } from "../recording-frame-geometry";
 
 type WindowSpy = {
   id: number;
+  getMediaSourceId: () => string;
   isDestroyed: ReturnType<typeof vi.fn>;
   isVisible: ReturnType<typeof vi.fn>;
   showInactive: ReturnType<typeof vi.fn>;
   moveTop: ReturnType<typeof vi.fn>;
   setBounds: ReturnType<typeof vi.fn>;
-  destroy: ReturnType<typeof vi.fn>;
+  destroy: ReturnType<typeof vi.fn<() => void>>;
   webContents: {
     on: ReturnType<typeof vi.fn>;
     send: ReturnType<typeof vi.fn>;
@@ -76,6 +77,7 @@ function makeWindowSpy(): WindowSpy {
   const loadListeners: (() => void)[] = [];
   const spy: WindowSpy = {
     id: nextWindowId++,
+    getMediaSourceId: () => "window:98765:0",
     isDestroyed: vi.fn(() => destroyed),
     isVisible: vi.fn(() => visible),
     showInactive: vi.fn(() => {
@@ -233,6 +235,21 @@ describe("recording frame lifecycle", () => {
     expect(channel).toBe("events:recording:frame");
     expect(payload).toMatchObject({ mode: expect.any(String), phase: "recording" });
 
+    mod.disposeRecordingFrame();
+  });
+
+  test("the recorder pins the CGWindowID and a lost frame cannot reappear unfiltered", async () => {
+    const mod = await load();
+    mod.installRecordingFrame();
+    await emit(REGION);
+    expect(mod.pinRecordingFrameForCapture(REGION.sessionId)).toBe(98765);
+    mocks.created[0]!.destroy();
+    mocks.displayListeners.get("display-metrics-changed")!();
+    await mod.whenRecordingFrameIdle();
+    await emit(REGION);
+    expect(mocks.created).toHaveLength(1);
+    await emit({ ...REGION, sessionId: "next" });
+    expect(mocks.created).toHaveLength(2);
     mod.disposeRecordingFrame();
   });
 

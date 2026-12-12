@@ -51,7 +51,8 @@ import {
 } from "../persistence/source-store";
 import { insertVideoMetadata } from "../persistence/video-repo";
 import { renameVideoSourceToEffectiveFilename } from "../persistence/video-filename-maintenance";
-import { getRecordingControllerPid } from "./recording-controller";
+import { pinRecordingControllerForCapture } from "./recording-controller";
+import { pinRecordingFrameForCapture, whenRecordingFrameIdle } from "./recording-frame";
 import {
   getRecordingState,
   isRecordingActive,
@@ -778,8 +779,14 @@ class NativeRecorderService extends AttemptRecorderService {
       const info = statSync(binary);
       log.info("recorder binary", { path: binary, mtime: info.mtime.toISOString(), sizeBytes: info.size });
     } catch { /* diagnostic only */ }
-    // Native preparation overlaps the countdown; captureAtMs controls when
-    // Swift actually starts ScreenCaptureKit. Exclude only the HUD renderer.
+    // Preflight creates the HUD synchronously, but the frame waits for a
+    // setting. Snapshot both before spawning, even for a zero countdown.
+    await withDeadline(attempt.wait(whenRecordingFrameIdle()), 15_000, "recording_frame_timeout");
+    this.assertStarting(attempt);
+    const excludeWindowIds = [pinRecordingControllerForCapture(attempt.sessionId)];
+    const frameId = pinRecordingFrameForCapture(attempt.sessionId);
+    if (frameId !== null) excludeWindowIds.push(frameId);
+
     attempt.startFailureCode = "recorder_spawn_failed";
     const child = spawn(binary, [], { stdio: ["pipe", "pipe", "pipe"] });
     attempt.child = child;
@@ -845,7 +852,7 @@ class NativeRecorderService extends AttemptRecorderService {
       // beside them instead (burstPointerDir), so moving it is not a change.
       showsCursor: options.output === "burst" ? false : options.captureCursor,
       captureAtMs: Date.now() + options.countdownSeconds * 1000,
-      excludePids: collectOurPids(), cameraPreview,
+      excludeWindowIds, cameraPreview,
       ...(options.output === "burst"
         ? {
             mode: "burst",
@@ -1265,39 +1272,6 @@ function displayScaleFactor(displayId: number): number {
 
 function subjectDisplayId(subject: RecordingSubject): number {
   return subject.displayId;
-}
-
-/**
- * PIDs to exclude from the SCContentFilter. We intentionally exclude
- * ONLY the recording-controller HUD's renderer — not every PwrSnap
- * BrowserWindow.
- *
- * The earlier "exclude all our PIDs" approach broke the obvious use
- * case of recording one of our own windows (Library, Settings, etc.):
- * SCContentFilter.excludingApplications removes that PID's pixels
- * from the captured frame and shows whatever sits underneath, so
- * picking the Library window as the subject produced "what's behind
- * the Library" instead of the Library itself. We never want that —
- * if the user pointed at a window, they want THAT window in the
- * recording.
- *
- * The HUD overlay (Stop / Restart / Cancel pill, countdown leader)
- * is the ONE window we never want in the frame regardless of subject.
- * `getRecordingControllerPid()` returns null until the HUD renderer
- * has a real PID; if that races, we send an empty list and the HUD
- * may briefly appear in the first frame. In practice the HUD is
- * created during preflight and its renderer is loaded long before
- * Swift's captureAtMs fires ~3s later, so this is benign.
- *
- * Other transient overlays (float-over toast, tray popover) are not
- * excluded by default — they're dismissed before / outside the
- * recording window in normal flows. If we ever see them slipping
- * into a recording we can add them here, ideally still through a
- * single window-targeted exclusion rather than a process-tree one.
- */
-function collectOurPids(): number[] {
-  const hudPid = getRecordingControllerPid();
-  return hudPid !== null ? [hudPid] : [];
 }
 
 /**

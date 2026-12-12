@@ -19,8 +19,8 @@
  * alpha in a fill lets whatever is behind show through UNBLURRED and
  * sharp-edged: at 86% a white window edge behind the bar became a
  * ~#232323 stripe, at 94% a ~#0f0f0f one, and the recorded app's own
- * text ghosted through under ours. On macOS the HUD is content-protected
- * and stays out of the file, but on Windows gdigrab records whatever it
+ * text ghosted through under ours. On macOS the recorder filters
+ * out the HUD, but on Windows gdigrab records whatever it
  * overlaps, bleed-through included. Same defect as the float-over and
  * tray (see `.fo` in float-over.css); pinned by
  * styles/__tests__/recording-hud-surface-contract.test.ts.

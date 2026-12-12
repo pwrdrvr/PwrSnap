@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => {
     const rendererListeners = new Map<string, () => void>();
     return {
       listeners,
+      getMediaSourceId: vi.fn(() => "window:4294967294:13"),
       isDestroyed: () => destroyed,
       destroy: vi.fn(() => {
         if (destroyed) return;
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => {
       isVisible: () => false,
       webContents: {
         listeners: rendererListeners,
+        reload: vi.fn(),
         on: vi.fn((event: string, listener: () => void) => rendererListeners.set(event, listener)),
         isDestroyed: () => destroyed,
         send: vi.fn(),
@@ -150,6 +152,47 @@ describe("recording controller lifecycle ownership", () => {
     controller.disposeRecordingController();
     vi.useRealTimers();
   });
+
+  it("recovers a pinned HUD renderer without painting a new window into the stream", async () => {
+    transition(recording());
+    const hud = currentWindow();
+    expect(controller.pinRecordingControllerForCapture("take_1")).toBe(4294967294);
+    hud.webContents.listeners.get("did-finish-load")!();
+    expect(controller.canRecordingControllerConfirmDiscard()).toBe(true);
+    crash();
+    transition(recording());
+    expect(controller.canRecordingControllerConfirmDiscard()).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(hud.webContents.reload).toHaveBeenCalledTimes(1);
+    hud.webContents.listeners.get("did-finish-load")!();
+    expect(controller.canRecordingControllerConfirmDiscard()).toBe(true);
+    hud.destroy();
+    transition(recording());
+    expect(mocks.windows).toHaveLength(1);
+    transition(recording("take_2"));
+    expect(mocks.windows).toHaveLength(2);
+  });
+
+  it("a failure during pinned HUD recovery still gets a working failure card", async () => {
+    transition(recording());
+    controller.pinRecordingControllerForCapture("take_1");
+    const hud = currentWindow();
+    crash();
+    transition(failure());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(hud.isDestroyed()).toBe(true);
+    expect(hud.webContents.reload).not.toHaveBeenCalled();
+    expect(currentWindow().focus).toHaveBeenCalled();
+  });
+
+  it.each(["", "screen:23:0", "window:0:0", "window:4294967296:0", "window:12junk:0"])(
+    "refuses a HUD with invalid media source %s",
+    (source) => {
+      transition(recording());
+      currentWindow().getMediaSourceId.mockReturnValue(source);
+      expect(() => controller.pinRecordingControllerForCapture("take_1")).toThrow(/window ID/);
+    }
+  );
 
   it("closes the confirmation gate during renderer reload and reopens it after load", () => {
     transition(recording());

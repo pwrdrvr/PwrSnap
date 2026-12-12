@@ -468,9 +468,7 @@ export type RecordingAudioMuteRequest = { sessionId: string; source: RecordingAu
  * How the recording frame is allowed to relate to the recorded rect.
  *
  * `straddle` — the overlay may paint INSIDE the rect, because the
- *   platform can hide one of our windows from the recorder that is
- *   running (macOS: `setContentProtection(true)` →
- *   `NSWindow.sharingType = .none`, which ScreenCaptureKit honours).
+ *   macOS recorder excludes its CGWindowID from the stream.
  * `outset` — every lit pixel must be outside the rect. Windows records
  *   through FFmpeg `gdigrab`, which reads the desktop DC and bakes in
  *   whatever is over the capture region; Linux has no content-
@@ -508,7 +506,7 @@ export type RecordingFrameLayout = {
  * unconditionally. A user who opened the tray, picked Restart, then
  * thought better of it got several seconds of a PwrSnap alert baked
  * into a take they kept. The HUD is the one surface that is both
- * content-protected (macOS) and anchored outside the recorded rect
+ * excluded by the recorder (macOS) and anchored outside the recorded rect
  * (Windows), so the confirmation belongs there.
  *
  * The HUD owns the armed state, including its auto-disarm timeout;
@@ -605,7 +603,7 @@ export type RecordingBackendCapabilities = {
    *  writes stills at full resolution; a backend without it never offers
    *  Burst in the selector. */
   outputs: { burst: boolean };
-  /** macOS content protection excludes the HUD from captured pixels. The
+  /** The macOS stream filter excludes the HUD from captured pixels. The
    * Windows gdigrab backend cannot exclude a window, so its HUD must be kept
    * outside region recordings and may appear in full-display recordings. */
   controllerExcludedFromCapture: boolean;
@@ -3387,7 +3385,7 @@ export type Settings = {
     /** Whether a tangerine frame is drawn around the recorded rect for
      *  the duration of a video capture. Defaults ON: without it nothing
      *  on screen says which pixels are being recorded — the HUD is
-     *  content-protected and anchored to the top of the display, not to
+     *  anchored to the top of the display, not to
      *  the subject.
      *
      *  Turning it off is a real preference (some users find any overlay

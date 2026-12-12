@@ -85,8 +85,7 @@ const BLUR_DISMISS_DEBOUNCE_MS = 120;
  * ⚠️  This must never become a `dialog.showMessageBox`. A native alert
  * raised from the main process has no content protection and is
  * centred on the display, so it is squarely inside almost any recorded
- * rect: ScreenCaptureKit records it on macOS (only the HUD window is
- * excluded, via `setContentProtection(true)`) and FFmpeg `gdigrab`
+ * rect: the macOS stream filter does not exclude it and FFmpeg `gdigrab`
  * records it unconditionally on Windows, where the tray offers both
  * items too. The dialog's default button was "Keep Recording", so the
  * path that ruined a take was the one where the user changed their
@@ -98,8 +97,8 @@ const BLUR_DISMISS_DEBOUNCE_MS = 120;
  * frame may never paint inside the recorded rect".
  *
  * The HUD already owns a two-press arm/confirm for exactly these two
- * actions, and it is the only surface that is content-protected on
- * macOS and anchored outside the rect on Windows. So the tray arms it
+ * actions, and the recorder excludes that window on
+ * macOS and anchors it outside the rect on Windows. So the tray arms it
  * and gets out of the way; the user confirms where they are already
  * looking at the recording controls.
  */

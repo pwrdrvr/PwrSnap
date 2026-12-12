@@ -22,7 +22,7 @@
    measurement rather than a mood. WHERE it sits is the platform split:
 
    straddle (macOS) — an inset ring, so the line occupies the outermost
-     recorded pixel. Content protection keeps it out of the file, and
+     recorded pixel. The stream filter keeps it out of the file, and
      because it is inside the box it can never be clipped by the window
      edge, so a region flush against the display edge still shows all
      four sides.

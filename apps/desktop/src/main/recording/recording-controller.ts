@@ -35,6 +35,7 @@ import { hotkeyRecorderSuspension } from "../hotkeys/hotkey-recorder-suspension-
 import { getMainLogger } from "../log";
 import { createRecordingControllerWindow } from "../window";
 import { getRecordingState, subscribeToRecordingState } from "./recording-state";
+import { recordingWindowId } from "./recording-window-id";
 
 const log = getMainLogger("pwrsnap:recording-controller");
 const RECORDING_CONTROLLER_RESIZE_CHANNEL = "recording-controller:resize";
@@ -47,6 +48,7 @@ const RECORDING_CONTROLLER_HEIGHT_MIN_CSS_PX = 64;
 const RECORDING_CONTROLLER_HEIGHT_MAX_CSS_PX = 260;
 
 let window: BrowserWindow | null = null;
+let pinnedSessionId: string | null = null;
 let installed = false;
 let escapeShortcutArmed = false;
 let escapeShortcutDesired = false;
@@ -260,23 +262,30 @@ function ensureWindow(): BrowserWindow {
       return;
     }
     if (disposing || window !== createdWindow || !isControllerPhase(state)) return;
-    if (window === createdWindow) window = null;
-    if (!createdWindow.isDestroyed()) createdWindow.destroy();
-    clearNormalWindowRecreateTimer();
+    if (normalWindowRecreateTimer !== null) return;
+    normalRendererReady = false;
+    // A new BrowserWindow would escape the live SCContentFilter. Recover
+    // the renderer in place so the window keeps its CGWindowID.
+    const pinned = pinnedSessionId === state.sessionId;
+    if (!pinned) {
+      window = null;
+      if (!createdWindow.isDestroyed()) createdWindow.destroy();
+    }
     // Cap the retries, the way the `failed` path does. A deterministic
     // crash — GPU process loss, OOM, a throw during module init — made this
-    // an unbounded loop: destroy, wait 100 ms, respawn, crash, repeat, at
+    // an unbounded loop: wait 100 ms, respawn, crash, repeat, at
     // roughly ten renderer launches a second for the whole take, competing
     // for CPU with the recorder the HUD is annotating, and logging nothing.
     // The recording itself is owned by the recorder process and survives a
     // missing HUD, so giving up on the overlay is the safe end state.
-    const sessionId = "sessionId" in state ? state.sessionId : null;
+    const sessionId = state.sessionId;
     if (sessionId !== normalRecreateSessionId) {
       normalRecreateSessionId = sessionId;
       normalRecreateAttempts = 0;
     }
     normalRecreateAttempts += 1;
     if (normalRecreateAttempts > NORMAL_RECREATE_MAX_ATTEMPTS) {
+      if (pinned && !createdWindow.isDestroyed()) createdWindow.destroy();
       log.error("recording controller renderer crashed repeatedly; leaving it down", {
         attempts: normalRecreateAttempts,
         phase: state.phase
@@ -287,7 +296,12 @@ function ensureWindow(): BrowserWindow {
       normalWindowRecreateTimer = null;
       if (disposing) return;
       const live = getRecordingState();
-      if (isControllerPhase(live)) applyRecordingStateToController(live);
+      if (!isControllerPhase(live) || live.sessionId !== sessionId) return;
+      if (pinned) {
+        if (window !== createdWindow || createdWindow.isDestroyed()) return;
+        createdWindow.webContents.reload();
+      }
+      applyRecordingStateToController(live);
     }, 100);
   });
   return window;
@@ -370,34 +384,18 @@ function unwireRecordingControllerResizeChannel(): void {
   resizeChannelWired = false;
 }
 
-/**
- * The HUD's renderer PID, if the window currently exists and its
- * renderer has loaded. Returns null otherwise (window not created
- * yet, destroyed, or renderer still booting with PID 0).
- *
- * Used by `recording-service.collectOurPids()` to build a TARGETED
- * SCContentFilter exclusion — just the HUD, not every PwrSnap
- * BrowserWindow. Excluding the Library / Settings / tray PIDs broke
- * the obvious use case of "record my own app window": SCContentFilter
- * with `excludingApplications` hides that PID's pixels and shows
- * whatever sits behind the window, which is never what the user wants
- * when they explicitly picked one of our windows as the subject.
- */
-export function getRecordingControllerPid(): number | null {
-  if (window === null || window.isDestroyed()) return null;
-  try {
-    const pid = window.webContents.getOSProcessId();
-    return pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
+/** Pin the native window before sending the macOS recorder its start request. */
+export function pinRecordingControllerForCapture(sessionId: string): number {
+  if (window === null || window.isDestroyed()) throw new Error("Recording HUD unavailable");
+  const id = recordingWindowId(window);
+  pinnedSessionId = sessionId;
+  return id;
 }
 
 /**
  * Anchor the HUD at top-center of the recorded display (or the
- * primary if we don't know which one). The HUD's PID is in the
- * recorder's `excludePids` list, so it won't show up in the
- * captured pixels even when it sits inside the recorded area.
+ * primary if we don't know which one). The macOS recorder excludes
+ * this window even when it sits inside the recorded area.
  * Keeping the pill on the same monitor matches user expectation —
  * a HUD that lives on a different display feels disconnected.
  */
@@ -701,7 +699,8 @@ export function applyRecordingStateToController(state: RecordingState): void {
     }
     // State broadcasts must respect both the retry delay and the exhausted
     // budget. Otherwise an elapsed-time update simply reopens the HUD.
-    if (normalWindowRecreateTimer !== null || normalRecreateAttempts > NORMAL_RECREATE_MAX_ATTEMPTS) {
+    const lostPinnedWindow = pinnedSessionId === state.sessionId && (window === null || window.isDestroyed());
+    if (normalWindowRecreateTimer !== null || normalRecreateAttempts > NORMAL_RECREATE_MAX_ATTEMPTS || lostPinnedWindow) {
       if (state.phase === "recording" || state.phase === "stopping" || state.phase === "processing") {
         disarmLeadInEscapeShortcut();
       }
@@ -794,16 +793,14 @@ export function applyRecordingStateToController(state: RecordingState): void {
       lastRecordingDisplayId = state.displayId;
       disarmLeadInEscapeShortcut();
       // Recording-phase pill is compact; tuck it top-center of the
-      // recorded display. `setContentProtection(true)` (set once in
-      // createRecordingControllerWindow) keeps it out of the captured
-      // pixels. Width fits the three-button row (Stop / Restart /
+      // recorded display. Width fits the three-button row (Stop / Restart /
       // Cancel); height accommodates the "not visible in recording"
       // reassurance caption underneath.
       //
       // ⚠️  NEVER setFocusable(true) here. The window is constructed
       // `focusable: false` and shown with showInactive() precisely so
       // that clicking Stop / Restart / Cancel cannot activate PwrSnap
-      // mid-take. Only the HUD window is content-protected — the
+      // mid-take. Only the HUD window is filtered here — the
       // CONSEQUENCES of activating are not. On macOS the menu bar
       // switches to PwrSnap, the recorded app's title bar goes
       // inactive and its text caret disappears, and every one of those
@@ -852,6 +849,13 @@ export function applyRecordingStateToController(state: RecordingState): void {
       break;
     }
     case "failed": {
+      // The stream ended while the pinned renderer was waiting to reload.
+      // A dead WebContents cannot display the failure or accept Retry.
+      if (normalWindowRecreateTimer !== null) {
+        clearNormalWindowRecreateTimer();
+        if (window !== null) destroyFailedWindow(window);
+      }
+      pinnedSessionId = null;
       trackFailedSession(state.sessionId);
       if (failedRendererDisabledSessionId === state.sessionId) {
         disarmLeadInEscapeShortcut();
@@ -874,6 +878,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
       clearNormalWindowRecreateTimer();
       resetFailedWindowRecovery();
       normalRecreateSessionId = null;
+      pinnedSessionId = null;
       normalRecreateAttempts = 0;
       disarmLeadInEscapeShortcut();
       lastRecordingDisplayId = null;
@@ -914,6 +919,7 @@ export function disposeRecordingController(): void {
   lastRecordingDisplayId = null;
   resetFailedWindowRecovery();
   normalRecreateSessionId = null;
+  pinnedSessionId = null;
   normalRecreateAttempts = 0;
   disarmLeadInEscapeShortcut();
   disposing = true;

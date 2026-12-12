@@ -167,18 +167,17 @@ vi.mock("electron", () => ({
       };
     }
   },
-  // BrowserWindow isn't consulted directly anymore — collectOurPids()
-  // delegates to recording-controller for the HUD PID. Keep a no-op
-  // BrowserWindow export so any other import resolves cleanly.
   BrowserWindow: { getAllWindows: () => [] }
 }));
 
-// Mock the recording-controller HUD PID lookup. collectOurPids()
-// returns just this PID now (narrowed from "every PwrSnap PID" so
-// picking our own Library/Settings window as the recording subject
-// doesn't accidentally erase it from the captured frame).
+const frameIdle = vi.hoisted(() => vi.fn(async () => undefined));
+const frameId = vi.hoisted(() => vi.fn<() => number | null>(() => 8765));
+vi.mock("../recording-frame", () => ({
+  whenRecordingFrameIdle: frameIdle,
+  pinRecordingFrameForCapture: frameId
+}));
 vi.mock("../recording-controller", () => ({
-  getRecordingControllerPid: () => 4242,
+  pinRecordingControllerForCapture: () => 1234,
   applyRecordingStateToController: () => undefined,
   installRecordingController: () => undefined
 }));
@@ -995,8 +994,11 @@ describe("RecordingService unavailable packaged recorder", () => {
   });
 });
 
-describe("RecordingService.start excludePids", () => {
-  test("start command excludes ONLY the recording-controller HUD pid", async () => {
+describe("macOS recorder window exclusions", () => {
+  test.each([8765, null])("zero-countdown start sends only the HUD and enabled frame (frame %s)", async (id) => {
+    const ready = deferred<undefined>();
+    frameIdle.mockReturnValueOnce(ready.promise);
+    frameId.mockReturnValueOnce(id);
     const { __setRecordingServiceForTests, getRecordingService } = await import(
       "../recording-service"
     );
@@ -1010,21 +1012,19 @@ describe("RecordingService.start excludePids", () => {
       .catch((err: Error) => (outcome = err));
     await vi.advanceTimersByTimeAsync(0);
 
+    expect(mocks.spawnedChildren).toHaveLength(0);
+    ready.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
     const child = mocks.spawnedChildren[0]!;
     const startCmd = JSON.parse(child.stdin.write.mock.calls[0]![0].trim());
-    // Narrowed exclusion: just the HUD overlay PID, not the main
-    // process or any other PwrSnap renderer. This is what lets users
-    // record their own Library/Settings window without it being
-    // erased from the captured frame.
-    expect(startCmd.excludePids).toEqual([4242]);
-    expect(startCmd.excludePids).not.toContain(process.pid);
-
     // Don't leak the in-flight start.
     const cancelDone = service.cancel();
     await vi.advanceTimersByTimeAsync(600);
     await cancelDone;
     await vi.advanceTimersByTimeAsync(16_000);
     await startPromise;
+    expect(startCmd.excludeWindowIds).toEqual(id === null ? [1234] : [1234, id]);
+    expect(startCmd).not.toHaveProperty("excludePids");
     expect(outcome).toBeInstanceOf(Error);
   });
 });
@@ -2580,6 +2580,7 @@ describe("RecordingService burst on darwin", () => {
     const startCmd = JSON.parse(child.stdin.write.mock.calls[0]![0].trim()) as Record<string, unknown>;
     expect(startCmd).toMatchObject({
       mode: "burst",
+      excludeWindowIds: [1234, 8765],
       burstDir: join("/tmp/pwrsnap-burst-fake", "frames"),
       burstFps: 10,
       burstMaxFrames: 300,

@@ -159,7 +159,11 @@ vi.mock("../camera-recording", () => ({
   finishCameraRecording: () => scheduled(Promise.resolve(null), "camera finish"),
   markCameraScreenStart() {}, markCameraScreenStartUtc() {}, prepareCameraPreview() {}, confirmCameraPreviewExclusion() {}
 }));
-vi.mock("../recording-controller", () => ({ getRecordingControllerPid: () => null }));
+vi.mock("../recording-controller", () => ({ pinRecordingControllerForCapture: () => 1234 }));
+vi.mock("../recording-frame", () => ({
+  whenRecordingFrameIdle: async () => undefined,
+  pinRecordingFrameForCapture: () => null
+}));
 vi.mock("../ffmpeg-resolver", () => ({ resolveFfmpegPath: () => "/fake/ffmpeg" }));
 vi.mock("../../capture/window-list", () => ({ listWindows: async () => [] }));
 vi.mock("../../capture/capture-storage-gate", () => ({ runWithCapturesDirFallback: (write: (path: string) => unknown) => write("/captures") }));

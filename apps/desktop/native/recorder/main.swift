@@ -8,6 +8,7 @@
 //   start  → { "type": "start", "displayId": 1, "rect": { "x": …, "y": …,
 //             "w": …, "h": … }, "outputPath": "/tmp/foo.mp4",
 //             "systemAudio": true, "microphone": false,
+//             "excludeWindowIds": [123, 456],
 //             "showsCursor": true }   // optional; omitted ⇒ true
 //   muteAudio → { "type": "muteAudio", "requestId": 1,
 //                 "source": "microphone", "muted": true, "expiresAtNs": "..." }
@@ -62,13 +63,8 @@ struct StartRequest: Decodable {
     /// enumeration so the user doesn't see "1" frozen waiting for
     /// the cold launch.
     let captureAtMs: Double?
-    /// Explicit PIDs to exclude from the SCContentFilter — our
-    /// Electron main process + every renderer BrowserWindow PID.
-    /// More targeted than bundle-ID matching, which in dev catches
-    /// every Electron app (PwrAgent, VS Code, etc.) and broadens
-    /// the daemon-side filter surface unnecessarily. Each PID is
-    /// matched against `SCRunningApplication.processID`.
-    let excludePids: [Int]?
+    /// CGWindowIDs of the HUD and (when enabled) the recording frame.
+    let excludeWindowIds: [CGWindowID]
     /// Camera preview is excluded by window identity, never by the Electron
     /// main PID (which would also remove the user's Library window).
     let cameraPreview: CameraPreviewIdentity?
@@ -85,11 +81,6 @@ struct StartRequest: Decodable {
     /// Backing pixels per point of the recorded display. Burst captures at
     /// full resolution; video keeps its historical point-sized output.
     let pixelScale: Double?
-}
-
-struct CameraPreviewIdentity: Decodable {
-    let title: String
-    let ownerPid: Int
 }
 
 struct RectPayload: Decodable {
@@ -205,7 +196,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var burstPointer: PointerTracker?
 
     func start(req: StartRequest) async {
-        diag("start() called displayId=\(req.displayId) rect=\(req.rect.x),\(req.rect.y) \(req.rect.w)x\(req.rect.h) captureAtMs=\(req.captureAtMs ?? -1) excludePids=\(req.excludePids ?? [])")
+        diag("start() called displayId=\(req.displayId) rect=\(req.rect.x),\(req.rect.y) \(req.rect.w)x\(req.rect.h) captureAtMs=\(req.captureAtMs ?? -1) excludeWindowIds=\(req.excludeWindowIds)")
         outputURL = URL(fileURLWithPath: req.outputPath)
         // Defensive cleanup — overwrite any stale file at the path
         // (recorder picks a unique tmp path per session normally).
@@ -214,15 +205,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         // Prime the SCShareableContent cache early — first call is
         // the slow one (3-5s on cold launch, < 100ms once cached).
         // We do this BEFORE the captureAtMs sleep so the cold cost
-        // overlaps with the visible countdown. The actual filter +
-        // stream are built AFTER the sleep against a FRESH
-        // SCShareableContent (see below) because the
-        // SCRunningApplication references in the first snapshot
-        // can be invalidated by the time we sleep through 3
-        // seconds of countdown — the daemon then rejects the
-        // stream-start with -3805 "application connection
-        // interrupted". Re-querying right before startCapture
-        // gives us a guaranteed-fresh list.
+        // overlaps with the visible countdown. Resolve the window IDs
+        // after the countdown so the stream uses fresh SCWindow objects.
         diag("priming SCShareableContent")
         do {
             let primed = try await SCShareableContent.excludingDesktopWindows(
@@ -235,8 +219,6 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             emitError("shareable_content_failed", "\(error)")
             return
         }
-
-        let excludePids = Set(req.excludePids ?? [Int(getppid())])
 
         // sourceRect crops the captured frame to the user's rectangle
         // before encoding — cheaper than recording the whole screen
@@ -411,110 +393,54 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
 
-        // Re-fetch SCShareableContent and build the filter/stream
-        // NOW (post-sleep). The cache was primed before the sleep
-        // so this second call is < 100ms. Two reasons we rebuild
-        // here instead of carrying the original snapshot through:
-        //
-        //  1) SCRunningApplication references in a 3-second-old
-        //     SCShareableContent can be invalidated by the daemon
-        //     (apps started/stopped during the countdown), and the
-        //     stale refs in our SCContentFilter caused -3805
-        //     "application connection interrupted" failures at
-        //     startCapture time.
-        //  2) The daemon also doesn't appreciate seeing an SCStream
-        //     created and then sitting idle for 1–3s while we
-        //     sleep. Building the stream right before startCapture
-        //     avoids the idle window.
-        //
-        // We also do a single-shot retry with an EMPTY exclusion
-        // list on -3805 — better to ship the recording with our
-        // HUD visible than to fail entirely. (The HUD is small and
-        // top-of-screen by default; a captured frame with it is
-        // still useful.)
-        diag("refetching SCShareableContent (post-sleep)")
-        let freshDisplays: SCShareableContent
-        do {
-            freshDisplays = try await SCShareableContent.excludingDesktopWindows(
-                false, onScreenWindowsOnly: false)
-        } catch {
-            diag("SHARE-REFRESH-FAILED: \(error)")
-            emitError("shareable_content_refresh_failed", "\(error)")
-            return
+        // A -3805 interruption can invalidate the daemon's references.
+        // Resolve the same IDs against a fresh snapshot on every attempt,
+        // including a retry when a just-shown panel hasn't appeared yet.
+        let required = Set(req.excludeWindowIds)
+        for attempt in 1...2 {
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(
+                    false, onScreenWindowsOnly: false)
+            } catch {
+                emitError("shareable_content_refresh_failed", "\(error)")
+                return
+            }
+            let matched = content.displays.first(where: { $0.displayID == req.displayId })
+            guard let display = matched ?? content.displays.first else {
+                emitError("no_display", "no display matched id \(req.displayId)")
+                return
+            }
+            guard let excluded = recordingExclusions(
+                windows: content.windows, required: required, preview: req.cameraPreview
+            ) else {
+                diag("attempt \(attempt): missing recording overlay in SCShareableContent")
+                if attempt == 1 {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    continue
+                }
+                emitError("start_capture_failed", "ScreenCaptureKit could not exclude the recording controls.")
+                return
+            }
+            diag("attempt \(attempt): display=\(display.displayID) excluded windows=\(excluded.windows.map { $0.windowID })")
+            let filter = SCContentFilter(display: display, excludingWindows: excluded.windows)
+            switch await openStream(filter: filter, cfg: cfg) {
+            case .started:
+                emit(["event": "cameraPreview", "excluded": excluded.previewExcluded])
+                announceStarted(rect: req.rect)
+                return
+            case .failed:
+                return
+            case .interrupted:
+                continue
+            }
         }
-        diag("fresh: \(freshDisplays.displays.count) display(s), \(freshDisplays.applications.count) app(s)")
-        for d in freshDisplays.displays {
-            diag("  display id=\(d.displayID) size=\(d.width)x\(d.height) matchesReq=\(d.displayID == req.displayId)")
-        }
-        let matched = freshDisplays.displays.first(where: { $0.displayID == req.displayId })
-        guard let display = matched ?? freshDisplays.displays.first else {
-            emitError("no_display", "no display matched id \(req.displayId)")
-            return
-        }
-        diag("using display id=\(display.displayID) (matchedRequested=\(matched != nil))")
-
-        let started = await openStream(
-            display: display,
-            applications: freshDisplays.applications,
-            windows: freshDisplays.windows,
-            excludePids: excludePids,
-            previewWindows: freshDisplays.windows.filter {
-                guard let preview = req.cameraPreview else { return false }
-                return $0.title == preview.title && Int($0.owningApplication?.processID ?? 0) == preview.ownerPid
-            },
-            cfg: cfg
-        )
-        diag("openStream attempt 1 returned \(started)")
-        if started {
-            announceStarted(rect: req.rect)
-            return
-        }
-
-        // Fallback: retry once with no exclusion list. If the
-        // daemon rejected us because of stale SCRunningApplication
-        // refs in the filter, a no-exclusion filter sidesteps that
-        // entirely. The HUD will appear in the recorded frame —
-        // not ideal, but vastly better than the recording failing
-        // outright.
-        FileHandle.standardError.write(
-            "[recorder] retrying with empty exclusion list after -3805\n"
-                .data(using: .utf8)!
-        )
-        let retried = await openStream(
-            display: display,
-            applications: freshDisplays.applications,
-            windows: freshDisplays.windows,
-            excludePids: [],
-            // Preserve the window exclusion even on the app-filter fallback.
-            previewWindows: freshDisplays.windows.filter {
-                guard let preview = req.cameraPreview else { return false }
-                return $0.title == preview.title && Int($0.owningApplication?.processID ?? 0) == preview.ownerPid
-            },
-            cfg: cfg
-        )
-        diag("openStream attempt 2 returned \(retried)")
-        if retried {
-            announceStarted(rect: req.rect)
-        } else {
-            // Both attempts failed. openStream emitted the error
-            // for non-3805 cases; for -3805 specifically (which
-            // didn't trigger an emit), surface a final error here
-            // so TS doesn't hang on startedPromise.
-            emitError(
-                "start_capture_failed",
-                "ScreenCaptureKit rejected the stream with -3805 twice. Try restarting PwrSnap; if it persists, restart the Mac."
-            )
-        }
+        emitError("start_capture_failed", "ScreenCaptureKit interrupted the stream on retry (-3805). Try restarting PwrSnap.")
     }
 
+    private enum StreamStart { case started, interrupted, failed }
+
     /**
-     * Build the SCContentFilter from `applications` (filtered by
-     * `excludePids`), create the SCStream, add outputs, and call
-     * startCapture. Returns `true` on success, `false` if the
-     * daemon rejected the stream with -3805 (caller retries),
-     * and emits a fatal error + returns false on any other
-     * failure.
-     *
      * Handles two -3805 surfacing paths:
      *  1. startCapture throws synchronously with the error.
      *  2. startCapture succeeds, but didStopWithError fires
@@ -523,34 +449,13 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
      *     time to surface this, then check `streamStartError`.
      */
     @available(macOS 13.0, *)
-    private func openStream(
-        display: SCDisplay,
-        applications: [SCRunningApplication],
-        windows: [SCWindow],
-        excludePids: Set<Int>,
-        previewWindows: [SCWindow],
-        cfg: SCStreamConfiguration
-    ) async -> Bool {
-        diag("openStream entered displayId=\(display.displayID) excludePids=\(excludePids.sorted())")
+    private func openStream(filter: SCContentFilter, cfg: SCStreamConfiguration) async -> StreamStart {
         // Reset per-attempt state. The delegate uses streamPhase to
         // decide whether to capture or forward errors, so this MUST
         // be reset before we touch SCStream.
         streamPhase = "starting"
         streamStartError = nil
 
-        let excludedApps = applications.filter { excludePids.contains(Int($0.processID)) }
-        diag("filter built: \(excludedApps.count) app(s) excluded")
-        let filter: SCContentFilter
-        if previewWindows.isEmpty {
-            filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
-        } else {
-            // A window exclusion preserves desktop/dock pixels and removes only
-            // the preview plus the windows belonging to already-excluded HUD PIDs.
-            let previewIds = Set(previewWindows.map { $0.windowID })
-            filter = SCContentFilter(display: display, excludingWindows: windows.filter {
-                previewIds.contains($0.windowID) || excludePids.contains(Int($0.owningApplication?.processID ?? 0))
-            })
-        }
         diag("creating SCStream")
         let s = SCStream(filter: filter, configuration: cfg, delegate: self)
         diag("SCStream created, adding outputs")
@@ -562,7 +467,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         } catch {
             diag("addStreamOutput failed: \(error)")
             emitError("add_output_failed", "\(error)")
-            return false
+            return .failed
         }
         stream = s
         diag("outputs added, calling startCapture")
@@ -575,10 +480,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             if isApplicationConnectionInterruptedError(err) {
                 diag("→ -3805, signaling retry")
                 stream = nil
-                return false
+                return .interrupted
             }
             emitError("start_capture_failed", "\(err)")
-            return false
+            return .failed
         }
 
         // Wait briefly for didStopWithError to potentially fire.
@@ -591,16 +496,15 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             stream = nil
             if isApplicationConnectionInterruptedError(err) {
                 diag("→ -3805, signaling retry")
-                return false
+                return .interrupted
             }
             emitError("start_capture_failed", "\(err)")
-            return false
+            return .failed
         }
 
         diag("settle window clean, transitioning to active")
         streamPhase = "active"
-        emit(["event": "cameraPreview", "excluded": !previewWindows.isEmpty])
-        return true
+        return .started
     }
 
     private func isApplicationConnectionInterruptedError(_ err: NSError) -> Bool {

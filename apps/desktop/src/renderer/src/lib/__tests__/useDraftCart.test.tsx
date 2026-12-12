@@ -7,7 +7,7 @@
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { DraftCart } from "@pwrsnap/shared";
+import type { DraftCartSnapshot } from "@pwrsnap/shared";
 import { useDraftCart } from "../useDraftCart";
 
 let container: HTMLDivElement | null = null;
@@ -17,8 +17,9 @@ let root: Root | null = null;
 // broadcast by invoking the registered callback directly.
 let subscribers: Map<string, (payload: unknown) => void>;
 
-function makeCart(overrides: Partial<DraftCart> = {}): DraftCart {
+function makeCart(overrides: Partial<DraftCartSnapshot> = {}): DraftCartSnapshot {
   return {
+    sequence: 0,
     name: "Untitled draft",
     captureIds: [],
     createdAt: "2026-05-28T00:00:00.000Z",
@@ -112,7 +113,7 @@ describe("useDraftCart", () => {
     const handler = subscribers.get("events:cart:changed");
     expect(handler).toBeDefined();
     await act(async () => {
-      handler!({ cart: makeCart({ name: "After", captureIds: ["a", "b", "c"] }) });
+      handler!({ cart: makeCart({ sequence: 1, name: "After", captureIds: ["a", "b", "c"] }) });
     });
     expect(read("name")).toBe("After");
     expect(read("ids")).toBe("a,b,c");
@@ -122,10 +123,11 @@ describe("useDraftCart", () => {
     const { read, dispatch } = await renderProbe({ ok: true, value: makeCart({ captureIds: ["a"] }) });
     const handler = subscribers.get("events:cart:changed")!;
     const ids = new Set(["a"]);
+    let sequence = 0;
     for (const captureId of ["b", "a", "c", "a", "b"]) {
       if (!ids.delete(captureId)) ids.add(captureId);
       const membership = {
-        captureId, present: ids.has(captureId), count: ids.size, modifiedAt: makeCart().modifiedAt
+        sequence: ++sequence, captureId, present: ids.has(captureId), count: ids.size, modifiedAt: makeCart().modifiedAt
       };
       await act(async () => {
         handler({ membership });
@@ -140,7 +142,7 @@ describe("useDraftCart", () => {
     let finish!: (result: unknown) => void;
     const { read } = await renderProbe(new Promise((resolve) => { finish = resolve; }));
     const handler = subscribers.get("events:cart:changed")!;
-    await act(async () => { handler({ cart: makeCart({ captureIds: ["new"] }) }); });
+    await act(async () => { handler({ cart: makeCart({ sequence: 1, captureIds: ["new"] }) }); });
     await act(async () => { finish({ ok: true, value: makeCart() }); });
     expect(read("ids")).toBe("new");
     expect(read("loading")).toBe("false");
@@ -148,14 +150,69 @@ describe("useDraftCart", () => {
 
   test("recovers a missing membership event from a snapshot", async () => {
     const { read, dispatch } = await renderProbe({ ok: true, value: makeCart() });
-    dispatch.mockResolvedValueOnce({ ok: true, value: makeCart({ captureIds: ["a", "b"] }) });
+    dispatch.mockResolvedValueOnce({ ok: true, value: makeCart({ sequence: 1, captureIds: ["a", "b"] }) });
     await act(async () => {
       subscribers.get("events:cart:changed")!({
-        membership: { captureId: "b", present: true, count: 2, modifiedAt: makeCart().modifiedAt }
+        membership: { sequence: 1, captureId: "b", present: true, count: 2, modifiedAt: makeCart().modifiedAt }
       });
     });
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(read("ids")).toBe("a,b");
+  });
+
+  test("a rejected read releases hydration so the next membership can recover", async () => {
+    let fail!: (error: Error) => void;
+    const { read, dispatch } = await renderProbe(new Promise((_, reject) => { fail = reject; }));
+    await act(async () => { fail(new Error("IPC unavailable")); });
+    expect.soft(read("loading")).toBe("false");
+    dispatch.mockResolvedValueOnce({ ok: true, value: makeCart({ sequence: 1, captureIds: ["a"] }) });
+    await act(async () => {
+      subscribers.get("events:cart:changed")!({
+        membership: { captureId: "a", present: true, count: 1, modifiedAt: makeCart().modifiedAt, sequence: 1 }
+      });
+    });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(read("ids")).toBe("a");
+  });
+
+  test.each(["stale", "rejected"])("coalesces changes during a %s hydration read", async (outcome) => {
+    let finish!: () => void;
+    const initial = new Promise((resolve, reject) => {
+      finish = () => outcome === "stale"
+        ? resolve({ ok: true, value: makeCart() })
+        : reject(new Error("IPC unavailable"));
+    });
+    const { read, dispatch } = await renderProbe(initial);
+    const handler = subscribers.get("events:cart:changed")!;
+    const ids = ["a", "b", "c"];
+    dispatch.mockResolvedValueOnce({ ok: true, value: makeCart({ sequence: 3, captureIds: ids }) });
+    for (const [index, captureId] of ids.entries()) {
+      const sequence = index + 1;
+      await act(async () => {
+        handler({ membership: { captureId, sequence, present: true, count: sequence, modifiedAt: makeCart().modifiedAt } });
+      });
+    }
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(read("ids")).toBe("a,b,c");
+    expect(read("loading")).toBe("false");
+  });
+
+  test("a missed removal and re-add restores order even when the count and timestamp match", async () => {
+    const snapshot = (sequence: number, captureIds: string[]) => makeCart({ sequence, captureIds });
+    const { read, dispatch } = await renderProbe({ ok: true, value: snapshot(5, ["a", "b"]) });
+    const handler = subscribers.get("events:cart:changed")!;
+    const event = {
+      membership: { captureId: "a", present: true, count: 2, modifiedAt: makeCart().modifiedAt, sequence: 7 }
+    };
+    dispatch.mockResolvedValueOnce({ ok: true, value: snapshot(7, ["b", "a"]) });
+    await act(async () => { handler(event); });
+    expect(read("ids")).toBe("b,a");
+    await act(async () => { handler(event); });
+    await act(async () => { handler({ cart: snapshot(5, ["a", "b"]) }); });
+    expect(read("ids")).toBe("b,a");
+    expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
   test("ignores malformed broadcast payloads (defensive guard)", async () => {

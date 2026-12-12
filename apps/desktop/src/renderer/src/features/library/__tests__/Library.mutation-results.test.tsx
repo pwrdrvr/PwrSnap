@@ -359,7 +359,7 @@ beforeEach(() => {
     if (name === "sizzle:list") return ok({ projects: [] });
     if (name === "app:version") return ok({ version: "0.0.0-test" });
     if (name === "library:counts") return ok({ total: rows.length });
-    if (name === "cart:get") return ok({ ...emptyCart, captureIds: [...mocks.cartIds] });
+    if (name === "cart:get") return ok({ ...emptyCart, sequence: 0, captureIds: [...mocks.cartIds] });
     if (name === "cart:remove") {
       return cartRemoveResult((payload as { captureId: string }).captureId);
     }

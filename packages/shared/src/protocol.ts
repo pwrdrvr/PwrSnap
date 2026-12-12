@@ -2311,6 +2311,10 @@ export type DraftCart = {
   modifiedAt: string;
 };
 
+/** Process-local write sequence, captured in the same store queue slot
+ * as the draft. It is never written to draft-cart.json. */
+export type DraftCartSnapshot = DraftCart & { sequence: number };
+
 export type SizzleRenderProgressPhase =
   | "tts"
   | "compose"
@@ -6652,15 +6656,15 @@ export type Commands = {
   // The single global draft cart the user fills from the Library, then
   // commits into a new or existing Sizzle Reel. Mutations send
   // `events:cart:changed` to the Library to keep its views in sync.
-  "cart:get": { req: Record<string, never>; res: DraftCart };
+  "cart:get": { req: Record<string, never>; res: DraftCartSnapshot };
   /** Add the capture if absent, remove it if already present. New
    *  additions append to the END of `captureIds` (check order). */
-  "cart:toggle": { req: { captureId: string }; res: DraftCart };
+  "cart:toggle": { req: { captureId: string }; res: DraftCartSnapshot };
   /** Move the item at `from` to index `to` (clamped to bounds). */
-  "cart:reorder": { req: { from: number; to: number }; res: DraftCart };
-  "cart:remove": { req: { captureId: string }; res: DraftCart };
-  "cart:rename": { req: { name: string }; res: DraftCart };
-  "cart:clear": { req: Record<string, never>; res: DraftCart };
+  "cart:reorder": { req: { from: number; to: number }; res: DraftCartSnapshot };
+  "cart:remove": { req: { captureId: string }; res: DraftCartSnapshot };
+  "cart:rename": { req: { name: string }; res: DraftCartSnapshot };
+  "cart:clear": { req: Record<string, never>; res: DraftCartSnapshot };
   /**
    * Mint a new Sizzle Reel from the cart contents (scenes in cart
    * order), clear the cart, and return the new project. `name`

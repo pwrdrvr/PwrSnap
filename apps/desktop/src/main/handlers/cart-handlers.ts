@@ -21,7 +21,7 @@ import {
   ok,
   slugifyFilenameStem,
   type CaptureRecord,
-  type DraftCart,
+  type DraftCartSnapshot,
   type EventPayloads,
   type RenderPreset,
   type SizzleProject
@@ -202,7 +202,7 @@ async function writeCartArchive(
 
 // CartProvider is mounted only in the singleton Library. Toggle/remove
 // report final membership so a repeated event cannot undo the change.
-function broadcastCartChanged(cart: DraftCart, captureId?: string): void {
+function broadcastCartChanged(cart: DraftCartSnapshot, captureId?: string): void {
   const win = findMainLibraryWindow();
   if (win === null || win.isDestroyed()) return;
   const payload: EventPayloads[typeof EVENT_CHANNELS.cartChanged] = captureId === undefined
@@ -212,7 +212,8 @@ function broadcastCartChanged(cart: DraftCart, captureId?: string): void {
           captureId,
           present: cart.captureIds.includes(captureId),
           count: cart.captureIds.length,
-          modifiedAt: cart.modifiedAt
+          modifiedAt: cart.modifiedAt,
+          sequence: cart.sequence
         }
       };
   win.webContents.send(EVENT_CHANNELS.cartChanged, payload);

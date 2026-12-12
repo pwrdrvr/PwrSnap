@@ -40,6 +40,19 @@ describe("CartStore — basics", () => {
     expect((await makeStore().get()).captureIds).toEqual(["a", "b"]);
   });
 
+  it("sequences each write and its interleaved snapshots in queue order", async () => {
+    const store = makeStore();
+    const snapshots = await Promise.all([
+      store.get(), store.toggle("a"), store.toggle("b"), store.get(),
+      store.remove("a"), store.toggle("a"), store.get()
+    ]);
+    expect(snapshots.map((cart) => cart.sequence)).toEqual([0, 1, 2, 2, 3, 4, 4]);
+    expect(snapshots.at(-1)?.captureIds).toEqual(["b", "a"]);
+    const committed = await store.consume(async () => "saved");
+    expect(committed?.cart.sequence).toBe(5);
+    expect((await store.get()).sequence).toBe(5);
+  });
+
   it("get() on a fresh store returns an empty default cart", async () => {
     const store = makeStore();
     const cart = await store.get();

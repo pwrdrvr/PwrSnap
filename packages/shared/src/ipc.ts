@@ -654,7 +654,7 @@ export type PerfMarkPayload =
 import type {
   AiUsageThreadSurface,
   CartExportProgressEvent,
-  DraftCart,
+  DraftCartSnapshot,
   SizzleProject,
   SizzleRenderProgressEvent,
   VideoExportProgressEvent
@@ -732,8 +732,8 @@ export type EventPayloads = {
   [EVENT_CHANNELS.sizzleRenderProgress]: SizzleRenderProgressEvent;
   [EVENT_CHANNELS.sizzleCloseRequested]: { requestId: number };
   [EVENT_CHANNELS.cartChanged]:
-    | { cart: DraftCart }
-    | { membership: { captureId: string; present: boolean; count: number; modifiedAt: string } };
+    | { cart: DraftCartSnapshot }
+    | { membership: { captureId: string; present: boolean; count: number; modifiedAt: string; sequence: number } };
   [EVENT_CHANNELS.cartExportProgress]: CartExportProgressEvent;
   [EVENT_CHANNELS.renderProgress]: VideoExportProgressEvent;
   [EVENT_CHANNELS.appNotice]: { message: string };

@@ -8,17 +8,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CartStore } from "../../cart/cart-store";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { DraftCart, SizzleProject, SizzleScene } from "@pwrsnap/shared";
+import type { DraftCart, DraftCartSnapshot, SizzleProject, SizzleScene } from "@pwrsnap/shared";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (req: unknown) => Promise<unknown>>(),
   cart: {
-    get: vi.fn<() => Promise<DraftCart>>(),
-    toggle: vi.fn<(id: string) => Promise<DraftCart>>(),
-    remove: vi.fn<(id: string) => Promise<DraftCart>>(),
-    reorder: vi.fn<(from: number, to: number) => Promise<DraftCart>>(),
-    rename: vi.fn<(name: string) => Promise<DraftCart>>(),
-    clear: vi.fn<() => Promise<DraftCart>>()
+    get: vi.fn<() => Promise<DraftCartSnapshot>>(),
+    toggle: vi.fn<(id: string) => Promise<DraftCartSnapshot>>(),
+    remove: vi.fn<(id: string) => Promise<DraftCartSnapshot>>(),
+    reorder: vi.fn<(from: number, to: number) => Promise<DraftCartSnapshot>>(),
+    rename: vi.fn<(name: string) => Promise<DraftCartSnapshot>>(),
+    clear: vi.fn<() => Promise<DraftCartSnapshot>>()
   },
   sizzle: {
     get: vi.fn<(id: string) => Promise<SizzleProject | null>>(),
@@ -82,8 +82,9 @@ vi.mock("../../log", () => ({
   })
 }));
 
-function makeCart(overrides: Partial<DraftCart> = {}): DraftCart {
+function makeCart(overrides: Partial<DraftCartSnapshot> = {}): DraftCartSnapshot {
   return {
+    sequence: 0,
     name: "Untitled draft",
     captureIds: [],
     createdAt: "2026-05-28T00:00:00.000Z",
@@ -144,12 +145,14 @@ describe("cart:toggle", () => {
     for (let i = 0; i < n; i++) {
       const captureId = "cap-" + i;
       captureIds.push(captureId);
-      mocks.cart.toggle.mockResolvedValueOnce(makeCart({ captureIds: [...captureIds] }));
+      mocks.cart.toggle.mockResolvedValueOnce(makeCart({ captureIds: [...captureIds], sequence: i + 1 }));
       await toggle({ captureId });
     }
     expect.soft(mocks.unrelated).not.toHaveBeenCalled();
     expect(mocks.send.mock.calls.map(([, event]) => event.membership?.captureId)).toEqual(captureIds);
     expect(mocks.send.mock.calls.every(([, event]) => event.cart === undefined)).toBe(true);
+    expect(mocks.send.mock.calls.map(([, event]) => event.membership.sequence))
+      .toEqual(captureIds.map((_, index) => index + 1));
   });
 
   test("validates captureId", async () => {

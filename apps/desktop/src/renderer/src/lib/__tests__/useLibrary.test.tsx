@@ -124,7 +124,7 @@ describe("useLibrary refresh contract", () => {
   });
 });
 
-async function pagedLibrary(size = 201) {
+async function pagedLibrary(size = 201, autoPage = false) {
   vi.useFakeTimers();
   const records = Array.from({ length: size }, (_, index) => ({
     id: String(index),
@@ -153,9 +153,19 @@ async function pagedLibrary(size = 201) {
   };
   window.pwrsnapApi = { dispatch, on: () => () => undefined } as unknown as NonNullable<Window["pwrsnapApi"]>;
   const { useLibrary } = await import("../useLibrary");
+  const { useFilterDrain } = await import("../../features/library/filter-drain");
   let latest!: UseLibraryResult;
   function Probe() {
     latest = useLibrary();
+    useFilterDrain({
+      active: autoPage,
+      candidateCount: latest.rows.length,
+      visibleCount: latest.rows.filter((row) => row.id === "100").length,
+      loadedCount: latest.rows.length,
+      hasMore: latest.hasMore,
+      isLoadingMore: latest.isLoadingMore,
+      loadMore: latest.loadMore
+    });
     return null;
   }
   root = createRoot(document.createElement("div"));
@@ -191,6 +201,19 @@ test.each(["page first", "head first", "stale error"])(
     await p.answer(4);
   }
 );
+
+test("Retry re-arms automatic paging when the same head still hides the only match", async () => {
+  const p = await pagedLibrary(101, true);
+  await p.answer(1, listError);
+  expect(p.requests.map((r) => r.offset)).toEqual([0, 100]);
+  expect(p.current().error).toBe(listError.message);
+  await p.refresh();
+  await p.answer(2);
+  expect(p.requests.map((r) => r.offset)).toEqual([0, 100, 0, 100]);
+  await p.answer(3);
+  expect(p.current().rows).toEqual(p.records);
+  expect(p.current().error).toBeNull();
+});
 
 test("a failing cursor stays paused until a successful head refresh", async () => {
   const p = await pagedLibrary();

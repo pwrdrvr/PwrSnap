@@ -230,7 +230,7 @@ beforeEach(() => {
     }
     if (name === "sizzle:list") return ok({ projects: [] });
     if (name === "app:version") return ok({ version: "0.0.0-test" });
-    if (name === "cart:get" || name === "cart:toggle") return ok(emptyCart);
+    if (name === "cart:get" || name === "cart:toggle") return ok({ ...emptyCart, sequence: 0 });
     return ok(undefined);
   });
   subscribeMock.mockClear();

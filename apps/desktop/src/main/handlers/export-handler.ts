@@ -19,7 +19,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, link, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { ok, err } from "@pwrsnap/shared";
 import { bus } from "../command-bus";
@@ -206,9 +206,27 @@ async function mirrorTree(src: string, dest: string, signal?: AbortSignal): Prom
         signal?.throwIfAborted();
         try {
           await link(next.value.srcPath, next.value.destPath);
-        } catch {
+        } catch (error) {
           signal?.throwIfAborted();
-          await copyFile(next.value.srcPath, next.value.destPath);
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            // An unchanged hardlink already is the desired backup. Inspect
+            // the entry itself so a symlink to the source never qualifies.
+            const entry = await lstat(next.value.destPath, { bigint: true });
+            if (entry.isFile() && `${entry.dev}:${entry.ino}` === await identity(next.value.srcPath)) {
+              count++;
+              continue;
+            }
+          }
+          // A reused file can still be hardlinked to live data. Replace
+          // the directory entry without writing through the old inode.
+          const temp = join(dirname(next.value.destPath), `.capture-${randomUUID()}.tmp`);
+          try {
+            await copyFile(next.value.srcPath, temp);
+            signal?.throwIfAborted();
+            await rename(temp, next.value.destPath);
+          } finally {
+            await rm(temp, { force: true });
+          }
         }
         count++;
       }
@@ -243,7 +261,16 @@ async function* filesToMirror(
       const relPath = relative(src, srcPath);
       const destPath = join(dest, relPath);
       if (entry.isDirectory()) {
-        await mkdir(destPath, { recursive: true });
+        // The parent was already admitted. Never follow a reused nested
+        // symlink or junction into another tree, even several levels down.
+        try {
+          await mkdir(destPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          if (!(await lstat(destPath)).isDirectory()) {
+            throw new Error("Export destination contains a link or file in place of a directory");
+          }
+        }
         stack.push(srcPath);
         continue;
       }

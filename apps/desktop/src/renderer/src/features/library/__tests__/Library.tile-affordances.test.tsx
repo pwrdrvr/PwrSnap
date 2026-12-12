@@ -229,7 +229,7 @@ beforeEach(() => {
     }
     if (name === "sizzle:list") return ok({ projects: [] });
     if (name === "app:version") return ok({ version: "0.0.0-test" });
-    if (name === "cart:get" || name === "cart:toggle") return ok(cartState);
+    if (name === "cart:get" || name === "cart:toggle") return ok({ ...cartState, sequence: 0 });
     if (name === "capture:saveAs") return saveAsResult;
     if (name === "capture:editSummary") return ok(editSummaryResult);
     if (name === "capture:duplicate") {

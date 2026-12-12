@@ -6,7 +6,7 @@
 //   - rows: CaptureRecord[]      // accumulated across loaded pages
 //   - appStats / totalLive       // populated from the head-page response
 //   - kindStats / trashTotal     // ditto — sidebar Types + Trash counts
-//   - hasMore: boolean           // there's a nextCursor — call loadMore()
+//   - hasMore: boolean           // a next cursor is available and paging is enabled
 //   - loading, isLoadingMore     // first-fetch vs. successive-page state
 //   - loadMore(): Promise<void>  // appends the next page to `rows`
 //
@@ -325,7 +325,9 @@ export function useLibrary(): UseLibraryResult {
     loading: data.loading,
     isLoadingMore: data.isLoadingMore,
     rows: data.rows,
-    hasMore: data.nextCursor !== null,
+    // Expose a paused cursor to automatic loading effects. A successful
+    // Retry must re-arm them even if it returns the same head and count.
+    hasMore: data.nextCursor !== null && data.error === null,
     appStats: data.appStats,
     totalLive: data.totalLive,
     kindStats: data.kindStats,

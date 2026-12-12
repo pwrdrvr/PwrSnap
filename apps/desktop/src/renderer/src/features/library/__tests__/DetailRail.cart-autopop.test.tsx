@@ -79,10 +79,11 @@ async function renderRail(
   onGridActiveTabChange: ReturnType<typeof vi.fn>;
   pushCart: (cart: DraftCart) => Promise<void>;
 }> {
+  let sequence = 0;
   const handlers = new Map<string, Set<(payload: unknown) => void>>();
   window.pwrsnapApi = {
     dispatch: vi.fn(async (name: string) => {
-      if (name === "cart:get") return { ok: true, value: savedCart };
+      if (name === "cart:get") return { ok: true, value: { ...savedCart, sequence } };
       if (name === "capture:presetMetrics") return { ok: true, value: { metrics: [] } };
       return { ok: true, value: undefined };
     }),
@@ -125,7 +126,8 @@ async function renderRail(
     onGridActiveTabChange,
     pushCart: async (cart) => {
       await act(async () => {
-        for (const handler of handlers.get(EVENT_CHANNELS.cartChanged) ?? []) handler({ cart });
+        const snapshot = { ...cart, sequence: ++sequence };
+        for (const handler of handlers.get(EVENT_CHANNELS.cartChanged) ?? []) handler({ cart: snapshot });
       });
       await flush();
     }

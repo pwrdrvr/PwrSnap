@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { existsSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile, stat, symlink } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, writeFile, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -119,6 +119,51 @@ describe("exportLibrary", () => {
     await expect(exportLibrary(destination)).rejects.toThrow(/destination/i);
     expect(await readFile(manifest, "utf8")).toBe("previous");
     expect(existsSync(join(destination, "pwrsnap.db"))).toBe(false);
+  });
+
+  test.each(["2026", "2026/12"])("never writes through a reused mirror junction at %s", async (folder) => {
+    const destination = join(tempRoot, "backup");
+    const alias = join(destination, "captures", folder);
+    const live = join(mocks.homeRoot, "other");
+    const source = join(mocks.documentsRoot, folder);
+    await mkdir(source, { recursive: true });
+    await mkdir(live, { recursive: true });
+    await mkdir(join(alias, ".."), { recursive: true });
+    await symlink(live, alias, "junction");
+    await writeFile(join(source, "capture"), "replacement");
+    await writeFile(join(live, "capture"), "original");
+    const { exportLibrary } = await import("../export-handler");
+    await expect.soft(exportLibrary(destination)).rejects.toThrow(/destination/i);
+    expect(await readFile(join(live, "capture"), "utf8")).toBe("original");
+    expect(existsSync(join(destination, "manifest.json"))).toBe(false);
+  });
+
+  test("a repeated export keeps unchanged files hardlinked", async () => {
+    const destination = join(tempRoot, "backup");
+    await mkdir(mocks.documentsRoot, { recursive: true });
+    const source = join(mocks.documentsRoot, "capture");
+    await writeFile(source, "original");
+    const { exportLibrary } = await import("../export-handler");
+    await exportLibrary(destination);
+    await exportLibrary(destination);
+    expect((await stat(join(destination, "captures", "capture"))).ino).toBe((await stat(source)).ino);
+  });
+
+  test("a reused backup file cannot overwrite the live inode it was linked to", async () => {
+    const destination = join(tempRoot, "backup");
+    const mirror = join(destination, "captures", "2026");
+    const source = join(mocks.documentsRoot, "2026");
+    await mkdir(source, { recursive: true });
+    await mkdir(mirror, { recursive: true });
+    await mkdir(mocks.homeRoot);
+    const live = join(mocks.homeRoot, "original");
+    await writeFile(live, "original");
+    await link(live, join(mirror, "capture"));
+    await writeFile(join(source, "capture"), "replacement");
+    const { exportLibrary } = await import("../export-handler");
+    await exportLibrary(destination);
+    expect(await readFile(live, "utf8")).toBe("original");
+    expect(await readFile(join(mirror, "capture"), "utf8")).toBe("replacement");
   });
 
   test("cannot create its own source tree by choosing a missing capture root", async () => {

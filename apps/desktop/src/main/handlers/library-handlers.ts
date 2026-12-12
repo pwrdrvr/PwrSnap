@@ -67,7 +67,7 @@ import {
 } from "../process-split/event-relay";
 import { getRuntimeProcessRole } from "../process-role";
 import { activateForUserSurface } from "../process-split/activate-user-surface";
-import { signalLibraryWindowReady } from "../process-split/agent-bridge";
+import { signalIfLibraryReady } from "../process-split/library-window-ready";
 import { getMainLogger } from "../log";
 
 const log = getMainLogger("pwrsnap:library-handlers");
@@ -101,7 +101,7 @@ function bringLibraryForward(): {
     // frame. Activation rides the show, so we add nothing here.
     return { window: createMainWindow(), justCreated: true };
   }
-  // Existing window — already painted; re-surface it immediately.
+  // A second request may arrive before the first document finishes loading.
   if (existing.isMinimized()) existing.restore();
   if (!existing.isVisible()) existing.show();
   existing.focus();
@@ -110,9 +110,7 @@ function bringLibraryForward(): {
   // window behind the user's frontmost app. No-op off-darwin and in
   // other roles.
   activateForUserSurface();
-  // Disarm the agent's cold-launch watchdog: this window is already
-  // loaded, so no `did-finish-load` will fire to signal readiness.
-  signalLibraryWindowReady();
+  signalIfLibraryReady(existing.webContents);
   return { window: existing, justCreated: false };
 }
 

@@ -39,7 +39,7 @@ import { getMainLogFilePath, getMainLogger } from "./log";
 import { attachRendererStartupProfiling, isMainProcessStartupProfileActive } from "./startup-profiler";
 import { getRuntimeProcessRole } from "./process-role";
 import { activateForUserSurface } from "./process-split/activate-user-surface";
-import { signalLibraryWindowReady } from "./process-split/agent-bridge";
+import { trackLibraryDocument } from "./process-split/library-window-ready";
 import { showWindowWhenReady } from "./window-show";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-store";
 import { wireSizzleCloseBarrier } from "./sizzle/sizzle-close-barrier";
@@ -985,9 +985,6 @@ function instrumentLibraryLoadTiming(window: BrowserWindow): void {
   wc.on("dom-ready", () => log.info("library wc dom-ready", { id, ms: ms() }));
   wc.once("did-finish-load", () => {
     log.info("library wc did-finish-load", { id, ms: ms() });
-    // Cold-launch watchdog: tell the agent this window actually loaded
-    // so it disarms. No-op outside the library role.
-    signalLibraryWindowReady();
   });
   // DIAG (cold-launch race): a load that never starts/finishes is the
   // split-mode black-window symptom — surface every failure mode.
@@ -1102,10 +1099,11 @@ export function createMainWindow(): BrowserWindow {
       target: target.kind === "url" ? target.url : target.path
     });
   }
-  loadRenderer(window, target);
   if (splitDiag) {
+    trackLibraryDocument(webContents);
     instrumentLibraryLoadTiming(window);
   }
+  loadRenderer(window, target);
 
   // `showWindowWhenReady` handles the Linux `ready-to-show`
   // unreliability (see window-show.ts for the why); on macOS the

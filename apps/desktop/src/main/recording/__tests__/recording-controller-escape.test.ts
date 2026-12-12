@@ -4,8 +4,8 @@
 // then routed through the normal recording:cancel command.
 //
 // "Non-activating" is also a capture invariant, not just a keyboard
-// footnote — see the last describe block. Only the HUD window is
-// content-protected; the CONSEQUENCES of activating PwrSnap (menu bar
+// footnote — see the last describe block. The macOS recorder filters
+// the HUD, but the consequences of activating PwrSnap (menu bar
 // switch, the recorded app's title bar going inactive, its caret
 // disappearing) are inside the recorded rect and land in the file.
 
@@ -523,8 +523,7 @@ describe("recording-controller lead-in Escape shortcut", () => {
 });
 
 // Nothing PwrSnap shows during a take may end up in the take. The HUD
-// is the one window that is hidden from the recorder on macOS
-// (`setContentProtection(true)`) and anchored outside the recorded rect
+// is excluded by window ID on macOS and anchored outside the recorded rect
 // on Windows, and both of those are properties of the WINDOW only —
 // they do not extend to a native dialog raised from main, nor to the
 // app-activation side effects of letting the HUD take key focus.

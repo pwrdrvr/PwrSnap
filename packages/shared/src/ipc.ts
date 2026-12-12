@@ -124,7 +124,8 @@ export const EVENT_CHANNELS = {
    * tray's Stop-Recording row, the selector's countdown overlay,
    * and the float-over's video-loaded transition. Renderers that
    * mount mid-flight call `recording:state` once for the snapshot,
-   * then subscribe for subsequent transitions.
+   * then subscribe for subsequent transitions. During a take only the
+   * HUD receives audio meter and burst count updates on this channel.
    */
   recordingState: "events:recording:state",
   /** Main → tray renderer: work area of the display chosen for its next placement. */
@@ -148,7 +149,7 @@ export const EVENT_CHANNELS = {
    * The tray's "Restart Recording…" / "Cancel Recording…" items send
    * this instead of raising a native dialog. Nothing PwrSnap paints
    * during a take may land in the recorded rect, and only the HUD
-   * window is content-protected (macOS) / anchored outside the rect
+   * window is filtered out (macOS) / anchored outside the rect
    * (Windows) — see the type's doc comment for the take this ruined.
    */
   recordingControllerArm: "events:recording-controller:arm",

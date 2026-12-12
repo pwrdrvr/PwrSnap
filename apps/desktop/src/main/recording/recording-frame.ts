@@ -8,7 +8,7 @@
 // never interactive, and pinned TO the rect. Sharing a window would mean
 // one of them losing the property that makes it work.
 //
-// Both windows are content-protected, so neither appears in the file.
+// On macOS the recorder excludes both windows from its own stream.
 
 import { BrowserWindow, screen } from "electron";
 import { EVENT_CHANNELS, type RecordingFrameLayout, type RecordingState } from "@pwrsnap/shared";
@@ -21,6 +21,7 @@ import {
   type RecordingFramePlan
 } from "./recording-frame-geometry";
 import { getRecordingState, subscribeToRecordingState } from "./recording-state";
+import { recordingWindowId } from "./recording-window-id";
 
 const log = getMainLogger("pwrsnap:recording-frame");
 
@@ -28,6 +29,7 @@ let installed = false;
 let unsubscribe: (() => void) | null = null;
 
 let window: BrowserWindow | null = null;
+let pinnedSessionId: string | null = null;
 /** Set once the renderer has loaded; until then sends would be dropped. */
 let rendererReady = false;
 /** Last layout we computed, replayed on renderer load. */
@@ -191,6 +193,9 @@ async function apply(state: RecordingState): Promise<void> {
   }
   sessionPlan = plan;
 
+  // Display changes can restore a previously suppressed plan. Only the
+  // original window (if any) is excluded by the running macOS stream.
+  if (pinnedSessionId === state.sessionId && (window === null || window.isDestroyed())) return;
   const win = ensureWindow(plan);
   layout = { inset: plan.inset, mode: plan.mode, phase };
   sendLayout();
@@ -249,6 +254,7 @@ export function disposeRecordingFrame(): void {
   }
   installed = false;
   verdictSessionId = null;
+  pinnedSessionId = null;
   enabled = true;
   sessionPlan = null;
   queue = Promise.resolve();
@@ -256,7 +262,7 @@ export function disposeRecordingFrame(): void {
 }
 
 /**
- * Test seam — resolves once every transition queued so far has been
+ * Resolves once every transition queued so far has been
  * applied. Tests must await THIS rather than counting microtask turns:
  * a fixed number of `await Promise.resolve()` stops covering `apply`
  * the moment it gains another await, and every "nothing was drawn"
@@ -264,6 +270,12 @@ export function disposeRecordingFrame(): void {
  */
 export function whenRecordingFrameIdle(): Promise<void> {
   return queue.catch(() => undefined);
+}
+
+/** Once the filter is fixed, even a previously absent frame must stay absent. */
+export function pinRecordingFrameForCapture(sessionId: string): number | null {
+  pinnedSessionId = sessionId;
+  return window !== null && !window.isDestroyed() ? recordingWindowId(window) : null;
 }
 
 /** Test seam — the window id currently showing the frame, or null. */

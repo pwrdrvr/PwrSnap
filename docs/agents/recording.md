@@ -24,7 +24,7 @@ which scans the shipped stylesheet — jsdom does not resolve
 
 | Platform | Posture | Why |
 |---|---|---|
-| macOS 13+ | `straddle` — glow may kiss the inside edge | `setContentProtection(true)` → `NSWindow.sharingType = .none`, which SCStream honours. The HUD already relies on it. |
+| macOS 13+ | `straddle` — glow may kiss the inside edge | The recorder excludes the frame and HUD from its own ScreenCaptureKit stream by CGWindowID. |
 | Windows 10 2004+ | `outset` — nothing inside, ever | The recorder is FFmpeg `gdigrab` reading the desktop DC. Same reason `anchorAwayFromRecordedRect` exists for the HUD. |
 | Linux | `outset` | No content-protection concept at all. |
 
@@ -90,22 +90,23 @@ hide" (an NSPanel fade landed in users' screenshots) and "The recording
 frame may never paint inside the recorded rect". Both defects below
 shipped in [#496](https://github.com/pwrdrvr/PwrSnap/pull/496).
 
-### Only the HUD WINDOW is protected
+### Keep recording controls visible over remote desktop
 
-`collectOurPids()` narrows the capture filter's `excludePids` to the HUD
-renderer alone, and the HUD stays invisible through
-`setContentProtection(true)` set once in
-`createRecordingControllerWindow` — read the "Why per-window content
-protection instead of SCContentFilter PID exclusion" note there before
-reaching for a filter change; excluding the main process takes every
-other PwrSnap window out of the capture with it, because Electron may
-share a renderer across BrowserWindows.
+On macOS, use the recorder's `SCContentFilter(display:excludingWindows:)`
+for the HUD and frame. Global content protection can hide the controls
+from a remote operator. Excluding an entire process can hide the Library
+or Settings when the user wants to record those windows.
 
-So the protection is a property of that one window, and two things fall
-outside it:
+Use the CGWindowIDs from `BrowserWindow.getMediaSourceId()`. Wait for the
+frame preference before sending the IDs to Swift. Resolve every required ID
+in each fresh snapshot, including retries. If any are missing after retry,
+fail startup. Reload a crashed HUD renderer in the same
+window. Never show a replacement window outside the active filter.
 
-- **A native dialog raised from main.** An `NSAlert` has no
-  `sharingType`, and it is centred on the display, so it is inside
+The filter only covers the designated windows.
+
+- **A native dialog raised from main.** An `NSAlert` is outside
+  the exclusion list and centred on the display, so it is inside
   almost any recorded rect. On Windows the recorder is FFmpeg
   `gdigrab` reading the desktop DC, which captures it wherever it sits,
   and `recordingBackendCapabilities("win32")` offers both destructive
@@ -124,7 +125,7 @@ outside it:
 ### Where a mid-take confirmation goes
 
 The HUD already owns a two-press arm/confirm for Restart and Cancel, and
-it is the one surface that is content-protected on macOS and anchored
+it is excluded from the macOS stream and anchored
 outside the rect on Windows (`anchorAwayFromRecordedRect`). So the tray
 arms it over `EVENT_CHANNELS.recordingControllerArm` and gets out of the
 way.

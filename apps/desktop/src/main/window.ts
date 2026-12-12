@@ -2128,30 +2128,16 @@ export function createRecordingControllerWindow(): BrowserWindow {
   window.setAlwaysOnTop(true, "floating");
   window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   window.setMenuBarVisibility(false);
-  // Hide this window from EVERY screen capture — our own SCStream,
-  // macOS screencapture, QuickTime, third-party recorders. Maps to
-  // NSWindow.sharingType = .none under the hood.
-  //
-  // Why per-window content protection instead of SCContentFilter PID
-  // exclusion:
-  //   - The PID approach excluded the HUD's renderer process, but
-  //     also broke recording any OTHER PwrSnap window (Library,
-  //     Settings) because Electron may share renderers across
-  //     BrowserWindows — the daemon happily erased the recording
-  //     subject from the captured frame because it shared a PID.
-  //   - PID exclusion also depends on getOSProcessId() returning a
-  //     real PID at filter-build time. If the HUD's renderer was
-  //     still booting, we sent an empty exclude list and the HUD
-  //     painted into the capture.
-  //   - setContentProtection is a per-window flag set BEFORE the
-  //     window ever shows, so there's no race and no "wrong window"
-  //     collateral damage. Also makes the HUD invisible to OTHER
-  //     recorders running alongside us — a property we couldn't get
-  //     from our own filter no matter how clever it was.
-  window.setContentProtection(true);
-  loadRenderer(window, rendererTarget("recording-controller"));
+  // On macOS only our SCStream excludes this window. Global protection
+  // would hide the controls from remote desktop users as well.
+  if (process.platform !== "darwin") window.setContentProtection(true);
+  loadRecordingControllerRenderer(window);
   window.webContents.setVisualZoomLevelLimits(1, 1);
   return window;
+}
+
+export function loadRecordingControllerRenderer(window: BrowserWindow): void {
+  loadRenderer(window, rendererTarget("recording-controller"));
 }
 
 /**
@@ -2196,7 +2182,7 @@ export function createPermissionGuideWindow(size: { width: number; height: numbe
   // to be wherever it is, or the user is left looking at Settings alone.
   window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   window.setMenuBarVisibility(false);
-  // Deliberately NOT content-protected, unlike the recording HUD: this panel
+  // Deliberately NOT content-protected: this panel
   // is up only while capture is blocked, so it can never land in our own
   // take, and users need to screenshot it to ask for help.
   loadRenderer(window, rendererTarget("permission-guide"));
@@ -2264,14 +2250,9 @@ export function createRecordingFrameWindow(bounds: {
     window.setAlwaysOnTop(true);
   }
   window.setMenuBarVisibility(false);
-  // On macOS this is load-bearing: it is what makes the `straddle`
-  // posture legal, letting the glow kiss the inside of the rect without
-  // reaching the file. On Windows it is defence in depth only — FFmpeg
-  // gdigrab reads the desktop DC, so the geometry (strictly outside the
-  // rect) is what actually protects the capture there. Do not let a
-  // future change trade the outset geometry away on the strength of
-  // this call.
-  window.setContentProtection(true);
+  // The macOS straddle geometry relies on our recorder's window filter.
+  // Keep outset geometry on Windows/Linux even with content protection.
+  if (process.platform !== "darwin") window.setContentProtection(true);
   loadRenderer(window, rendererTarget("recording-frame"));
   window.webContents.setVisualZoomLevelLimits(1, 1);
   return window;

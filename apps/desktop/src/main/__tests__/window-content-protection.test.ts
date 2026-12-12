@@ -1,22 +1,3 @@
-// Pins setContentProtection(true) on the recording-controller HUD
-// window. This is the load-bearing way we hide the HUD overlay
-// (countdown leader, "Starting recorder…", Stop/Restart/Cancel
-// pill) from EVERY screen capture — ours, macOS screencapture,
-// QuickTime, third-party recorders.
-//
-// We previously relied on SCContentFilter.excludingApplications
-// with our own PID list, which broke twice:
-//   - Electron sometimes shares renderer processes across
-//     BrowserWindows, so excluding the HUD's PID also erased
-//     other PwrSnap windows from the captured frame (e.g. the
-//     Library you were trying to record).
-//   - getOSProcessId() returned 0 mid-construction so we sent an
-//     empty exclude list and the HUD painted into the recording.
-//
-// setContentProtection is per-window, set BEFORE first show, and
-// the OS-level switch. If a future refactor removes the call or
-// moves the HUD to a different factory, THIS TEST catches it.
-
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 type WindowSpy = {
@@ -114,75 +95,28 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-describe("createRecordingControllerWindow content protection", () => {
-  test("calls setContentProtection(true) so the HUD is invisible to every screen capture", async () => {
-    const { createRecordingControllerWindow } = await import("../window");
-    createRecordingControllerWindow();
+describe.each(["darwin", "win32", "linux"])("%s recording overlay visibility", (platform) => {
+  test("only the macOS recorder owns exclusion of the HUD and frame", async () => {
+    const original = process.platform;
+    try {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      const { createRecordingControllerWindow, createRecordingFrameWindow } = await import("../window");
+      createRecordingControllerWindow();
+      createRecordingFrameWindow({ x: 100, y: 100, width: 400, height: 300 });
 
-    expect(constructed).toHaveLength(1);
-    const spy = constructed[0]!;
-    expect(spy.setContentProtection).toHaveBeenCalledTimes(1);
-    expect(spy.setContentProtection).toHaveBeenCalledWith(true);
-  });
-
-  test("setContentProtection is called BEFORE the renderer loads (no painted-but-visible window)", async () => {
-    const { createRecordingControllerWindow } = await import("../window");
-    createRecordingControllerWindow();
-
-    const spy = constructed[0]!;
-    // Both loadFile and loadURL are valid paths depending on dev vs
-    // packaged. Whichever was used, setContentProtection must have
-    // fired first so there's no race where the HUD shows in a
-    // capture between window construction and the protection call.
-    const protectOrder = spy.setContentProtection.mock.invocationCallOrder[0]!;
-    const fileOrder = spy.loadFile.mock.invocationCallOrder[0];
-    const urlOrder = spy.loadURL.mock.invocationCallOrder[0];
-    const loadOrder = fileOrder ?? urlOrder;
-    if (loadOrder !== undefined) {
-      expect(protectOrder).toBeLessThan(loadOrder);
+      expect(constructed).toHaveLength(2);
+      for (const spy of constructed) {
+        if (platform === "darwin") {
+          expect(spy.setContentProtection).not.toHaveBeenCalled();
+        } else {
+          expect(spy.setContentProtection).toHaveBeenCalledExactlyOnceWith(true);
+          const load = spy.loadFile.mock.invocationCallOrder[0] ?? spy.loadURL.mock.invocationCallOrder[0];
+          expect(spy.setContentProtection.mock.invocationCallOrder[0]).toBeLessThan(load!);
+        }
+      }
+      expect(constructed[1]!.setIgnoreMouseEvents).toHaveBeenCalledWith(true);
+    } finally {
+      Object.defineProperty(process, "platform", { value: original, configurable: true });
     }
-  });
-});
-
-describe("createRecordingFrameWindow content protection", () => {
-  // The stake here is higher than for the HUD. The frame's macOS
-  // `straddle` posture deliberately paints INSIDE the recorded rect —
-  // the inset glow kiss and the corner ticks — and that is legal only
-  // because sharingType = .none keeps this window out of
-  // ScreenCaptureKit's stream. Drop this one call and every macOS
-  // region recording gets tangerine baked into the file, with nothing
-  // else failing. (On Windows/Linux the geometry is what protects the
-  // capture; this is defence in depth there.)
-  const BOUNDS = { x: 100, y: 100, width: 400, height: 300 };
-
-  test("calls setContentProtection(true) so the frame never reaches the file", async () => {
-    const { createRecordingFrameWindow } = await import("../window");
-    createRecordingFrameWindow(BOUNDS);
-
-    expect(constructed).toHaveLength(1);
-    const spy = constructed[0]!;
-    expect(spy.setContentProtection).toHaveBeenCalledTimes(1);
-    expect(spy.setContentProtection).toHaveBeenCalledWith(true);
-  });
-
-  test("setContentProtection is called BEFORE the renderer loads", async () => {
-    const { createRecordingFrameWindow } = await import("../window");
-    createRecordingFrameWindow(BOUNDS);
-
-    const spy = constructed[0]!;
-    const protectOrder = spy.setContentProtection.mock.invocationCallOrder[0]!;
-    const loadOrder =
-      spy.loadFile.mock.invocationCallOrder[0] ?? spy.loadURL.mock.invocationCallOrder[0];
-    if (loadOrder !== undefined) {
-      expect(protectOrder).toBeLessThan(loadOrder);
-    }
-  });
-
-  test("the frame can never eat a click on the content it sits over", async () => {
-    // Set once at construction and never flipped, unlike the HUD.
-    const { createRecordingFrameWindow } = await import("../window");
-    createRecordingFrameWindow(BOUNDS);
-
-    expect(constructed[0]!.setIgnoreMouseEvents).toHaveBeenCalledWith(true);
   });
 });

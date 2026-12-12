@@ -13,7 +13,7 @@
 //     a ~#232323 stripe, and the app's own text ghosted under ours.
 //
 //   • It is not only cosmetic. macOS hides the HUD from the capture with
-//     setContentProtection, but on Windows the recorder is gdigrab reading
+//     a stream filter, but on Windows the recorder is gdigrab reading
 //     the desktop DC, so on a full-display take the HUD — bleed-through
 //     and all — is in the user's MP4.
 //

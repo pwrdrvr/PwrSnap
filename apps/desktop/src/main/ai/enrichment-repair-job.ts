@@ -82,7 +82,7 @@ export type EnrichmentRepairDeps = {
    *  change in Settings applies to the rest of the job. */
   dispatchIntervalMs: () => Promise<number>;
   /** Enqueue one capture outside the live budget. */
-  enrich: (captureId: string) => Promise<Result<{ runId: string }, PwrSnapError>>;
+  enrich: (captureId: string, stillEligible?: () => boolean) => Promise<Result<{ runId: string }, PwrSnapError>>;
   cancelRun: (runId: string) => Promise<void>;
   /** Resolves with the run's terminal status and error, or null if
    *  `signal` aborts first. */
@@ -257,7 +257,7 @@ export class EnrichmentRepairRunner {
       const code = dispatched.error.code;
       const stopReason = STOP_CODES[code];
       if (stopReason !== undefined) return { kind: "stop", reason: stopReason };
-      return code === "not_found"
+      return code === "not_found" || code === "repair_skipped"
         ? { kind: "skipped" }
         : {
             kind: "failed",
@@ -329,7 +329,20 @@ export class EnrichmentRepairRunner {
       if (active.stopReason !== null) return null;
       await this.waitForPace(active);
       if (active.abort.signal.aborted || active.stopReason !== null) return null;
-      const result = await this.deps.enrich(captureId);
+      // Another run can claim this capture while we check the source,
+      // wait for the pace, or await settings inside the dispatcher.
+      const stillEligible = (): boolean => {
+        if (active.abort.signal.aborted) return false;
+        const status = this.deps.statusOf(captureId);
+        return status !== "other" && status !== "gone" && active.job.criteria.statuses.includes(status);
+      };
+      if (!stillEligible()) {
+        return {
+          ok: false as const,
+          error: { kind: "validation" as const, code: "repair_skipped", message: "Capture no longer eligible" }
+        };
+      }
+      const result = await this.deps.enrich(captureId, stillEligible);
       // Only a run that started sets the pace: a refusal sent nothing to
       // the model.
       if (result.ok) active.lastStartAt = this.deps.now();

@@ -665,7 +665,7 @@ type EnrichmentBudgetPolicy = "live" | "operator-repair";
 export type EnrichmentRepairDispatcher = {
   /** Enqueue one capture as `library-repair`, outside the live budget.
    *  Every other refusal (AI off, no consent, the breaker) still applies. */
-  enrich: (captureId: string) => Promise<Result<Res<"codex:enrich">, PwrSnapError>>;
+  enrich: (captureId: string, stillEligible?: () => boolean) => Promise<Result<Res<"codex:enrich">, PwrSnapError>>;
   /** Least time between two repair starts: one refill interval of the
    *  rate limit in force (the user's steady rate, without its burst). */
   dispatchIntervalMs: () => Promise<number>;
@@ -743,7 +743,8 @@ export function registerCodexHandlers(params?: {
   const enqueueEnrichment = async (
     req: Req<"codex:enrich">,
     ctx: CommandContext,
-    budgetPolicy: EnrichmentBudgetPolicy
+    budgetPolicy: EnrichmentBudgetPolicy,
+    stillEligible?: () => boolean
   ): Promise<Result<Res<"codex:enrich">, PwrSnapError>> => {
     const triggerSource = budgetPolicy === "operator-repair"
       ? "library-repair"
@@ -913,6 +914,10 @@ export function registerCodexHandlers(params?: {
           params?.turnTimeoutMs
         );
       };
+    // No await between the final eligibility read and claiming the capture.
+    if (stillEligible && !stillEligible()) {
+      return validationError("repair_skipped", "Capture no longer eligible");
+    }
     const run = createAiRun({
       captureId: capture.id,
       codexCommand,
@@ -1271,14 +1276,15 @@ export function registerCodexHandlers(params?: {
   }
 
   return {
-    enrich: async (captureId) => {
+    enrich: async (captureId, stillEligible) => {
       try {
         return await enqueueEnrichment(
           { captureId },
           // The scope a bus dispatch keyed by capture id gets, so deleting
           // the capture still aborts the run.
           { signal: bus.cancellationSignal(captureId), principal: "ipc" },
-          "operator-repair"
+          "operator-repair",
+          stillEligible
         );
       } catch (cause) {
         // What the bus turns a throwing handler into, so one bad capture

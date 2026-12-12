@@ -2131,9 +2131,13 @@ export function createRecordingControllerWindow(): BrowserWindow {
   // On macOS only our SCStream excludes this window. Global protection
   // would hide the controls from remote desktop users as well.
   if (process.platform !== "darwin") window.setContentProtection(true);
-  loadRenderer(window, rendererTarget("recording-controller"));
+  loadRecordingControllerRenderer(window);
   window.webContents.setVisualZoomLevelLimits(1, 1);
   return window;
+}
+
+export function loadRecordingControllerRenderer(window: BrowserWindow): void {
+  loadRenderer(window, rendererTarget("recording-controller"));
 }
 
 /**

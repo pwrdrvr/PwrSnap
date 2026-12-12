@@ -33,7 +33,7 @@ import {
 import { bus } from "../command-bus";
 import { hotkeyRecorderSuspension } from "../hotkeys/hotkey-recorder-suspension-instance";
 import { getMainLogger } from "../log";
-import { createRecordingControllerWindow } from "../window";
+import { createRecordingControllerWindow, loadRecordingControllerRenderer } from "../window";
 import { getRecordingState, subscribeToRecordingState } from "./recording-state";
 import { recordingWindowId } from "./recording-window-id";
 
@@ -299,7 +299,11 @@ function ensureWindow(): BrowserWindow {
       if (!isControllerPhase(live) || live.sessionId !== sessionId) return;
       if (pinned) {
         if (window !== createdWindow || createdWindow.isDestroyed()) return;
-        createdWindow.webContents.reload();
+        // Pinning can precede the first navigation commit. In that case
+        // reload has no HUD page to return to.
+        const url = createdWindow.webContents.getURL();
+        if (url === "" || url === "about:blank") loadRecordingControllerRenderer(createdWindow);
+        else createdWindow.webContents.reload();
       }
       applyRecordingStateToController(live);
     }, 100);

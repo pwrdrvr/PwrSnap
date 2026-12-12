@@ -406,8 +406,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
                 emitError("shareable_content_refresh_failed", "\(error)")
                 return
             }
-            let matched = content.displays.first(where: { $0.displayID == req.displayId })
-            guard let display = matched ?? content.displays.first else {
+            // The crop belongs to this display, even if it disconnects between attempts.
+            guard let display = content.displays.first(where: { $0.displayID == req.displayId }) else {
                 emitError("no_display", "no display matched id \(req.displayId)")
                 return
             }

@@ -8,6 +8,16 @@ import { expect, test } from "vitest";
 const run = promisify(execFile);
 const native = resolve(import.meta.dirname, "..", "native", "recorder");
 
+test("a disconnected display aborts the attempt before building a filter for another screen", async () => {
+  const source = await readFile(join(native, "main.swift"), "utf8");
+  const attempt = source.slice(source.indexOf("for attempt in 1...2"), source.indexOf("let filter = SCContentFilter"));
+  // The crop is display-local. Even if another monitor remains on retry,
+  // the only legal input to the filter is the requested display.
+  expect(attempt).toMatch(
+    /guard let display = content\.displays\.first\(where: \{ \$0\.displayID == req\.displayId \}\) else \{\s*emitError\("no_display", [^\n]+\s*return\s*\}/
+  );
+});
+
 test("the initial stream and retry use the same required window IDs", async () => {
   const source = await readFile(join(native, "main.swift"), "utf8");
   expect(source).not.toMatch(/excludingApplications:|excludePids/);

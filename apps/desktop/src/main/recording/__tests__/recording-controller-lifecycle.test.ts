@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => {
       isVisible: () => false,
       webContents: {
         listeners: rendererListeners,
+        getURL: vi.fn(() => "file:///index.html#stage=recording-controller"),
         reload: vi.fn(),
         on: vi.fn((event: string, listener: () => void) => rendererListeners.set(event, listener)),
         isDestroyed: () => destroyed,
@@ -44,6 +45,7 @@ const mocks = vi.hoisted(() => {
   }
   return {
     createWindow,
+    loadRecordingControllerRenderer: vi.fn(),
     windows: [] as ReturnType<typeof createWindow>[],
     state: { phase: "idle" } as RecordingState,
     dispatch: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
@@ -70,6 +72,7 @@ vi.mock("electron", () => ({
   }
 }));
 vi.mock("../../window", () => ({
+  loadRecordingControllerRenderer: mocks.loadRecordingControllerRenderer,
   createRecordingControllerWindow: () => {
     const window = mocks.createWindow();
     mocks.windows.push(window);
@@ -151,6 +154,22 @@ describe("recording controller lifecycle ownership", () => {
   afterEach(() => {
     controller.disposeRecordingController();
     vi.useRealTimers();
+  });
+
+  it.each(["", "about:blank"])("recovers a pinned HUD before its first navigation commits (%j)", async (url) => {
+    transition({ phase: "preflight", sessionId: "take_1", displayId: 1, rect: { x: 10, y: 20, w: 800, h: 600 } });
+    const hud = currentWindow();
+    hud.webContents.getURL.mockReturnValue(url);
+    controller.pinRecordingControllerForCapture("take_1");
+    crash();
+    transition(recording());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mocks.windows).toHaveLength(1);
+    expect(mocks.loadRecordingControllerRenderer).toHaveBeenCalledExactlyOnceWith(hud);
+    expect(hud.webContents.reload).not.toHaveBeenCalled();
+    expect(controller.canRecordingControllerConfirmDiscard()).toBe(false);
+    hud.webContents.listeners.get("did-finish-load")!();
+    expect(controller.canRecordingControllerConfirmDiscard()).toBe(true);
   });
 
   it("recovers a pinned HUD renderer without painting a new window into the stream", async () => {

@@ -162,6 +162,10 @@ async function run(startHeld: boolean, ops: readonly Op[]): Promise<void> {
     onSelectorPresentationRequest: () => () => undefined,
     onWindowListSnapshot: (h: (p: unknown) => void) => { snapshotHandler = h; return () => undefined; },
     onSelectorKey: () => () => undefined,
+    // Selector liveness (#879): main's ping and the answer. Not part of
+    // this model; the selector only needs the subscription to exist.
+    onSelectorLivenessPing: () => () => undefined,
+    answerSelectorLiveness: vi.fn(),
     onSelectorMode: (h: (p: unknown) => void) => { modeHandler = h; return () => undefined; },
     reportSelectorPicks: vi.fn(),
     requestSelectorFocus: vi.fn(),

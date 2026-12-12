@@ -200,12 +200,22 @@ async function writeCartArchive(
   }
 }
 
-function broadcastCartChanged(cart: DraftCart): void {
-  const payload: EventPayloads[typeof EVENT_CHANNELS.cartChanged] = { cart };
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
-    win.webContents.send(EVENT_CHANNELS.cartChanged, payload);
-  }
+// CartProvider is mounted only in the singleton Library. Toggle/remove
+// report final membership so a repeated event cannot undo the change.
+function broadcastCartChanged(cart: DraftCart, captureId?: string): void {
+  const win = findMainLibraryWindow();
+  if (win === null || win.isDestroyed()) return;
+  const payload: EventPayloads[typeof EVENT_CHANNELS.cartChanged] = captureId === undefined
+    ? { cart }
+    : {
+        membership: {
+          captureId,
+          present: cart.captureIds.includes(captureId),
+          count: cart.captureIds.length,
+          modifiedAt: cart.modifiedAt
+        }
+      };
+  win.webContents.send(EVENT_CHANNELS.cartChanged, payload);
 }
 
 function broadcastProjectsChanged(projects: SizzleProject[]): void {
@@ -231,7 +241,7 @@ export function registerCartHandlers(): void {
     const v = validateCartCaptureId(req);
     if (!v.ok) return err(v.error);
     const next = await cart.toggle(v.captureId);
-    broadcastCartChanged(next);
+    broadcastCartChanged(next, v.captureId);
     return ok(next);
   });
 
@@ -239,7 +249,7 @@ export function registerCartHandlers(): void {
     const v = validateCartCaptureId(req);
     if (!v.ok) return err(v.error);
     const next = await cart.remove(v.captureId);
-    broadcastCartChanged(next);
+    broadcastCartChanged(next, v.captureId);
     return ok(next);
   });
 

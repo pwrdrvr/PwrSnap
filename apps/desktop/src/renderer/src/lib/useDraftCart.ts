@@ -32,11 +32,8 @@ function isDraftCart(value: unknown): value is DraftCart {
  * updates pushed by the main process on every cart mutation (toggle /
  * reorder / remove / rename / clear / commit).
  *
- * Mirrors `useSizzleProjects` — fetch-once-then-subscribe, no polling.
- * The cart lives in the main process so two BrowserWindows (e.g. the
- * Library and a future detached panel) share one cart and stay in
- * sync on the next event tick.
- *
+ * A full snapshot replaces local state. Membership events apply in send
+ * order, with a fresh read if one arrives before hydration or reveals a gap.
  * Returns the cart + a loading flag so consumers can avoid flashing an
  * empty cart before the first read returns.
  */
@@ -46,26 +43,54 @@ export function useDraftCart(): { cart: DraftCart; loading: boolean } {
 
   useEffect(() => {
     let active = true;
-    void dispatch("cart:get", {}).then((r) => {
-      if (!active) return;
-      // Shape-check before commit. In production the bus guarantees a
-      // DraftCart; renderer test stubs that don't mock `cart:get`
-      // would otherwise crash here. Mirrors the useSizzleProjects
-      // guard rationale.
-      if (r.ok && isDraftCart(r.value)) {
-        setCart(r.value);
-      }
+    let current: DraftCart | null = null;
+    let reading = false;
+    let revision = 0;
+    const install = (next: DraftCart): void => {
+      current = next;
+      setCart(next);
       setLoading(false);
-    });
+    };
+    const refresh = (): void => {
+      if (reading) return;
+      reading = true;
+      const started = revision;
+      void dispatch("cart:get", {}).then((r) => {
+        if (!active) return;
+        reading = false;
+        if (started !== revision) {
+          if (current === null) refresh();
+          return;
+        }
+        if (r.ok && isDraftCart(r.value)) install(r.value);
+        else setLoading(false);
+      });
+    };
     const unsubscribe = subscribe(EVENT_CHANNELS.cartChanged, (payload) => {
-      if (
-        typeof payload === "object" &&
-        payload !== null &&
-        isDraftCart((payload as { cart?: unknown }).cart)
-      ) {
-        setCart((payload as { cart: DraftCart }).cart);
+      if (typeof payload !== "object" || payload === null) return;
+      if ("cart" in payload && isDraftCart(payload.cart)) {
+        revision++;
+        install(payload.cart);
+        return;
       }
+      if (!("membership" in payload)) return;
+      const change = payload.membership as Record<string, unknown> | null;
+      if (!change || typeof change.captureId !== "string" || typeof change.present !== "boolean" ||
+          typeof change.modifiedAt !== "string" || typeof change.count !== "number") return;
+      revision++;
+      if (current === null) return refresh();
+      const { captureId, present, count, modifiedAt } = change;
+      const ids = current.captureIds;
+      const captureIds = present === ids.includes(captureId)
+        ? ids
+        : present ? [...ids, captureId] : ids.filter((id) => id !== captureId);
+      if (captureIds.length !== count) {
+        current = null;
+        return refresh();
+      }
+      install({ ...current, captureIds, modifiedAt });
     });
+    refresh();
     return () => {
       active = false;
       unsubscribe();

@@ -118,6 +118,46 @@ describe("useDraftCart", () => {
     expect(read("ids")).toBe("a,b,c");
   });
 
+  test("ordered membership updates match cart order without refetching the draft", async () => {
+    const { read, dispatch } = await renderProbe({ ok: true, value: makeCart({ captureIds: ["a"] }) });
+    const handler = subscribers.get("events:cart:changed")!;
+    const ids = new Set(["a"]);
+    for (const captureId of ["b", "a", "c", "a", "b"]) {
+      if (!ids.delete(captureId)) ids.add(captureId);
+      const membership = {
+        captureId, present: ids.has(captureId), count: ids.size, modifiedAt: makeCart().modifiedAt
+      };
+      await act(async () => {
+        handler({ membership });
+        handler({ membership });
+      });
+      expect(read("ids")).toBe([...ids].join(","));
+    }
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  test("a full snapshot arriving during hydration wins over the earlier read", async () => {
+    let finish!: (result: unknown) => void;
+    const { read } = await renderProbe(new Promise((resolve) => { finish = resolve; }));
+    const handler = subscribers.get("events:cart:changed")!;
+    await act(async () => { handler({ cart: makeCart({ captureIds: ["new"] }) }); });
+    await act(async () => { finish({ ok: true, value: makeCart() }); });
+    expect(read("ids")).toBe("new");
+    expect(read("loading")).toBe("false");
+  });
+
+  test("recovers a missing membership event from a snapshot", async () => {
+    const { read, dispatch } = await renderProbe({ ok: true, value: makeCart() });
+    dispatch.mockResolvedValueOnce({ ok: true, value: makeCart({ captureIds: ["a", "b"] }) });
+    await act(async () => {
+      subscribers.get("events:cart:changed")!({
+        membership: { captureId: "b", present: true, count: 2, modifiedAt: makeCart().modifiedAt }
+      });
+    });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(read("ids")).toBe("a,b");
+  });
+
   test("ignores malformed broadcast payloads (defensive guard)", async () => {
     const { read } = await renderProbe({
       ok: true,

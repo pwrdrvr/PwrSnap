@@ -6650,10 +6650,8 @@ export type Commands = {
 
   // ── Project Asset Cart ──────────────────────────────────────────────
   // The single global draft cart the user fills from the Library, then
-  // commits into a new or existing Sizzle Reel. See `DraftCart`. Every
-  // mutating verb returns the updated cart so the renderer can render
-  // optimistically; they ALSO broadcast `events:cart:changed` so other
-  // windows / the DetailRail tab stay in sync.
+  // commits into a new or existing Sizzle Reel. Mutations send
+  // `events:cart:changed` to the Library to keep its views in sync.
   "cart:get": { req: Record<string, never>; res: DraftCart };
   /** Add the capture if absent, remove it if already present. New
    *  additions append to the END of `captureIds` (check order). */

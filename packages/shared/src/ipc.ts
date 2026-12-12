@@ -376,12 +376,9 @@ export const EVENT_CHANNELS = {
    *  the renderer flushes pending edits. Payload: `{ requestId: number }`. */
   sizzleCloseRequested: "events:sizzle:close-requested",
   /**
-   * Main → every BrowserWindow: the single global Project Asset Cart
-   * changed (toggle / reorder / remove / rename / clear / commit). The
-   * Library's cell checkboxes + the DetailRail Cart tab subscribe so
-   * they reflect the cart without polling. Payload is the full cart so
-   * subscribers don't round-trip `cart:get`.
-   * Type: `{ cart: DraftCart }`.
+   * Main → Library: keep the cell checkboxes and DetailRail in sync.
+   * Toggle and remove send the affected membership. Other mutations
+   * send a full cart snapshot.
    */
   cartChanged: "events:cart:changed",
   /**
@@ -734,7 +731,9 @@ export type EventPayloads = {
   [EVENT_CHANNELS.sizzleProjectsChanged]: { projects: SizzleProject[] };
   [EVENT_CHANNELS.sizzleRenderProgress]: SizzleRenderProgressEvent;
   [EVENT_CHANNELS.sizzleCloseRequested]: { requestId: number };
-  [EVENT_CHANNELS.cartChanged]: { cart: DraftCart };
+  [EVENT_CHANNELS.cartChanged]:
+    | { cart: DraftCart }
+    | { membership: { captureId: string; present: boolean; count: number; modifiedAt: string } };
   [EVENT_CHANNELS.cartExportProgress]: CartExportProgressEvent;
   [EVENT_CHANNELS.renderProgress]: VideoExportProgressEvent;
   [EVENT_CHANNELS.appNotice]: { message: string };

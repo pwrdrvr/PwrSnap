@@ -26,13 +26,19 @@ const mocks = vi.hoisted(() => ({
     update: vi.fn(),
     list: vi.fn<() => Promise<SizzleProject[]>>()
   },
+  unrelated: vi.fn(),
   send: vi.fn()
+}));
+
+vi.mock("../../window", () => ({
+  findMainLibraryWindow: () => ({ isDestroyed: () => false, webContents: { send: mocks.send } })
 }));
 
 vi.mock("electron", () => ({
   BrowserWindow: {
     getAllWindows: vi.fn(() => [
-      { isDestroyed: () => false, webContents: { send: mocks.send } }
+      { isDestroyed: () => false, webContents: { send: mocks.send } },
+      { isDestroyed: () => false, webContents: { send: mocks.unrelated } }
     ])
   }
 }));
@@ -110,6 +116,7 @@ beforeEach(() => {
   for (const fn of Object.values(mocks.cart)) fn.mockReset();
   for (const fn of Object.values(mocks.sizzle)) fn.mockReset();
   mocks.send.mockReset();
+  mocks.unrelated.mockReset();
 });
 
 async function load(name: string): Promise<(req: unknown) => Promise<unknown>> {
@@ -131,6 +138,20 @@ describe("cart:get", () => {
 });
 
 describe("cart:toggle", () => {
+  test.each([16, 32, 64])("%i additions send one ID per change to the Library alone", async (n) => {
+    const toggle = await load("cart:toggle");
+    const captureIds: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const captureId = "cap-" + i;
+      captureIds.push(captureId);
+      mocks.cart.toggle.mockResolvedValueOnce(makeCart({ captureIds: [...captureIds] }));
+      await toggle({ captureId });
+    }
+    expect.soft(mocks.unrelated).not.toHaveBeenCalled();
+    expect(mocks.send.mock.calls.map(([, event]) => event.membership?.captureId)).toEqual(captureIds);
+    expect(mocks.send.mock.calls.every(([, event]) => event.cart === undefined)).toBe(true);
+  });
+
   test("validates captureId", async () => {
     const h = await load("cart:toggle");
     const r = await h({});
@@ -146,7 +167,7 @@ describe("cart:toggle", () => {
     expect(mocks.cart.toggle).toHaveBeenCalledWith("cap-1");
     expect(mocks.send).toHaveBeenCalledWith(
       "events:cart:changed",
-      expect.objectContaining({ cart: expect.any(Object) })
+      expect.objectContaining({ membership: expect.objectContaining({ captureId: "cap-1", present: true }) })
     );
   });
 });

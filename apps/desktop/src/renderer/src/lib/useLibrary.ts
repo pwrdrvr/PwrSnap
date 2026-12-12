@@ -94,6 +94,7 @@ type QueuedHeadRefresh = {
 };
 
 let inFlightHead: Promise<LibraryRefreshResult> | null = null;
+let headGeneration = 0;
 let inFlightMore: Promise<void> | null = null;
 let queuedHeadRefresh: QueuedHeadRefresh | null = null;
 
@@ -172,6 +173,10 @@ function refetchHead(isInitial = false): Promise<LibraryRefreshResult> {
         return { ok: false, error: result.error };
       }
       const { rows, nextCursor, appStats, totalLive, kindStats, trashTotal } = result.value;
+      // Any page already requested belongs to the old cursor chain. Let
+      // the new head page immediately, even if the old reply is delayed.
+      headGeneration++;
+      inFlightMore = null;
       const nextTotalLive = totalLive ?? rows.length;
       const nextTrashTotal = trashTotal ?? 0;
       setSnapshot({
@@ -230,6 +235,7 @@ async function fetchHeadOnce(
 async function loadMore(): Promise<void> {
   if (inFlightMore !== null) return inFlightMore;
   if (snapshot.nextCursor === null) return;
+  const generation = headGeneration;
   inFlightMore = (async () => {
     setSnapshot({ ...snapshot, isLoadingMore: true, version: snapshot.version + 1 });
     try {
@@ -239,6 +245,7 @@ async function loadMore(): Promise<void> {
         includeDeleted: true,
         collapseSets: true
       });
+      if (generation !== headGeneration) return;
       if (!result.ok) {
         setSnapshot({
           ...snapshot,
@@ -257,7 +264,7 @@ async function loadMore(): Promise<void> {
         version: snapshot.version + 1
       });
     } finally {
-      inFlightMore = null;
+      if (generation === headGeneration) inFlightMore = null;
     }
   })();
   return inFlightMore;

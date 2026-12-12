@@ -123,3 +123,69 @@ describe("useLibrary refresh contract", () => {
     expect(latest!.trashTotal).toBe(2);
   });
 });
+
+async function pagedLibrary() {
+  vi.useFakeTimers();
+  const records = Array.from({ length: 201 }, (_, index) => ({
+    id: String(index),
+    captured_at: new Date(1_750_000_000_000 - index).toISOString()
+  }));
+  const requests: Array<{
+    offset: number;
+    answer: (error?: PwrSnapError) => void;
+  }> = [];
+  const dispatch = (name: string, req: { cursor?: { id: string }; limit: number }) => {
+    expect(name).toBe("library:list");
+    const offset = req.cursor ? Number(req.cursor.id) + 1 : 0;
+    const rows = records.slice(offset, offset + req.limit);
+    const last = rows.at(-1);
+    const nextCursor = rows.length === req.limit && last
+      ? { id: last.id, capturedAt: last.captured_at }
+      : null;
+    return new Promise((resolve) => {
+      requests.push({
+        offset,
+        answer: (error) => resolve(error
+          ? { ok: false, error }
+          : { ok: true, value: { rows, nextCursor, totalLive: records.length } })
+      });
+    });
+  };
+  window.pwrsnapApi = { dispatch, on: () => () => undefined } as unknown as NonNullable<Window["pwrsnapApi"]>;
+  const { useLibrary } = await import("../useLibrary");
+  let latest!: UseLibraryResult;
+  function Probe() {
+    latest = useLibrary();
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  await act(async () => { root?.render(createElement(Probe)); });
+  const answer = async (index: number, error?: PwrSnapError) => {
+    await act(async () => { requests[index]!.answer(error); });
+  };
+  const more = async () => { await act(async () => { void latest.loadMore(); }); };
+  const refresh = async () => { await act(async () => { void latest.refresh(); }); };
+  await answer(0);
+  return { records, requests, current: () => latest, answer, more, refresh };
+}
+
+test.each(["page first", "head first", "stale error"])(
+  "refresh and paging always leave a contiguous prefix (%s)",
+  async (order) => {
+    const p = await pagedLibrary();
+    await p.more();
+    await p.answer(1);
+    await p.refresh();
+    await p.more();
+    expect(p.requests.map((r) => r.offset)).toEqual([0, 100, 0, 200]);
+    if (order === "page first") await p.answer(3);
+    await p.answer(2);
+    if (order !== "page first") await p.answer(3, order === "stale error" ? listError : undefined);
+    expect(p.current().rows.map((r) => r.id)).toEqual(p.records.slice(0, 100).map((r) => r.id));
+    expect(p.current().error).toBeNull();
+    expect(p.current().hasMore).toBe(true);
+    await p.more();
+    expect(p.requests[4]?.offset).toBe(100);
+    await p.answer(4);
+  }
+);

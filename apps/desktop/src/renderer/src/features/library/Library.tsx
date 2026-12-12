@@ -117,7 +117,6 @@ import {
   appRowState,
   describeChipRow,
   filterFixturesByScopeAndSourceAppFacet,
-  sourceAppMatches,
   initialLibraryFilter,
   isDefaultLibraryFilter,
   libraryCountsRequestFor,
@@ -132,7 +131,7 @@ import {
   type LibraryFilterState,
   type LibraryTypeKey
 } from "./library-filters";
-import { useFilterDrain } from "./filter-drain";
+import { useLibraryFilterDrain } from "./filter-drain";
 import { resolveCellIntent, toGridCell, type CellTrigger } from "./resolve-cell-intent";
 import { GRID_NAV_KEYS, nextGridSelectionId } from "./grid-nav";
 import { Stage } from "./Stage";
@@ -2768,51 +2767,18 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   const visibleRecordsRef = useRef(visibleRecords);
   visibleRecordsRef.current = visibleRecords;
 
-  // Keep pagination alive when a client-side facet filters the loaded
-  // keyset window down to nothing. Types and EXCLUDE source-app facets
-  // are local over the normal live keyset; the grid's usual load-more
-  // trigger is its virtualized near-tail effect, which cannot fire with
-  // zero rendered rows. The pre-facet scope count deliberately gates
-  // the drain: "Today ∧ not Electron" must not walk every historical
-  // page when this page simply has no Today captures.
-  // Trash shares this keyset. When all loaded rows are live, only its
-  // authoritative count can tell us that there are older rows to restore.
-  const captureTypeFacetActive =
-    (visibleTypes.images || visibleTypes.videos) &&
-    (!visibleTypes.images || !visibleTypes.videos);
-  const excludeFacetActive =
-    !isTrashView && !isSearchActive && sourceAppFacet.mode === "exclude" && appFacetActive;
-  const drainCandidateCount = useMemo(() => {
-    if (isTrashView) return trashTotal;
-    if (isSearchActive) return 0;
-    if (!isTodayView) return universeRecordsRaw.length;
-    const now = new Date();
-    let count = 0;
-    for (const record of universeRecordsRaw) {
-      if (isSameLocalDay(new Date(record.captured_at), now)) count += 1;
-    }
-    return count;
-    // todayDateStr keeps this calculation aligned with the fixture's
-    // day buckets across midnight and time-zone changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTrashView, trashTotal, isSearchActive, isTodayView, universeRecordsRaw, todayDateStr]);
-  const matchesDrain = useCallback((record: CaptureRecord) => {
-    if (isTrashView) return record.deleted_at !== null;
-    if (record.deleted_at !== null) return false;
-    if (record.kind === "image" ? !visibleTypes.images : !visibleTypes.videos) return false;
-    if (isTodayView && !isSameLocalDay(new Date(record.captured_at), new Date())) return false;
-    return sourceAppMatches(sourceAppFacet, mapBundleIdToAppId(record.source_app_bundle_id));
-  }, [isTrashView, isTodayView, visibleTypes, sourceAppFacet]);
-  useFilterDrain({
-    matches: matchesDrain,
-    active: isTrashView || captureTypeFacetActive || excludeFacetActive,
+  useLibraryFilterDrain({
+    activeFilter,
+    universeRecordsRaw,
+    isSearchActive,
+    todayDateStr,
+    trashTotal,
     hasMore: gridHasMore,
     isLoadingMore: gridIsLoadingMore,
     // Count every rendered fixture. A matching Project provides the grid
     // tail that can request the next normal page, so it must stop this
     // empty-grid-only drain just like a matching capture does.
     visibleCount: visible.length,
-    candidateCount: drainCandidateCount,
     loadedCount: records.length,
     loadMore
   });

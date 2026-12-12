@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.4.12 - 2026-12-11
+
+- Capture Chooser - Fixed Snap, Burst, and Record controls staying on the
+  first display. The chooser now follows you across displays without
+  clearing your picks. Escape can cancel if the selector stops responding.
+- Burst Capture - Added a choice of capture rates and an optional time
+  limit. A timed burst stops automatically and opens Burst Review.
+- Float-Over Dock - Improved access to recent captures. The dock shows the
+  20 newest snaps, with a menu for those that don't fit along the edge.
+
 ## v1.4.11 - 2026-12-07
 
 - Capture Repair - Fixed older snaps whose saved source no longer matched

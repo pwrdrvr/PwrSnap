@@ -264,10 +264,11 @@ function ensureWindow(): BrowserWindow {
     if (disposing || window !== createdWindow || !isControllerPhase(state)) return;
     if (normalWindowRecreateTimer !== null) return;
     normalRendererReady = false;
-    // A new BrowserWindow would escape the live SCContentFilter. Recover
-    // the renderer in place so the window keeps its CGWindowID.
-    const pinned = pinnedSessionId === state.sessionId;
-    if (!pinned) {
+    // macOS can request the CGWindowID at any point in preflight, even
+    // during the recovery delay. Keep that window through the whole take.
+    const recoverInPlace = pinnedSessionId === state.sessionId ||
+      (process.platform === "darwin" && state.phase === "preflight");
+    if (!recoverInPlace) {
       window = null;
       if (!createdWindow.isDestroyed()) createdWindow.destroy();
     }
@@ -285,7 +286,7 @@ function ensureWindow(): BrowserWindow {
     }
     normalRecreateAttempts += 1;
     if (normalRecreateAttempts > NORMAL_RECREATE_MAX_ATTEMPTS) {
-      if (pinned && !createdWindow.isDestroyed()) createdWindow.destroy();
+      if (recoverInPlace && !createdWindow.isDestroyed()) createdWindow.destroy();
       log.error("recording controller renderer crashed repeatedly; leaving it down", {
         attempts: normalRecreateAttempts,
         phase: state.phase
@@ -297,7 +298,7 @@ function ensureWindow(): BrowserWindow {
       if (disposing) return;
       const live = getRecordingState();
       if (!isControllerPhase(live) || live.sessionId !== sessionId) return;
-      if (pinned) {
+      if (recoverInPlace) {
         if (window !== createdWindow || createdWindow.isDestroyed()) return;
         // Pinning can precede the first navigation commit. In that case
         // reload has no HUD page to return to.
@@ -908,7 +909,12 @@ export function installRecordingController(): void {
   if (installed) return;
   installed = true;
   wireRecordingControllerResizeChannel();
-  unsubscribe = subscribeToRecordingState(applyRecordingStateToController);
+  unsubscribe = subscribeToRecordingState(applyRecordingStateToController, (next) => {
+    // A reloading HUD reads the current snapshot on mount. Progress must
+    // never create, resize or reposition a window.
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    window.webContents.send(EVENT_CHANNELS.recordingState, next);
+  });
 }
 
 export function disposeRecordingController(): void {

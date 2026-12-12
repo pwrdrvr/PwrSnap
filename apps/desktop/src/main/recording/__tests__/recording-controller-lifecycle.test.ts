@@ -2,6 +2,7 @@
 // exercise ownership across renderer loss, session replacement and disposal.
 // Destroy emits closed synchronously, matching Electron's window teardown.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fc from "fast-check";
 import type { RecordingState } from "@pwrsnap/shared";
 
 const mocks = vi.hoisted(() => {
@@ -47,11 +48,10 @@ const mocks = vi.hoisted(() => {
     createWindow,
     loadRecordingControllerRenderer: vi.fn(),
     windows: [] as ReturnType<typeof createWindow>[],
-    state: { phase: "idle" } as RecordingState,
+    neighbors: [] as ReturnType<typeof createWindow>[],
     dispatch: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
     showMessageBox: vi.fn(async () => ({ response: 1 })),
     resize: new Map<string, (...args: unknown[]) => void>(),
-    subscribe: vi.fn(() => vi.fn()),
     register: vi.fn(() => true),
     unregister: vi.fn()
   };
@@ -59,7 +59,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("electron", () => ({
   app: { dock: { isVisible: () => true } },
-  BrowserWindow: { getFocusedWindow: () => null },
+  BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [...mocks.windows, ...mocks.neighbors] },
   dialog: { showMessageBox: mocks.showMessageBox },
   globalShortcut: { register: mocks.register, unregister: mocks.unregister },
   ipcMain: {
@@ -79,10 +79,6 @@ vi.mock("../../window", () => ({
     return window;
   }
 }));
-vi.mock("../recording-state", () => ({
-  getRecordingState: () => mocks.state,
-  subscribeToRecordingState: mocks.subscribe
-}));
 vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../capture/rect-overlap", () => ({
   appWindowsOverlappingRect: () => [],
@@ -97,7 +93,8 @@ vi.mock("../../hotkeys/hotkey-recorder-suspension-instance", () => ({
 
 type Controller = typeof import("../recording-controller");
 let controller: Controller;
-const recording = (sessionId = "take_1"): RecordingState => ({
+let stateBus: typeof import("../recording-state");
+const recording = (sessionId = "take_1"): Extract<RecordingState, { phase: "recording" }> => ({
   phase: "recording",
   sessionId,
   startedAt: new Date(0).toISOString(),
@@ -113,8 +110,7 @@ const failure = (sessionId = "take_1"): RecordingState => ({
   displayId: 1
 });
 function transition(state: RecordingState): void {
-  mocks.state = state;
-  controller.applyRecordingStateToController(state);
+  stateBus.setRecordingState(state);
 }
 function currentWindow() {
   return mocks.windows.at(-1)!;
@@ -144,7 +140,8 @@ describe("recording controller lifecycle ownership", () => {
     vi.clearAllMocks();
     mocks.windows.length = 0;
     mocks.resize.clear();
-    mocks.state = { phase: "idle" };
+    mocks.neighbors = [];
+    stateBus = await import("../recording-state");
     mocks.dispatch.mockResolvedValue({ ok: true });
     mocks.showMessageBox.mockReset();
     mocks.showMessageBox.mockResolvedValue({ response: 1 });
@@ -154,6 +151,95 @@ describe("recording controller lifecycle ownership", () => {
   afterEach(() => {
     controller.disposeRecordingController();
     vi.useRealTimers();
+  });
+
+  it.each(["audio-telemetry", "burst-progress"] as const)(
+    "%s reaches the HUD without moving it or broadcasting to unrelated windows",
+    (kind) => {
+      const other = mocks.createWindow();
+      mocks.neighbors.push(other);
+      const initial = recording();
+      const burst = kind === "burst-progress";
+      const take = burst
+        ? { ...initial, output: "burst" as const, burstFrames: 0 }
+        : { ...initial, capabilities: { ...initial.capabilities, systemAudio: true } };
+      transition(take);
+      const hud = currentWindow();
+      hud.webContents.listeners.get("did-finish-load")!();
+      const listener = vi.fn();
+      const off = stateBus.subscribeToRecordingState(listener);
+      try {
+        for (let n = 1; n <= 32; n++) {
+          const next = burst ? { ...take, burstFrames: n } : {
+            ...take,
+            audioTelemetry: { systemAudio: { state: "writing" as const, level: (n % 7) / 7 } }
+          };
+          stateBus.setRecordingState(next, kind);
+          expect(hud.webContents.send.mock.calls.at(-1)?.[1]).toBe(next);
+          expect(stateBus.getRecordingState()).toBe(next);
+        }
+        expect(hud.webContents.send).toHaveBeenCalledTimes(32);
+        expect(hud.setPosition).toHaveBeenCalledTimes(1);
+        expect(other.webContents.send).toHaveBeenCalledTimes(1);
+        expect(listener).toHaveBeenCalledTimes(1);
+        transition({ phase: "stopping", sessionId: "take_1" });
+        expect(other.webContents.send).toHaveBeenCalledTimes(2);
+        expect(listener).toHaveBeenCalledTimes(2);
+      } finally {
+        off();
+      }
+    }
+  );
+
+  async function replayPreflightCrash(pinDelay: number, duplicate: boolean) {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    try {
+      transition({ phase: "preflight", sessionId: "take_1", displayId: 1, rect: { x: 10, y: 20, w: 800, h: 600 } });
+      const hud = currentWindow();
+      hud.webContents.getURL.mockReturnValue("");
+      crash();
+      if (duplicate) hud.webContents.listeners.get("render-process-gone")!();
+      await vi.advanceTimersByTimeAsync(pinDelay);
+      expect(controller.pinRecordingControllerForCapture("take_1")).toBe(4294967294);
+      transition({ phase: "starting", sessionId: "take_1", displayId: 1, rect: recording().rect });
+      transition(recording());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(mocks.windows).toHaveLength(1);
+      expect(mocks.loadRecordingControllerRenderer).toHaveBeenCalledExactlyOnceWith(hud);
+      hud.webContents.listeners.get("did-finish-load")!();
+      expect(controller.canRecordingControllerConfirmDiscard()).toBe(true);
+    } finally {
+      transition({ phase: "idle" });
+      mocks.windows.length = 0;
+      mocks.loadRecordingControllerRenderer.mockClear();
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    }
+  }
+
+  it("a preflight crash just before pinning keeps the HUD available", () => replayPreflightCrash(0, false));
+
+  it("macOS can pin the HUD throughout preflight crash recovery", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 200 }), fc.boolean(), replayPreflightCrash));
+  });
+
+  it("cancellation during preflight recovery never reloads a retired window", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    try {
+      transition({ phase: "preflight", sessionId: "take_1", displayId: 1, rect: recording().rect });
+      const hud = currentWindow();
+      crash();
+      transition({ phase: "idle" });
+      transition(recording("take_2"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(hud.isDestroyed()).toBe(true);
+      expect(hud.webContents.reload).not.toHaveBeenCalled();
+      expect(mocks.loadRecordingControllerRenderer).not.toHaveBeenCalled();
+      expect(mocks.windows).toHaveLength(2);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    }
   });
 
   it.each(["", "about:blank"])("recovers a pinned HUD before its first navigation commits (%j)", async (url) => {
@@ -305,7 +391,9 @@ describe("recording controller lifecycle ownership", () => {
     controller.disposeRecordingController();
     controller.disposeRecordingController();
     expect(vi.getTimerCount()).toBe(0);
-    expect(mocks.subscribe.mock.results[0]!.value).toHaveBeenCalledTimes(1);
+    transition({ phase: "idle" });
+    transition(recording("take_2"));
+    expect(mocks.windows).toHaveLength(1);
     controller.installRecordingController();
     transition(recording("take_2"));
     old.listeners.get("closed")!();

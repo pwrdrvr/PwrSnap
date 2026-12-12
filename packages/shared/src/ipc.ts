@@ -124,7 +124,8 @@ export const EVENT_CHANNELS = {
    * tray's Stop-Recording row, the selector's countdown overlay,
    * and the float-over's video-loaded transition. Renderers that
    * mount mid-flight call `recording:state` once for the snapshot,
-   * then subscribe for subsequent transitions.
+   * then subscribe for subsequent transitions. During a take only the
+   * HUD receives audio meter and burst count updates on this channel.
    */
   recordingState: "events:recording:state",
   /** Main → tray renderer: work area of the display chosen for its next placement. */

@@ -56,6 +56,7 @@ import { pinRecordingFrameForCapture, whenRecordingFrameIdle } from "./recording
 import {
   getRecordingState,
   isRecordingActive,
+  type RecordingProgress,
   setRecordingState
 } from "./recording-state";
 import { resolveFfmpegPath } from "./ffmpeg-resolver";
@@ -447,7 +448,7 @@ abstract class AttemptRecorderService implements RecordingService {
     }, limitSeconds * 1000);
   }
 
-  protected publishRecording(attempt: RecordingAttempt, update?: "audio-telemetry"): void {
+  protected publishRecording(attempt: RecordingAttempt, update?: RecordingProgress): void {
     setRecordingState({
       phase: "recording", sessionId: attempt.sessionId,
       startedAt: new Date(attempt.startedAtMs).toISOString(),
@@ -930,8 +931,10 @@ class NativeRecorderService extends AttemptRecorderService {
           break;
         case "burstProgress":
           if (typeof parsed.kept === "number" && Number.isFinite(parsed.kept)) {
-            attempt.burstFrames = Math.max(0, Math.floor(parsed.kept));
-            if (attempt.phase === "recording") this.publishRecording(attempt);
+            const kept = Math.max(0, Math.floor(parsed.kept));
+            if (kept === attempt.burstFrames) break;
+            attempt.burstFrames = kept;
+            if (attempt.phase === "recording") this.publishRecording(attempt, "burst-progress");
           }
           break;
         case "started":

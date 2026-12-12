@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => {
     beginCamera: vi.fn(async (): Promise<void> => undefined),
     cancelCamera: vi.fn(async (): Promise<void> => undefined),
     isPackaged: false,
-    stateLog: [] as Array<{ phase: string }>,
+    stateLog: [] as Array<{ phase: string; update?: string }>,
     /** Full broadcast log including rect/displayId payloads — used
      *  by the multi-monitor translation test to verify the rect
      *  reaches the HUD in display-local coords. */
@@ -186,9 +186,9 @@ vi.mock("../recording-state", async () => {
   const real = (await import("../recording-state")) as Record<string, unknown>;
   return {
     ...real,
-    setRecordingState: (next: Record<string, unknown>) => {
+    setRecordingState: (next: Record<string, unknown>, update?: string) => {
       mocks.currentState = next;
-      mocks.stateLog.push({ phase: next.phase as string });
+      mocks.stateLog.push({ phase: next.phase as string, ...(update ? { update } : {}) });
       mocks.stateLogFull.push(next);
       mocks.stateObserver?.(next);
     },
@@ -360,6 +360,7 @@ test("live audio reports accepted silence, source gaps, and writer gaps independ
     const event = { event: "audioTelemetry", elapsedMs,
       systemAudio: report(system), microphone: report(mic) };
     child.emitLine(event);
+    expect(mocks.stateLog.at(-1)?.update).toBe("audio-telemetry");
     expect(mocks.currentState).toMatchObject({
       phase: "recording",
       audioTelemetry: {
@@ -2589,6 +2590,11 @@ describe("RecordingService burst on darwin", () => {
     expect(mocks.currentState).toMatchObject({ phase: "recording", output: "burst", burstFrames: 0 });
     child.emitLine({ event: "burstProgress", kept: 7, written: 9 });
     expect(mocks.currentState).toMatchObject({ phase: "recording", output: "burst", burstFrames: 7 });
+
+    expect(mocks.stateLog.at(-1)?.update).toBe("burst-progress");
+    const emitted = mocks.stateLog.length;
+    child.emitLine({ event: "burstProgress", kept: 7, written: 10 });
+    expect(mocks.stateLog).toHaveLength(emitted);
 
     const stop = service.stop();
     child.emitLine(stoppedBurst);

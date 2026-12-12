@@ -16,19 +16,23 @@ const log = getMainLogger("pwrsnap:recording-state");
 let state: RecordingState = { phase: "idle" };
 
 type Subscriber = (next: RecordingState) => void;
+export type RecordingProgress = "audio-telemetry" | "burst-progress";
 const mainSubscribers = new Set<Subscriber>();
+const progressSubscribers = new Set<Subscriber>();
 
 /** Main-only fan-out for modules (recording-controller HUD, tray
  *  Recording row) that need to react to phase changes without
- *  spinning up a renderer subscriber. The `events:recording:state`
- *  broadcast still fires for every BrowserWindow regardless. */
-export function subscribeToRecordingState(handler: Subscriber): () => void {
+ *  spinning up a renderer subscriber. Only the HUD needs intra-take
+ *  progress, which it forwards to its own renderer. */
+export function subscribeToRecordingState(handler: Subscriber, onProgress?: Subscriber): () => void {
   mainSubscribers.add(handler);
+  if (onProgress) progressSubscribers.add(onProgress);
   // Emit the current state on subscribe so late subscribers don't
   // miss an already-in-flight session.
   handler(state);
   return () => {
     mainSubscribers.delete(handler);
+    if (onProgress) progressSubscribers.delete(onProgress);
   };
 }
 
@@ -41,19 +45,18 @@ export function getRecordingState(): RecordingState {
 
 /** Source-of-truth setter + broadcaster. Always pair these — never
  *  mutate `state` directly from outside this module. */
-export function setRecordingState(next: RecordingState, update?: "audio-telemetry"): void {
+export function setRecordingState(next: RecordingState, update?: RecordingProgress): void {
+  const progress = update !== undefined && state.phase === "recording" &&
+    next.phase === "recording" && next.sessionId === state.sessionId;
   state = next;
-  if (update === undefined) log.info("recording state", { phase: next.phase });
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
-    win.webContents.send(EVENT_CHANNELS.recordingState, next);
+  if (!progress) {
+    log.info("recording state", { phase: next.phase });
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue;
+      win.webContents.send(EVENT_CHANNELS.recordingState, next);
+    }
   }
-  // A meter change must not reposition windows or rebuild the native tray.
-  if (update === "audio-telemetry") return;
-  // Main-side fan-out — tray + recording-controller HUD react here
-  // without needing their own BrowserWindow to receive the IPC
-  // broadcast.
-  for (const subscriber of mainSubscribers) {
+  for (const subscriber of progress ? progressSubscribers : mainSubscribers) {
     try {
       subscriber(next);
     } catch (cause) {

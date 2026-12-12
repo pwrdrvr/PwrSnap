@@ -2774,14 +2774,16 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
   // zero rendered rows. The pre-facet scope count deliberately gates
   // the drain: "Today ∧ not Electron" must not walk every historical
   // page when this page simply has no Today captures.
-  // Trash and search own their own row source, so neither drains.
+  // Trash shares this keyset. When all loaded rows are live, only its
+  // authoritative count can tell us that there are older rows to restore.
   const captureTypeFacetActive =
     (visibleTypes.images || visibleTypes.videos) &&
     (!visibleTypes.images || !visibleTypes.videos);
   const excludeFacetActive =
     !isTrashView && !isSearchActive && sourceAppFacet.mode === "exclude" && appFacetActive;
   const drainCandidateCount = useMemo(() => {
-    if (isTrashView || isSearchActive) return 0;
+    if (isTrashView) return trashTotal;
+    if (isSearchActive) return 0;
     if (!isTodayView) return universeRecordsRaw.length;
     const now = new Date();
     let count = 0;
@@ -2792,9 +2794,9 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     // todayDateStr keeps this calculation aligned with the fixture's
     // day buckets across midnight and time-zone changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTrashView, isSearchActive, isTodayView, universeRecordsRaw, todayDateStr]);
+  }, [isTrashView, trashTotal, isSearchActive, isTodayView, universeRecordsRaw, todayDateStr]);
   useFilterDrain({
-    active: captureTypeFacetActive || excludeFacetActive,
+    active: isTrashView || captureTypeFacetActive || excludeFacetActive,
     hasMore: gridHasMore,
     isLoadingMore: gridIsLoadingMore,
     // Count every rendered fixture. A matching Project provides the grid

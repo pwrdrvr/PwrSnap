@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { app } from "electron";
-import type { DraftCart } from "@pwrsnap/shared";
+import type { DraftCart, DraftCartSnapshot } from "@pwrsnap/shared";
 import { getMainLogger } from "../log";
 
 // The Project Asset Cart store. Persists the SINGLE global draft cart
@@ -37,6 +37,7 @@ function defaultBlob(): StoredBlob {
 export class CartStore {
   private readonly filePath: string;
   private readonly log: Logger;
+  private sequence = 0;
   private writeQueue: Promise<unknown> = Promise.resolve();
   /**
    * In-memory cache of the parsed cart blob. Populated on first
@@ -54,16 +55,16 @@ export class CartStore {
     this.log = config.logger ?? getMainLogger("pwrsnap:cart-store");
   }
 
-  async get(): Promise<DraftCart> {
+  async get(): Promise<DraftCartSnapshot> {
     return this.serialize(async () => {
       const blob = await this.readBlob();
-      return clone(blob.cart);
+      return this.snapshot(blob.cart);
     });
   }
 
   /** Add the capture if absent; remove it if present. New additions
    *  append to the END (check order). */
-  async toggle(captureId: string): Promise<DraftCart> {
+  async toggle(captureId: string): Promise<DraftCartSnapshot> {
     return this.mutate((cart) => {
       const idx = cart.captureIds.indexOf(captureId);
       if (idx >= 0) {
@@ -74,7 +75,7 @@ export class CartStore {
     });
   }
 
-  async remove(captureId: string): Promise<DraftCart> {
+  async remove(captureId: string): Promise<DraftCartSnapshot> {
     return this.mutate((cart) => {
       const idx = cart.captureIds.indexOf(captureId);
       if (idx >= 0) cart.captureIds.splice(idx, 1);
@@ -83,7 +84,7 @@ export class CartStore {
 
   /** Move the item at `from` to `to`. Both indices are clamped to
    *  `[0, length-1]`; an out-of-range `from` is a no-op. */
-  async reorder(from: number, to: number): Promise<DraftCart> {
+  async reorder(from: number, to: number): Promise<DraftCartSnapshot> {
     return this.mutate((cart) => {
       const n = cart.captureIds.length;
       if (from < 0 || from >= n) return; // nothing to move
@@ -95,17 +96,31 @@ export class CartStore {
     });
   }
 
-  async rename(name: string): Promise<DraftCart> {
+  async rename(name: string): Promise<DraftCartSnapshot> {
     return this.mutate((cart) => {
       const trimmed = name.trim();
       cart.name = trimmed.length > 0 ? trimmed : DEFAULT_NAME;
     });
   }
 
+  /** Keep the snapshot, project write and clear in one queue slot. A toggle
+   * submitted during the write belongs to the next draft. The callback must
+   * only use the project store, never re-enter the cart queue. */
+  async consume<T>(save: (draft: DraftCart) => Promise<T>): Promise<{ saved: T; cart: DraftCartSnapshot } | null> {
+    return this.serialize(async () => {
+      const blob = await this.readBlob();
+      if (blob.cart.captureIds.length === 0) return null;
+      const saved = await save(blob.cart);
+      blob.cart = { ...emptyCart(), createdAt: blob.cart.createdAt };
+      await this.writeBlob(blob);
+      return { saved, cart: this.snapshot(blob.cart) };
+    });
+  }
+
   /** Empty the cart back to a fresh draft. Resets the name + clears
    *  ids; keeps `createdAt` so "when did I start this cart" survives
    *  a clear-and-refill, but bumps `modifiedAt`. */
-  async clear(): Promise<DraftCart> {
+  async clear(): Promise<DraftCartSnapshot> {
     return this.mutate((cart) => {
       cart.name = DEFAULT_NAME;
       cart.captureIds = [];
@@ -118,14 +133,18 @@ export class CartStore {
    * concurrent dispatches from multiple windows safe — each mutation
    * reads the post-previous-write state.
    */
-  private async mutate(fn: (cart: DraftCart) => void): Promise<DraftCart> {
+  private async mutate(fn: (cart: DraftCart) => void): Promise<DraftCartSnapshot> {
     return this.serialize(async () => {
       const blob = await this.readBlob();
       fn(blob.cart);
       blob.cart.modifiedAt = new Date().toISOString();
       await this.writeBlob(blob);
-      return clone(blob.cart);
+      return this.snapshot(blob.cart);
     });
+  }
+
+  private snapshot(cart: DraftCart): DraftCartSnapshot {
+    return { ...cart, captureIds: [...cart.captureIds], sequence: this.sequence };
   }
 
   private async readBlob(): Promise<StoredBlob> {
@@ -138,12 +157,13 @@ export class CartStore {
         this.cachedBlob = defaultBlob();
         return clone(this.cachedBlob);
       }
-      this.log.warn("cart-store: read failed, returning empty", {
+      this.log.warn("cart-store: read failed", {
         path: this.filePath,
         message: cause instanceof Error ? cause.message : String(cause)
       });
-      this.cachedBlob = defaultBlob();
-      return clone(this.cachedBlob);
+      // Caching an empty draft here would replace the real one on the
+      // next successful mutation. Let the queue retry from disk instead.
+      throw cause;
     }
     if (raw.length === 0) {
       this.cachedBlob = defaultBlob();
@@ -184,6 +204,7 @@ export class CartStore {
       // doesn't leave the cache reading ahead of disk. Cloned —
       // the caller's `blob` is shared mutable state.
       this.cachedBlob = clone(blob);
+      this.sequence++;
     } catch (cause) {
       try {
         await unlink(tmp);

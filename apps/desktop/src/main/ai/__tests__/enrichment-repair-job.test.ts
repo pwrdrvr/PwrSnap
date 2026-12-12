@@ -121,6 +121,33 @@ function harness(opts: {
 }
 
 describe("EnrichmentRepairRunner", () => {
+  test.each(["source check", "pace wait"])("skips captures repaired during the %s", async (phase) => {
+    let repaired = false;
+    const h = harness({
+      ids: phase === "pace wait" ? ["a", "b"] : ["b"],
+      intervals: [INTERVAL_MS],
+      statusOf: () => repaired ? "other" : "failed",
+      checkSource: () => {
+        if (phase === "source check") repaired = true;
+        return null;
+      }
+    });
+    const sleep = h.deps.sleep;
+    h.deps.sleep = async (ms, signal) => {
+      repaired = true;
+      await sleep(ms, signal);
+    };
+    const runner = new EnrichmentRepairRunner(h.deps);
+    runner.start(CRITERIA);
+    await h.settle();
+    if (phase === "pace wait") {
+      h.finishRun("completed");
+      await h.settle();
+    }
+    expect(h.dispatched).not.toContain("b");
+    expect(runner.status()).toMatchObject({ state: "completed", skipped: 1 });
+  });
+
   test("by default runs one capture at a time and counts the outcomes", async () => {
     const h = harness({ ids: ["a", "b", "c"] });
     const runner = new EnrichmentRepairRunner(h.deps);

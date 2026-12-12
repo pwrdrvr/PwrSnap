@@ -359,7 +359,7 @@ beforeEach(() => {
     if (name === "sizzle:list") return ok({ projects: [] });
     if (name === "app:version") return ok({ version: "0.0.0-test" });
     if (name === "library:counts") return ok({ total: rows.length });
-    if (name === "cart:get") return ok({ ...emptyCart, captureIds: [...mocks.cartIds] });
+    if (name === "cart:get") return ok({ ...emptyCart, sequence: 0, captureIds: [...mocks.cartIds] });
     if (name === "cart:remove") {
       return cartRemoveResult((payload as { captureId: string }).captureId);
     }
@@ -1030,3 +1030,27 @@ async function clickErrorAction(label: string): Promise<void> {
     await flush();
   });
 }
+
+test.each([0, 1])("Trash seeks an older page only when its count is positive (%i)", async (total) => {
+  trashTotal = total;
+  const loadMore = vi.fn(async () => undefined);
+  const snapshot = mocks.useLibrary();
+  mocks.useLibrary.mockReturnValue({ ...snapshot, loadMore });
+  await renderLibrary();
+  const nav = Array.from(container!.querySelectorAll<HTMLButtonElement>(".psl__nav"))
+    .find((button) => button.textContent?.includes("Trash"))!;
+  await act(async () => { nav.click(); });
+  // A head refresh replaces the loaded pages while Trash is open.
+  mocks.useLibrary.mockReturnValue({ ...snapshot, loadMore, hasMore: true });
+  await rerenderLibrary();
+  expect(loadMore).toHaveBeenCalledTimes(total);
+  if (total === 1) {
+    mocks.useLibrary.mockReturnValue({
+      ...snapshot,
+      rows: [...rows, record("older", 9, "2026-05-15T15:00:00.000Z")],
+      loadMore
+    });
+    await rerenderLibrary();
+    expect(container?.querySelector('[data-cell-id="older"] [aria-label="Restore from Trash"]')).toBeTruthy();
+  }
+});

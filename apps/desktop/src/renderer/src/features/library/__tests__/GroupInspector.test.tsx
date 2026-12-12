@@ -96,7 +96,7 @@ function installFakeApi(cart: DraftCart) {
       };
     }
     if (name === "capture:presetMetrics") return { ok: true, value: { metrics: [] } };
-    if (name === "cart:get") return { ok: true, value: cart };
+    if (name === "cart:get") return { ok: true, value: { ...cart, sequence: 0 } };
     if (name === "cart:clear") return { ok: true, value: { ...cart, captureIds: [] } };
     if (name === "sizzle:list") return { ok: true, value: { projects: [] } };
     if (name === "library:listByIdsWithMetadata") return { ok: true, value: { rows: [] } };

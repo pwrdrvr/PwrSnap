@@ -21,7 +21,7 @@ import {
   ok,
   slugifyFilenameStem,
   type CaptureRecord,
-  type DraftCart,
+  type DraftCartSnapshot,
   type EventPayloads,
   type RenderPreset,
   type SizzleProject
@@ -200,12 +200,23 @@ async function writeCartArchive(
   }
 }
 
-function broadcastCartChanged(cart: DraftCart): void {
-  const payload: EventPayloads[typeof EVENT_CHANNELS.cartChanged] = { cart };
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
-    win.webContents.send(EVENT_CHANNELS.cartChanged, payload);
-  }
+// CartProvider is mounted only in the singleton Library. Toggle/remove
+// report final membership so a repeated event cannot undo the change.
+function broadcastCartChanged(cart: DraftCartSnapshot, captureId?: string): void {
+  const win = findMainLibraryWindow();
+  if (win === null || win.isDestroyed()) return;
+  const payload: EventPayloads[typeof EVENT_CHANNELS.cartChanged] = captureId === undefined
+    ? { cart }
+    : {
+        membership: {
+          captureId,
+          present: cart.captureIds.includes(captureId),
+          count: cart.captureIds.length,
+          modifiedAt: cart.modifiedAt,
+          sequence: cart.sequence
+        }
+      };
+  win.webContents.send(EVENT_CHANNELS.cartChanged, payload);
 }
 
 function broadcastProjectsChanged(projects: SizzleProject[]): void {
@@ -231,7 +242,7 @@ export function registerCartHandlers(): void {
     const v = validateCartCaptureId(req);
     if (!v.ok) return err(v.error);
     const next = await cart.toggle(v.captureId);
-    broadcastCartChanged(next);
+    broadcastCartChanged(next, v.captureId);
     return ok(next);
   });
 
@@ -239,7 +250,7 @@ export function registerCartHandlers(): void {
     const v = validateCartCaptureId(req);
     if (!v.ok) return err(v.error);
     const next = await cart.remove(v.captureId);
-    broadcastCartChanged(next);
+    broadcastCartChanged(next, v.captureId);
     return ok(next);
   });
 
@@ -268,31 +279,23 @@ export function registerCartHandlers(): void {
   bus.register("cart:commitToNewProject", async (req) => {
     const v = validateCartCommitToNew(req);
     if (!v.ok) return err(v.error);
-    const current = await cart.get();
-    if (current.captureIds.length === 0) {
-      return err({
-        kind: "validation",
-        code: "cart_empty",
-        message: "The cart is empty — add captures before creating a reel"
-      });
-    }
-    const projectName = (v.name ?? current.name).trim() || "Untitled Sizzle";
     try {
-      // Create the project, then set its scenes in a single update.
-      // A new reel is ONE sequence scene — one voiceover the user (or
-      // the composer agent) writes once, over every cart capture as a
-      // clip in check order. Splitting into more scenes is an explicit
-      // editor action. `store.update` runs sanitizeScenes so the shape
-      // is normalized.
-      const created = await sizzle.create(projectName);
-      const scenes = newSequenceScenesForCaptures(current.captureIds);
-      const updated = await sizzle.update(created.id, { scenes });
-      // Cart did its job — clear it. (Clear AFTER the project write
-      // succeeds so a failed create doesn't lose the user's cart.)
-      const clearedCart = await cart.clear();
-      broadcastCartChanged(clearedCart);
+      const result = await cart.consume(async (current) => {
+        const name = (v.name ?? current.name).trim() || "Untitled Sizzle";
+        const created = await sizzle.create(name);
+        const scenes = newSequenceScenesForCaptures(current.captureIds);
+        return sizzle.update(created.id, { scenes });
+      });
+      if (result === null) {
+        return err({
+          kind: "validation",
+          code: "cart_empty",
+          message: "The cart is empty — add captures before creating a reel"
+        });
+      }
+      broadcastCartChanged(result.cart);
       broadcastProjectsChanged(await sizzle.list());
-      return ok(updated);
+      return ok(result.saved);
     } catch (cause) {
       log.warn("cart:commitToNewProject failed", {
         message: cause instanceof Error ? cause.message : String(cause)
@@ -308,32 +311,23 @@ export function registerCartHandlers(): void {
   bus.register("cart:commitToExisting", async (req) => {
     const v = validateCartCommitToExisting(req);
     if (!v.ok) return err(v.error);
-    const current = await cart.get();
-    if (current.captureIds.length === 0) {
-      return err({
-        kind: "validation",
-        code: "cart_empty",
-        message: "The cart is empty — add captures before adding to a reel"
-      });
-    }
     try {
-      const project = await sizzle.get(v.projectId);
-      if (project === null) {
+      const result = await cart.consume(async (current) => {
+        const project = await sizzle.get(v.projectId);
+        if (project === null) throw new SizzleProjectNotFoundError(v.projectId);
+        const scenes = appendCapturesToScenes(project.scenes, current.captureIds);
+        return sizzle.update(project.id, { scenes });
+      });
+      if (result === null) {
         return err({
           kind: "validation",
-          code: "not_found",
-          message: "Project not found"
+          code: "cart_empty",
+          message: "The cart is empty — add captures before adding to a reel"
         });
       }
-      // Duplicate captures ARE legal in a reel — a user can show the
-      // same shot twice — but see appendCapturesToScenes for why
-      // this bulk merge de-dups and where the new clips land.
-      const scenes = appendCapturesToScenes(project.scenes, current.captureIds);
-      const updated = await sizzle.update(project.id, { scenes });
-      const clearedCart = await cart.clear();
-      broadcastCartChanged(clearedCart);
+      broadcastCartChanged(result.cart);
       broadcastProjectsChanged(await sizzle.list());
-      return ok(updated);
+      return ok(result.saved);
     } catch (cause) {
       if (cause instanceof SizzleProjectNotFoundError) {
         return err({

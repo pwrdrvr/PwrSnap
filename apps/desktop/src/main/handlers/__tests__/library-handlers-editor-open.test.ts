@@ -12,10 +12,14 @@
 // Strategy mirrors layers-handlers-canvas.test.ts: mock the persistence
 // layer + electron broadcast surface; let the bus dispatch through.
 
+import { EventEmitter } from "node:events";
+import type { WebContents } from "electron";
+import { trackLibraryDocument } from "../../process-split/library-window-ready";
 import { describe, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getCaptureById: vi.fn<(id: string) => unknown>(),
+  ready: vi.fn(),
   createMainWindow: vi.fn(),
   findMainLibraryWindow: vi.fn()
 }));
@@ -51,6 +55,10 @@ vi.mock("../../persistence/source-store", () => ({
   restoreSourceFromTrash: async () => undefined
 }));
 
+vi.mock("../../process-split/agent-bridge", () => ({
+  signalLibraryWindowReady: mocks.ready
+}));
+
 vi.mock("../../window", () => ({
   createMainWindow: mocks.createMainWindow,
   findMainLibraryWindow: mocks.findMainLibraryWindow
@@ -69,6 +77,34 @@ const { bus } = await import("../../command-bus");
 const { registerLibraryHandlers } = await import("../library-handlers");
 
 registerLibraryHandlers();
+
+test("repeated opens during a cold load cannot disarm the window watchdog", async () => {
+  const contents = new EventEmitter();
+  trackLibraryDocument(contents as WebContents);
+  const existing = {
+    isMinimized: () => false,
+    isVisible: () => false,
+    show: vi.fn(),
+    focus: vi.fn(),
+    webContents: contents
+  };
+  mocks.ready.mockClear();
+  const focus = async (signals: number) => {
+    mocks.findMainLibraryWindow.mockReturnValueOnce(existing);
+    expect((await bus.dispatch("library:focus", {}, { principal: "ipc" })).ok).toBe(true);
+    expect(mocks.ready).toHaveBeenCalledTimes(signals);
+  };
+  await focus(0);
+  await focus(0);
+  contents.emit("did-finish-load");
+  await focus(2);
+  contents.emit("did-start-navigation", {}, "reload", false, true);
+  await focus(2);
+  contents.emit("did-finish-load");
+  await focus(4);
+  contents.emit("render-process-gone");
+  await focus(4);
+});
 
 describe("editor:open", () => {
   test("returns not_found when the capture row does not exist", async () => {

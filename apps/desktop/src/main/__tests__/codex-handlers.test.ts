@@ -2016,6 +2016,20 @@ describe("Codex handlers", () => {
     const waitForRunToEnd = (runId: string | undefined): Promise<void> =>
       waitFor(() => ["completed", "failed", "cancelled"].includes(getAiRun(runId ?? "")?.status ?? ""));
 
+    test("rechecks repair eligibility after asynchronous settings discovery", async () => {
+      let eligible = true;
+      const repair = registerCodexHandlers({
+        clientFactory: () => new FakeCodexClient() as never,
+        settingsReader: async () => {
+          eligible = false;
+          return enabledAi();
+        }
+      });
+      const result = await repair.enrich("cap_1", () => eligible);
+      if (result.ok) await waitForRunToEnd(result.value.runId);
+      expect(result).toMatchObject({ ok: false, error: { code: "repair_skipped" } });
+    });
+
     test("never spend a live token and never record a limited attempt", async () => {
       // An empty bucket whose breaker would trip on the second refusal.
       const budget = new AiEnrichmentBudget({ capacity: 0, disableThreshold: 2 });

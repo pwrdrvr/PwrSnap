@@ -19,8 +19,8 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, link, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { ok, err } from "@pwrsnap/shared";
 import { bus } from "../command-bus";
 import { getDb } from "../persistence/db";
@@ -56,10 +56,57 @@ export function registerExportHandler(): void {
   });
 }
 
+async function identity(path: string): Promise<string | null> {
+  try {
+    const { dev, ino } = await stat(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+// Resolve even a future directory through its closest existing ancestor.
+// Missing names have no filesystem identity yet. Treat case aliases as
+// overlapping on macOS and Windows until the directory exists.
+async function destinationPath(target: string): Promise<string> {
+  let ancestor = resolve(target);
+  while (await identity(ancestor) === null) {
+    const parent = dirname(ancestor);
+    if (parent === ancestor) throw new Error("Cannot resolve export destination");
+    ancestor = parent;
+  }
+  const path = join(await realpath(ancestor), relative(ancestor, target));
+  return process.platform === "linux" ? path : path.toLowerCase();
+}
+
+async function checkDestination(dest: string, sources: string[]): Promise<void> {
+  const conflict = new Error(
+    "Choose an export destination outside the PwrSnap capture and cache folders and separate from the live database."
+  );
+  const db = await identity(getDbPath());
+  if (db !== null && db === await identity(join(dest, "pwrsnap.db"))) throw conflict;
+
+  const roots = new Set<string>();
+  for (const source of sources) roots.add(await destinationPath(source));
+  // Check the actual mirror targets too. A reused backup may have an
+  // existing directory junction that points back into a live root.
+  for (const name of ["", "captures", "captures-home", "render-cache"]) {
+    for (let path = await destinationPath(join(dest, name)); ; path = dirname(path)) {
+      if (roots.has(path)) throw conflict;
+      if (path === dirname(path)) break;
+    }
+  }
+}
+
 export async function exportLibrary(
   destDir: string,
   signal?: AbortSignal
 ): Promise<{ destDir: string; manifestPath: string }> {
+  signal?.throwIfAborted();
+  const capturesRoots = getDurableCapturesRoots();
+  const cacheRoot = getCacheRoot();
+  await checkDestination(destDir, [...capturesRoots.map((root) => root.path), cacheRoot]);
   signal?.throwIfAborted();
   await mkdir(destDir, { recursive: true });
   // A re-export replaces the snapshot before transferring files. Its old
@@ -78,8 +125,6 @@ export async function exportLibrary(
   db.exec(`VACUUM INTO '${dbDest.replace(/'/g, "''")}'`);
 
   // 2 + 3. Hardlink captures/ and render-cache/ recursively.
-  const capturesRoots = getDurableCapturesRoots();
-  const cacheRoot = getCacheRoot();
   let captureFileCount = 0;
   let cacheFileCount = 0;
   const exportedCaptureRoots: Array<{
@@ -161,9 +206,27 @@ async function mirrorTree(src: string, dest: string, signal?: AbortSignal): Prom
         signal?.throwIfAborted();
         try {
           await link(next.value.srcPath, next.value.destPath);
-        } catch {
+        } catch (error) {
           signal?.throwIfAborted();
-          await copyFile(next.value.srcPath, next.value.destPath);
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            // An unchanged hardlink already is the desired backup. Inspect
+            // the entry itself so a symlink to the source never qualifies.
+            const entry = await lstat(next.value.destPath, { bigint: true });
+            if (entry.isFile() && `${entry.dev}:${entry.ino}` === await identity(next.value.srcPath)) {
+              count++;
+              continue;
+            }
+          }
+          // A reused file can still be hardlinked to live data. Replace
+          // the directory entry without writing through the old inode.
+          const temp = join(dirname(next.value.destPath), `.capture-${randomUUID()}.tmp`);
+          try {
+            await copyFile(next.value.srcPath, temp);
+            signal?.throwIfAborted();
+            await rename(temp, next.value.destPath);
+          } finally {
+            await rm(temp, { force: true });
+          }
         }
         count++;
       }
@@ -198,7 +261,16 @@ async function* filesToMirror(
       const relPath = relative(src, srcPath);
       const destPath = join(dest, relPath);
       if (entry.isDirectory()) {
-        await mkdir(destPath, { recursive: true });
+        // The parent was already admitted. Never follow a reused nested
+        // symlink or junction into another tree, even several levels down.
+        try {
+          await mkdir(destPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          if (!(await lstat(destPath)).isDirectory()) {
+            throw new Error("Export destination contains a link or file in place of a directory");
+          }
+        }
         stack.push(srcPath);
         continue;
       }

@@ -6,7 +6,7 @@
 //   - rows: CaptureRecord[]      // accumulated across loaded pages
 //   - appStats / totalLive       // populated from the head-page response
 //   - kindStats / trashTotal     // ditto — sidebar Types + Trash counts
-//   - hasMore: boolean           // there's a nextCursor — call loadMore()
+//   - hasMore: boolean           // a next cursor is available and paging is enabled
 //   - loading, isLoadingMore     // first-fetch vs. successive-page state
 //   - loadMore(): Promise<void>  // appends the next page to `rows`
 //
@@ -27,6 +27,7 @@ import type {
   LibraryCursor,
   LibraryKindStat,
   PwrSnapError,
+  Res,
   Result
 } from "@pwrsnap/shared";
 import { EVENT_CHANNELS } from "@pwrsnap/shared";
@@ -94,6 +95,7 @@ type QueuedHeadRefresh = {
 };
 
 let inFlightHead: Promise<LibraryRefreshResult> | null = null;
+let headGeneration = 0;
 let inFlightMore: Promise<void> | null = null;
 let queuedHeadRefresh: QueuedHeadRefresh | null = null;
 
@@ -172,6 +174,10 @@ function refetchHead(isInitial = false): Promise<LibraryRefreshResult> {
         return { ok: false, error: result.error };
       }
       const { rows, nextCursor, appStats, totalLive, kindStats, trashTotal } = result.value;
+      // Any page already requested belongs to the old cursor chain. Let
+      // the new head page immediately, even if the old reply is delayed.
+      headGeneration++;
+      inFlightMore = null;
       const nextTotalLive = totalLive ?? rows.length;
       const nextTrashTotal = trashTotal ?? 0;
       setSnapshot({
@@ -227,37 +233,48 @@ async function fetchHeadOnce(
   return result;
 }
 
-async function loadMore(): Promise<void> {
+type PageMatch = (record: CaptureRecord) => boolean;
+
+async function loadMore(match?: PageMatch): Promise<void> {
   if (inFlightMore !== null) return inFlightMore;
-  if (snapshot.nextCursor === null) return;
+  // Auto-paging effects re-arm as soon as isLoadingMore clears. Pause on
+  // failure until a successful refresh establishes a usable cursor again.
+  if (snapshot.nextCursor === null || snapshot.error !== null) return;
+  const generation = headGeneration;
+  const initialCursor = snapshot.nextCursor;
   inFlightMore = (async () => {
     setSnapshot({ ...snapshot, isLoadingMore: true, version: snapshot.version + 1 });
     try {
-      const result = await dispatch("library:list", {
-        cursor: snapshot.nextCursor ?? undefined,
-        limit: 100,
-        includeDeleted: true,
-        collapseSets: true
-      });
-      if (!result.ok) {
-        setSnapshot({
-          ...snapshot,
-          isLoadingMore: false,
-          error: result.error.message,
-          version: snapshot.version + 1
-        });
-        return;
-      }
-      const { rows, nextCursor } = result.value;
+      // A sparse filter can walk all of history. Double the published
+      // prefix at most once per batch, stopping on the first matching page.
+      // Ordinary scroll requests still fetch exactly one page.
+      const batch: CaptureRecord[] = [];
+      let cursor: LibraryCursor | null = initialCursor;
+      let error: string | null = null;
+      do {
+        const result: Result<Res<"library:list">, PwrSnapError> = await dispatch("library:list", {
+          cursor, limit: 100, includeDeleted: true, collapseSets: true
+        }).catch((cause: unknown) => ({ ok: false as const, error: refreshTransportError(cause) }));
+        if (generation !== headGeneration) return;
+        if (!result.ok) {
+          error = result.error.message;
+          break;
+        }
+        const rows: CaptureRecord[] = result.value.rows;
+        batch.push(...rows);
+        cursor = result.value.nextCursor;
+        if (!match || rows.some(match) || rows.length === 0) break;
+      } while (cursor !== null && batch.length < snapshot.rows.length);
       setSnapshot({
         ...snapshot,
         isLoadingMore: false,
-        rows: [...snapshot.rows, ...rows],
-        nextCursor,
+        rows: batch.length > 0 ? [...snapshot.rows, ...batch] : snapshot.rows,
+        nextCursor: cursor,
+        error: error ?? snapshot.error,
         version: snapshot.version + 1
       });
     } finally {
-      inFlightMore = null;
+      if (generation === headGeneration) inFlightMore = null;
     }
   })();
   return inFlightMore;
@@ -293,7 +310,7 @@ export type UseLibraryResult = {
   kindStats: LibraryKindStat[];
   trashTotal: number;
   error: string | null;
-  loadMore: () => Promise<void>;
+  loadMore: (match?: PageMatch) => Promise<void>;
   refresh: () => Promise<LibraryRefreshResult>;
 };
 
@@ -308,7 +325,9 @@ export function useLibrary(): UseLibraryResult {
     loading: data.loading,
     isLoadingMore: data.isLoadingMore,
     rows: data.rows,
-    hasMore: data.nextCursor !== null,
+    // Expose a paused cursor to automatic loading effects. A successful
+    // Retry must re-arm them even if it returns the same head and count.
+    hasMore: data.nextCursor !== null && data.error === null,
     appStats: data.appStats,
     totalLive: data.totalLive,
     kindStats: data.kindStats,

@@ -189,3 +189,19 @@ test.each(["page first", "head first", "stale error"])(
     await p.answer(4);
   }
 );
+
+test("a failing cursor stays paused until a successful head refresh", async () => {
+  const p = await pagedLibrary();
+  await p.more();
+  await p.answer(1, listError);
+  expect(p.current().isLoadingMore).toBe(false);
+  expect(p.current().error).toBe(listError.message);
+  for (let i = 0; i < 4; i++) await p.more();
+  expect(p.requests.map((r) => r.offset)).toEqual([0, 100]);
+  await p.refresh();
+  await p.answer(2);
+  await p.more();
+  await p.answer(3);
+  expect(p.current().error).toBeNull();
+  expect(p.current().rows).toHaveLength(200);
+});

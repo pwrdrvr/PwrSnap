@@ -5598,7 +5598,14 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
         ) : null}
         {error !== null && (
           <div className="psl__error" role="alert">
-            Failed to load library: {error}
+            Failed to load library: {error}{" "}
+            <button
+              type="button"
+              className="psl__action-error-retry"
+              onClick={() => { void refreshLibrary(); }}
+            >
+              Retry
+            </button>
           </div>
         )}
         {captureContextMenu !== null ? (

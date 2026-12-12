@@ -234,7 +234,9 @@ async function fetchHeadOnce(
 
 async function loadMore(): Promise<void> {
   if (inFlightMore !== null) return inFlightMore;
-  if (snapshot.nextCursor === null) return;
+  // Auto-paging effects re-arm as soon as isLoadingMore clears. Pause on
+  // failure until a successful refresh establishes a usable cursor again.
+  if (snapshot.nextCursor === null || snapshot.error !== null) return;
   const generation = headGeneration;
   inFlightMore = (async () => {
     setSnapshot({ ...snapshot, isLoadingMore: true, version: snapshot.version + 1 });
@@ -244,7 +246,7 @@ async function loadMore(): Promise<void> {
         limit: 100,
         includeDeleted: true,
         collapseSets: true
-      });
+      }).catch((cause: unknown) => ({ ok: false as const, error: refreshTransportError(cause) }));
       if (generation !== headGeneration) return;
       if (!result.ok) {
         setSnapshot({

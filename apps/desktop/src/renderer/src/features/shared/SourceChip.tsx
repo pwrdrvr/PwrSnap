@@ -774,11 +774,15 @@ export function CursorChip({
   density,
   on,
   onToggle,
+  tip = "Bake the pointer into the recording",
   testId
 }: {
   readonly density: "orb" | "cell";
   readonly on: boolean;
   readonly onToggle: () => void;
+  /** What the toggle does in this mode: a video bakes the pointer in, a
+   *  burst tracks it as a layer. */
+  readonly tip?: string;
   readonly testId?: string;
 }): ReactElement {
   const captionId = useId();
@@ -811,7 +815,7 @@ export function CursorChip({
         aria-label={`Record cursor: ${on ? "on" : "off"}`}
         aria-describedby={captionId}
         aria-keyshortcuts="C"
-        data-tip="Bake the pointer into the recording"
+        data-tip={tip}
         data-tip-keys="C"
         {...(testId !== undefined ? { "data-testid": testId } : {})}
         onClick={onToggle}
@@ -831,3 +835,4 @@ export function CursorChip({
     </span>
   );
 }
+

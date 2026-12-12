@@ -169,6 +169,33 @@ describe("RecordingController normal controls", () => {
     }
   );
 
+  // Rule: a limited burst carries its limit on the timer and a bar that
+  // fills toward it; the clock never reads past the limit while the stop
+  // lands; a burst until Stop (and any video) shows neither.
+  test.each([
+    { label: "limited, mid-take", ago: 2_000, burst: { fps: 1 as const, limitSeconds: 5 as const }, timer: "00:02 / 00:05", now: "2", caption: "1 still a second while the screen changes · stops by itself" },
+    { label: "limited, stop still landing", ago: 7_000, burst: { fps: 3 as const, limitSeconds: 5 as const }, timer: "00:05 / 00:05", now: "5", caption: "3 stills a second while the screen changes · stops by itself" },
+    { label: "until Stop", ago: 2_000, burst: { fps: 10 as const, limitSeconds: 0 as const }, timer: "00:02", now: null, caption: "10 stills a second while the screen changes · keeps the last 30 s" }
+  ])("a burst $label: timer, bar and caption", async ({ ago, burst, timer, now, caption }) => {
+    const state: Extract<RecordingState, { phase: "recording" }> = {
+      ...(recordingState() as Extract<RecordingState, { phase: "recording" }>),
+      startedAt: new Date(Date.now() - ago).toISOString(),
+      output: "burst",
+      burstFrames: 2,
+      burst
+    };
+    mocks.dispatch.mockImplementation(async (name: string) => {
+      if (name === "recording:state") return { ok: true, value: state };
+      if (name === "recording:capabilities") return { ok: true, value: macCapabilities };
+      return { ok: true, value: undefined };
+    });
+    await renderController();
+    expect(container.querySelector('[data-testid="rc-timer"]')?.textContent).toBe(timer);
+    const bar = container.querySelector('[data-testid="rc-burst-limit"]');
+    expect(bar?.getAttribute("aria-valuenow") ?? null).toBe(now);
+    expect(container.querySelector("[data-recording-caption]")?.textContent).toBe(caption);
+  });
+
   test("reposts an unchanged CSS measurement when shared page zoom changes", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
       x: 0,

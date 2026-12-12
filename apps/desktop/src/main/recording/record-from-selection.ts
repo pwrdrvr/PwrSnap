@@ -464,7 +464,13 @@ export async function startRecordingFromSelection(
         // default if the renderer didn't send a value.
         captureCursor: selection.captureCursor ?? recording.videoCaptureCursor,
         countdownSeconds: isBurst ? 0 : 3,
-        ...(isBurst ? { output: "burst" as const } : {}),
+        ...(isBurst
+          ? {
+              output: "burst" as const,
+              // The selector's rate and limit controls, as committed.
+              ...(selection.burst !== undefined ? { burst: selection.burst } : {}),
+            }
+          : {}),
       },
       { principal: "ipc" },
     );

@@ -370,6 +370,41 @@ describe("recording:start with output burst", () => {
     expect(validateRecordingStartRequest({ ...burst, output: "gif" }).ok).toBe(false);
   });
 
+  // Rule: a rate and limit are accepted only on a burst, only as listed
+  // choices, and only as the pair. Oracle: membership in the shared lists.
+  test("a burst rate and limit are listed choices, on a burst only", async () => {
+    const { default: fc } = await import("fast-check");
+    const { BURST_FPS_CHOICES, BURST_LIMIT_CHOICES } = await import("@pwrsnap/shared");
+    const { validateRecordingStartRequest } = await import("../recording-handlers");
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.constantFrom<unknown>(...BURST_FPS_CHOICES), fc.integer({ min: -5, max: 60 }), fc.double(), fc.string()),
+        fc.oneof(fc.constantFrom<unknown>(...BURST_LIMIT_CHOICES), fc.integer({ min: -5, max: 120 }), fc.string()),
+        fc.boolean(),
+        fc.boolean(),
+        (fps, limitSeconds, asVideo, extraKey) => {
+          const options = { fps, limitSeconds, ...(extraKey ? { loop: true } : {}) };
+          const base = asVideo ? (({ output: _o, ...rest }) => rest)(burst) : burst;
+          const listed =
+            (BURST_FPS_CHOICES as readonly unknown[]).includes(fps) &&
+            (BURST_LIMIT_CHOICES as readonly unknown[]).includes(limitSeconds);
+          expect(validateRecordingStartRequest({ ...base, burst: options }).ok).toBe(listed && !asVideo && !extraKey);
+        }
+      ),
+      { numRuns: 300 }
+    );
+  });
+
+  test("a burst's rate and limit reach the recording service", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    mocks.start.mockResolvedValue({ sessionId: "burst-session" });
+    const request = { ...burst, burst: { fps: 3 as const, limitSeconds: 5 as const } };
+    expect((await bus.dispatch("recording:start", request, { principal: "ipc" })).ok).toBe(true);
+    expect(mocks.start).toHaveBeenCalledWith(
+      expect.objectContaining({ output: "burst", burst: { fps: 3, limitSeconds: 5 } })
+    );
+  });
+
   test("off macOS a burst is a typed refusal before anything starts", async () => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     expect(await bus.dispatch("recording:start", burst, { principal: "ipc" })).toMatchObject({
@@ -518,6 +553,22 @@ describe("recording:* command-bus surface", () => {
 
     expect(result).toEqual({ ok: true, value: { captureId: "cap-1" } });
     expect(mocks.stop).toHaveBeenCalledTimes(1);
+  });
+
+  // A Cancel during a Restart ends the restart with "cancelled": no take,
+  // and nothing failed — not a logged recording_restart_failed.
+  test("a restart cancelled mid-way is a cancellation, not a failure", async () => {
+    setRecordingState({
+      phase: "recording",
+      sessionId: "rec-1",
+      startedAt: new Date(0).toISOString(),
+      rect: { x: 0, y: 0, w: 100, h: 100 },
+      displayId: 1,
+      capabilities: { systemAudio: false, microphone: false }
+    });
+    mocks.restart.mockRejectedValueOnce(new Error("cancelled"));
+    const result = await bus.dispatch("recording:restart", {}, { principal: "ipc" });
+    expect(result).toMatchObject({ ok: false, error: { kind: "validation", code: "cancelled" } });
   });
 
   test("failed state blocks generic start/cancel/restart and allows only session recovery", async () => {

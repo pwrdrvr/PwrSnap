@@ -13,7 +13,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import {
   BURST_FPS,
-  BURST_MAX_FRAMES,
   EVENT_CHANNELS,
   recordingFailureSummary,
   type RecordingBackendCapabilities,
@@ -22,6 +21,7 @@ import {
   type RecordingState
 } from "@pwrsnap/shared";
 import { dispatch } from "../../lib/pwrsnap";
+import { burstCaption } from "../burst/burst-options";
 import { SourceChip, WarnGlyph } from "../shared/SourceChip";
 import { formatHMS, useRecordingHudAudio } from "./recording-hud-audio";
 import "./RecordingController.css";
@@ -213,6 +213,8 @@ export function RecordingController(): ReactElement {
   // ring already keeps only the newest seconds).
   const isBurst = isRecording && state.output === "burst";
   const burstFrames = isRecording ? state.burstFrames ?? 0 : 0;
+  const burstFps = isRecording ? state.burst?.fps ?? BURST_FPS : BURST_FPS;
+  const burstLimit = isRecording ? state.burst?.limitSeconds ?? 0 : 0;
   const sources = isRecording ? recordingSourceChips(state.capabilities) : [];
 
   if (state.phase === "failed") {
@@ -251,10 +253,16 @@ export function RecordingController(): ReactElement {
                 <span data-recording-dot className="rc__dot" />
                 <span
                   role="timer"
-                  aria-label={`${isBurst ? "Burst" : "Recording"} duration ${formatHMS(elapsedSec)}`}
+                  aria-label={`${isBurst ? "Burst" : "Recording"} duration ${formatHMS(elapsedSec)}${
+                    burstLimit > 0 ? ` of ${formatHMS(burstLimit)}` : ""
+                  }`}
                   className="rc__timer"
+                  data-testid="rc-timer"
                 >
-                  {formatHMS(elapsedSec)}
+                  {formatHMS(Math.min(elapsedSec, burstLimit > 0 ? burstLimit : elapsedSec))}
+                  {/* A limited burst carries its limit on the clock the eye is
+                      already on, rather than a countdown in the caption. */}
+                  {burstLimit > 0 && <span className="rc__timer-of"> / {formatHMS(burstLimit)}</span>}
                 </span>
                 {isBurst && (
                   <>
@@ -347,6 +355,19 @@ export function RecordingController(): ReactElement {
                 )}
               </div>
             </div>
+            {isBurst && burstLimit > 0 && (
+              <div
+                className="rc__limit"
+                role="progressbar"
+                aria-label="Burst limit"
+                aria-valuemin={0}
+                aria-valuemax={burstLimit}
+                aria-valuenow={Math.min(Math.floor(elapsedSec), burstLimit)}
+                data-testid="rc-burst-limit"
+              >
+                <i style={{ width: `${Math.min(100, (elapsedSec / burstLimit) * 100)}%` }} />
+              </div>
+            )}
             {armedAction !== null && (
               <div role="status" aria-live="polite" className="rc__armed">
                 {armedAction === "restart"
@@ -364,7 +385,7 @@ export function RecordingController(): ReactElement {
                 {audio.notice.tone === "warn" ? <WarnGlyph /> : null}
                 <span>{audio.notice.text}</span>
               </> : isBurst
-                ? `${BURST_FPS} stills a second while the screen changes · keeps the last ${Math.round(BURST_MAX_FRAMES / BURST_FPS)} s`
+                ? burstCaption(burstFps, burstLimit)
                 : backend === null
                 ? "Checking recorder capabilities…"
                 : backend.controllerExcludedFromCapture

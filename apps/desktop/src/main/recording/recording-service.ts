@@ -20,7 +20,8 @@ import { join } from "node:path";
 import { app, Notification, screen } from "electron";
 import { nanoid } from "nanoid";
 import {
-  BURST_FPS,
+  BURST_OPTIONS_DEFAULT,
+  type BurstOptions,
   BURST_MAX_FRAMES,
   type RecordingAudioMuteRequest,
   type RecordingAudioSource,
@@ -81,7 +82,9 @@ function snapshotStartOptions(opts: StartOptions): StartOptions {
     },
     countdownSeconds: opts.countdownSeconds,
     captureCursor: opts.captureCursor,
-    ...(opts.output === "burst" ? { output: "burst" as const } : {})
+    ...(opts.output === "burst"
+      ? { output: "burst" as const, burst: { ...(opts.burst ?? BURST_OPTIONS_DEFAULT) } }
+      : {})
   };
 }
 
@@ -132,6 +135,8 @@ export type StartOptions = {
   /** `burst`: lossless stills into a ring, reviewed after Stop. Absent = a
    *  video. Audio and camera are never recorded for a burst. */
   output?: RecordingOutput | undefined;
+  /** Burst only: the rate and limit. Omitted = `BURST_OPTIONS_DEFAULT`. */
+  burst?: BurstOptions | undefined;
 };
 
 export type TrustedRecordingWindowIdentity = Readonly<{
@@ -264,6 +269,8 @@ class RecordingAttempt {
   stopOperation: Promise<{ captureId: string; burstId?: string }> | null = null;
   /** Burst only: stills the ring holds, from the recorder's progress lines. */
   burstFrames = 0;
+  /** Burst only: the pending stop a limited take arms when it starts. */
+  limitTimer: ReturnType<typeof setTimeout> | null = null;
   audioTelemetry: RecordingAudioTelemetry | undefined;
   audioMuteId = 0;
   readonly audioMuteRequests = new Map<RecordingAudioSource, {
@@ -273,6 +280,9 @@ class RecordingAttempt {
   cancelOperation: Promise<void> | null = null;
   cleanupOperation: Promise<void> | null = null;
   restarting = false;
+  /** A Cancel arrived while this attempt was being discarded for a Restart:
+   *  the user wants no take at all, so the restart must not start one. */
+  restartAbandoned = false;
 
   constructor(readonly options: StartOptions) {
     this.displayId = subjectDisplayId(options.subject);
@@ -286,6 +296,11 @@ class RecordingAttempt {
 
   wait<T>(operation: Promise<T>): Promise<T> {
     return Promise.race([operation, this.aborted.promise]);
+  }
+
+  clearLimitTimer(): void {
+    if (this.limitTimer !== null) clearTimeout(this.limitTimer);
+    this.limitTimer = null;
   }
 
   rejectAudioMuteRequests(cause: Error): void {
@@ -396,6 +411,7 @@ abstract class AttemptRecorderService implements RecordingService {
       this.assertStarting(attempt);
       attempt.phase = "recording";
       this.publishRecording(attempt);
+      this.armBurstLimit(attempt);
       return { sessionId: attempt.sessionId };
     } catch (cause) {
       if (attempt.cancelled || !this.owns(attempt)) throw new Error("cancelled");
@@ -407,6 +423,29 @@ abstract class AttemptRecorderService implements RecordingService {
     }
   }
 
+  /**
+   * A limited burst stops itself, through the same `stop()` the HUD's Stop
+   * calls, so the review window opens exactly as it would by hand. Timed
+   * from the moment the take is published as recording — the instant the
+   * HUD's clock starts — so a 5 s limit is 5 s on that clock.
+   */
+  private armBurstLimit(attempt: RecordingAttempt): void {
+    const limitSeconds = attempt.options.output === "burst" ? attempt.options.burst?.limitSeconds ?? 0 : 0;
+    if (limitSeconds <= 0) return;
+    attempt.limitTimer = setTimeout(() => {
+      attempt.limitTimer = null;
+      // A Stop, Cancel or Restart that got there first owns the take.
+      if (!this.owns(attempt) || attempt.phase !== "recording") return;
+      log.info("burst limit reached; stopping", { sessionId: attempt.sessionId, limitSeconds });
+      this.stop().catch((cause: unknown) => {
+        log.warn("burst limit stop failed", {
+          sessionId: attempt.sessionId,
+          message: cause instanceof Error ? cause.message : String(cause)
+        });
+      });
+    }, limitSeconds * 1000);
+  }
+
   protected publishRecording(attempt: RecordingAttempt, update?: "audio-telemetry"): void {
     setRecordingState({
       phase: "recording", sessionId: attempt.sessionId,
@@ -414,7 +453,13 @@ abstract class AttemptRecorderService implements RecordingService {
       rect: attempt.rect, displayId: attempt.displayId,
       capabilities: this.recordedCapabilities(attempt),
       ...(attempt.audioTelemetry === undefined ? {} : { audioTelemetry: attempt.audioTelemetry }),
-      ...(attempt.options.output === "burst" ? { output: "burst" as const, burstFrames: attempt.burstFrames } : {})
+      ...(attempt.options.output === "burst"
+        ? {
+            output: "burst" as const,
+            burstFrames: attempt.burstFrames,
+            burst: { ...(attempt.options.burst ?? BURST_OPTIONS_DEFAULT) }
+          }
+        : {})
     }, update);
   }
 
@@ -443,6 +488,7 @@ abstract class AttemptRecorderService implements RecordingService {
     if (attempt.stopOperation) return attempt.stopOperation;
     if (attempt.phase !== "recording") return Promise.reject(new Error("control_unavailable"));
     attempt.phase = "stopping";
+    attempt.clearLimitTimer();
     attempt.rejectAudioMuteRequests(new Error("control_unavailable"));
     // Set ownership before any await so duplicate stops share one persistence.
     attempt.stopOperation = this.finish(attempt);
@@ -526,6 +572,7 @@ abstract class AttemptRecorderService implements RecordingService {
           : null,
         sourceWindowTitle,
         devicePixelRatio: displayScaleFactor(attempt.displayId),
+        fps: (attempt.options.burst ?? BURST_OPTIONS_DEFAULT).fps,
         ...(attempt.options.captureCursor !== false
           ? {
               pointerDir: join(rootDir, "pointer"),
@@ -575,6 +622,10 @@ abstract class AttemptRecorderService implements RecordingService {
     attempt.restarting = true;
     const identity = attempt.trustedWindowIdentity;
     await this.cancel();
+    // A Cancel pressed while this take was still being discarded joined the
+    // discard and reported success; starting the fresh take now would hand
+    // the user a recording they had just cancelled.
+    if (attempt.restartAbandoned) throw new Error("cancelled");
     const started = await this.start({ ...attempt.options, countdownSeconds: 3 });
     if (identity) this.attachTrustedWindowIdentity(started.sessionId, identity);
     return started;
@@ -625,7 +676,12 @@ abstract class AttemptRecorderService implements RecordingService {
       setRecordingState({ phase: "idle" });
       return Promise.resolve();
     }
-    if (attempt.cancelOperation) return attempt.cancelOperation;
+    if (attempt.cancelOperation) {
+      // Mid-Restart, this attempt is being discarded so a fresh one can
+      // start; a Cancel now means no fresh one either.
+      if (attempt.restarting) attempt.restartAbandoned = true;
+      return attempt.cancelOperation;
+    }
     if (attempt.phase === "stopping" || attempt.phase === "processing" || attempt.phase === "retired") {
       return Promise.reject(new Error("control_unavailable"));
     }
@@ -666,6 +722,7 @@ abstract class AttemptRecorderService implements RecordingService {
   private cleanup(attempt: RecordingAttempt, options: { preserveTempDir?: boolean } = {}): Promise<void> {
     if (attempt.cleanupOperation) return attempt.cleanupOperation;
     attempt.phase = "retired";
+    attempt.clearLimitTimer();
     attempt.rejectAudioMuteRequests(new Error("control_unavailable"));
     // Capture the process-global camera synchronously before awaiting anything.
     // The camera is already detached and its worker closed before its file
@@ -793,7 +850,7 @@ class NativeRecorderService extends AttemptRecorderService {
         ? {
             mode: "burst",
             burstDir: join(attempt.tempDir ?? "", "frames"),
-            burstFps: BURST_FPS,
+            burstFps: (options.burst ?? BURST_OPTIONS_DEFAULT).fps,
             burstMaxFrames: BURST_MAX_FRAMES,
             pixelScale: displayScaleFactor(attempt.displayId),
             ...(options.captureCursor !== false ? { burstPointerDir: join(attempt.tempDir ?? "", "pointer") } : {})

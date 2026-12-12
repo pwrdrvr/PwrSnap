@@ -115,12 +115,74 @@ function escapeOwner(): Layer | undefined {
  * IME composition keeps its Escape: in a text field it cancels the
  * composition, not the dialog.
  */
+/**
+ * The last Escape an overlay took, and by which channel. One physical press
+ * can arrive twice in the region selector — as a keydown here and forwarded
+ * from main — and the second copy must be spent, not handed to the NEXT
+ * overlay (one press closing two) or to the app (closing a picker and
+ * stepping the selection back underneath it).
+ */
+let lastClaim: { at: number; via: "keydown" | "forwarded"; windowMs: number } | null = null;
+
+/** Tests only: forget the last claimed press. Tests run closer together
+ *  than any two real presses, and some freeze the clock, so a claim left
+ *  by one test would read as the duplicate of the next test's press. */
+export function __resetEscapeClaimForTests(): void {
+  lastClaim = null;
+}
+
+/** Is this the other channel's copy of a press an overlay already took? */
+function isDuplicateOf(via: "keydown" | "forwarded"): boolean {
+  return (
+    lastClaim !== null &&
+    lastClaim.via !== via &&
+    performance.now() - lastClaim.at < lastClaim.windowMs
+  );
+}
+
 function onGlobalKeyDown(e: KeyboardEvent): void {
   if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+  if (isDuplicateOf("keydown")) {
+    // The forwarded copy of this press already closed an overlay.
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    lastClaim = null;
+    return;
+  }
   const owner = escapeOwner();
   if (owner === undefined) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  // The keydown side has no window of its own; a forwarded copy brings it.
+  lastClaim = { at: performance.now(), via: "keydown", windowMs: lastClaim?.windowMs ?? 0 };
+  dismissOwner(owner);
+}
+
+/**
+ * An Escape forwarded over IPC rather than delivered as a keydown here: the
+ * region selector holds Escape as a main-process global shortcut. Same
+ * owner, same dismiss; returns whether the key is spent, and the caller
+ * treats `true` exactly like a stopped keydown — it goes no further.
+ *
+ * When the window is focused the same press ALSO arrives as a keydown, in
+ * either order, within `dedupeMs`. Whichever copy an overlay took, the other
+ * is spent: this returns `true` for a forwarded copy of a keydown an overlay
+ * already claimed, and the keydown listener swallows a keydown copy of a
+ * forwarded press this claimed.
+ */
+export function dismissForwardedEscape(dedupeMs: number): boolean {
+  if (lastClaim !== null && lastClaim.via === "keydown" && performance.now() - lastClaim.at < dedupeMs) {
+    lastClaim = null;
+    return true;
+  }
+  const owner = escapeOwner();
+  if (owner === undefined) return false;
+  lastClaim = { at: performance.now(), via: "forwarded", windowMs: dedupeMs };
+  dismissOwner(owner);
+  return true;
+}
+
+function dismissOwner(owner: Layer): void {
   // Dismiss FIRST, then move focus. Moving it first blurs whatever held it
   // while the overlay is still live, and a field that commits on blur then
   // commits the very edit Escape was meant to throw away — the zoom field

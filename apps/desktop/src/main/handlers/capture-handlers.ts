@@ -478,6 +478,15 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       latencyTrace: trace,
       cameraOffered: recordingSources.webcam,
       burstOffered,
+      // The burst controls start where the user last left them.
+      ...(settings !== null
+        ? {
+            burstDefault: {
+              fps: settings.recording.burstFps,
+              limitSeconds: settings.recording.burstLimitSeconds
+            }
+          }
+        : {}),
       quickCaptureAction,
       ...(settings !== null ? { hudStyle: settings.recording.selectorHud } : {}),
       // Seed the selector's `C` toggle from the persisted default. Only

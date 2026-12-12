@@ -126,6 +126,29 @@
   font: 500 12px/1 var(--font-mono);
   flex: 0 0 auto;
 }
+.rc__timer-of {
+  color: var(--text-muted);
+}
+/* A limited burst's progress toward its limit, under the row. */
+.rc__limit {
+  position: relative;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+.rc__limit > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rc__limit > i {
+    transition: none;
+  }
+}
 
 /* Burst take: the mode and the ring's current size. Tabular digits so the
    count ticking up does not jiggle the bar. */

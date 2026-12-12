@@ -1,4 +1,4 @@
-import { AvatarStyleSchema, PresenterSpansSchema, RecordingCameraSchema, RecordingMicrophoneSchema } from "@pwrsnap/shared";
+import { AvatarStyleSchema, isBurstFps, isBurstLimitSeconds, PresenterSpansSchema, RecordingCameraSchema, RecordingMicrophoneSchema } from "@pwrsnap/shared";
 import { acceptCameraChunk } from "../recording/camera-recording";
 import { prepareAvatarVideo } from "../recording/avatar-video";
 import { setVideoAvatar, setVideoAvatarSpans } from "../persistence/video-repo";
@@ -310,7 +310,8 @@ export function validateRecordingStartRequest(
       "capabilities",
       "countdownSeconds",
       "captureCursor",
-      "output"
+      "output",
+      "burst"
     ])
   ) {
     return invalid();
@@ -408,6 +409,21 @@ export function validateRecordingStartRequest(
       capabilities.microphoneDevice !== undefined)
   ) {
     return invalid();
+  }
+  // A rate and limit belong to a burst only, and only listed choices: the
+  // recorder clamps a rate, but a refused request says more than a
+  // quietly different take.
+  if (value.burst !== undefined) {
+    const burst = value.burst;
+    if (
+      value.output !== "burst" ||
+      !isObjectRecord(burst) ||
+      !hasOnlyKeys(burst, ["fps", "limitSeconds"]) ||
+      !isBurstFps(burst.fps) ||
+      !isBurstLimitSeconds(burst.limitSeconds)
+    ) {
+      return invalid();
+    }
   }
 
   return ok(value as RecordingStartRequest);
@@ -995,7 +1011,9 @@ export function registerRecordingHandlers(options?: { includeSaveExport?: boolea
         capabilities: request.capabilities,
         captureCursor: request.captureCursor,
         countdownSeconds: request.countdownSeconds ?? (request.output === "burst" ? 0 : 3),
-        ...(request.output === "burst" ? { output: "burst" as const } : {})
+        ...(request.output === "burst"
+          ? { output: "burst" as const, ...(request.burst !== undefined ? { burst: request.burst } : {}) }
+          : {})
       });
       return ok({ sessionId: session.sessionId });
     } catch (cause) {
@@ -1124,6 +1142,10 @@ export function registerRecordingHandlers(options?: { includeSaveExport?: boolea
         return err(
           validationError("not_recording", "No active recording to restart.")
         );
+      }
+      if (message === "cancelled") {
+        // A Cancel during the restart: no take, and nothing failed.
+        return err(validationError("cancelled", "The restart was cancelled."));
       }
       log.error("recording:restart failed", { message });
       return err(recordingError("recording_restart_failed", message, cause));

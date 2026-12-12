@@ -1156,6 +1156,54 @@ describe("DesktopSettingsService legacy-shape catalog", () => {
     expect(settings.recording.showRegionFrame).toBe(false);
   });
 
+  // Rule: a stored burst rate or limit survives a restart only when it is
+  // one of the listed choices; anything else (missing, a number the
+  // recorder does not offer, the wrong type) reads as the default, and
+  // never fails the file. Oracle: membership in the shared lists.
+  test("burst rate and limit: listed choices round-trip, anything else is the default", async () => {
+    const { default: fc } = await import("fast-check");
+    const { BURST_FPS_CHOICES, BURST_LIMIT_CHOICES } = await import("@pwrsnap/shared");
+    const filePath = join(workDir, "settings.json");
+    await fc.assert(
+      fc.asyncProperty(
+        fc.option(fc.oneof(fc.constantFrom<unknown>(...BURST_FPS_CHOICES), fc.integer({ min: -2, max: 40 }), fc.string(), fc.constant(null)), { nil: undefined }),
+        fc.option(fc.oneof(fc.constantFrom<unknown>(...BURST_LIMIT_CHOICES), fc.integer({ min: -2, max: 90 }), fc.string(), fc.constant(null)), { nil: undefined }),
+        async (burstFps, burstLimitSeconds) => {
+          writeFileSync(
+            filePath,
+            JSON.stringify({
+              schemaVersion: 1,
+              recording: {
+                showRegionFrame: false,
+                ...(burstFps !== undefined ? { burstFps } : {}),
+                ...(burstLimitSeconds !== undefined ? { burstLimitSeconds } : {})
+              }
+            }),
+            "utf8"
+          );
+          const settings = await new DesktopSettingsService({ filePath }).read();
+          expect(settings.recording.burstFps).toBe(
+            (BURST_FPS_CHOICES as readonly unknown[]).includes(burstFps) ? burstFps : 10
+          );
+          expect(settings.recording.burstLimitSeconds).toBe(
+            (BURST_LIMIT_CHOICES as readonly unknown[]).includes(burstLimitSeconds) ? burstLimitSeconds : 0
+          );
+          expect(settings.recording.showRegionFrame).toBe(false);
+        }
+      ),
+      { numRuns: 60 }
+    );
+  });
+
+  test("a burst rate and limit written through the service survive a restart", async () => {
+    const filePath = join(workDir, "settings.json");
+    const service = new DesktopSettingsService({ filePath });
+    await service.write({ recording: { burstFps: 1, burstLimitSeconds: 30 } });
+    const restarted = await new DesktopSettingsService({ filePath }).read();
+    expect(restarted.recording.burstFps).toBe(1);
+    expect(restarted.recording.burstLimitSeconds).toBe(30);
+  });
+
   test("v1 recording block preserves an explicit cursor:false choice", async () => {
     const filePath = join(workDir, "settings.json");
     writeFileSync(

@@ -117,6 +117,7 @@ import {
   appRowState,
   describeChipRow,
   filterFixturesByScopeAndSourceAppFacet,
+  sourceAppMatches,
   initialLibraryFilter,
   isDefaultLibraryFilter,
   libraryCountsRequestFor,
@@ -2795,7 +2796,15 @@ function useLibraryController({ shortcutPlatform = rendererShortcutPlatform() }:
     // day buckets across midnight and time-zone changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isTrashView, trashTotal, isSearchActive, isTodayView, universeRecordsRaw, todayDateStr]);
+  const matchesDrain = useCallback((record: CaptureRecord) => {
+    if (isTrashView) return record.deleted_at !== null;
+    if (record.deleted_at !== null) return false;
+    if (record.kind === "image" ? !visibleTypes.images : !visibleTypes.videos) return false;
+    if (isTodayView && !isSameLocalDay(new Date(record.captured_at), new Date())) return false;
+    return sourceAppMatches(sourceAppFacet, mapBundleIdToAppId(record.source_app_bundle_id));
+  }, [isTrashView, isTodayView, visibleTypes, sourceAppFacet]);
   useFilterDrain({
+    matches: matchesDrain,
     active: isTrashView || captureTypeFacetActive || excludeFacetActive,
     hasMore: gridHasMore,
     isLoadingMore: gridIsLoadingMore,

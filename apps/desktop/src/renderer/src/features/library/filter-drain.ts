@@ -21,7 +21,8 @@
 //
 // Tests: __tests__/filter-drain.test.tsx.
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import type { CaptureRecord } from "@pwrsnap/shared";
 
 export type FilterDrainState = {
   /** A client-side facet is narrowing the loaded window. False for
@@ -55,7 +56,8 @@ export type UseFilterDrainInput = FilterDrainState & {
   /** Loaded (unfiltered) row count — re-arms the check after a page
    *  lands, in case the `isLoadingMore` flip is batched away. */
   readonly loadedCount: number;
-  readonly loadMore: () => Promise<void>;
+  readonly matches?: (record: CaptureRecord) => boolean;
+  readonly loadMore: (matches?: (record: CaptureRecord) => boolean) => Promise<void>;
 };
 
 /**
@@ -66,10 +68,17 @@ export type UseFilterDrainInput = FilterDrainState & {
  * goes false.
  */
 export function useFilterDrain(input: UseFilterDrainInput): void {
-  const { loadedCount, loadMore, ...state } = input;
+  const { loadedCount, loadMore, matches, ...state } = input;
   const drain = shouldDrainForFilter(state);
+  const generation = useRef(0);
+  // A different filter or unmount stops the current batch at its next
+  // page boundary. The loading flag alone must not cancel its own read.
+  useEffect(() => {
+    return () => { generation.current++; };
+  }, [matches, state.active, state.hasMore, state.visibleCount]);
   useEffect(() => {
     if (!drain) return;
-    void loadMore();
-  }, [drain, loadedCount, loadMore]);
+    const mine = generation.current;
+    void loadMore(matches && ((row) => mine !== generation.current || matches(row)));
+  }, [drain, loadedCount, loadMore, matches]);
 }

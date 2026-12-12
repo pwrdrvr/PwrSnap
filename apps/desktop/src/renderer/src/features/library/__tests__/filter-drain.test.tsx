@@ -34,8 +34,8 @@ beforeEach(() => {
   root = createRoot(container);
 });
 
-afterEach(() => {
-  if (root !== null) act(() => root?.unmount());
+afterEach(async () => {
+  if (root !== null) await act(async () => root?.unmount());
   root = null;
   container?.remove();
   container = null;
@@ -73,6 +73,22 @@ describe("shouldDrainForFilter", () => {
 });
 
 describe("useFilterDrain", () => {
+  test("a changed filter stops the old batch, while its own loading flag lets it continue", async () => {
+    const loadMore = vi.fn<UseFilterDrainInput["loadMore"]>(async () => undefined);
+    const props = { ...base, loadMore, matches: () => false };
+    await act(async () => { root?.render(createElement(Harness, props)); });
+    const stop = loadMore.mock.calls[0]![0]!;
+    const record = {} as Parameters<typeof stop>[0];
+    await act(async () => {
+      root?.render(createElement(Harness, { ...props, isLoadingMore: true }));
+    });
+    expect(stop(record)).toBe(false);
+    await act(async () => {
+      root?.render(createElement(Harness, { ...props, isLoadingMore: true, matches: () => true }));
+    });
+    expect(stop(record)).toBe(true);
+  });
+
   test("page filters to empty -> loadMore is called", () => {
     const loadMore = vi.fn(async () => undefined);
     render({ ...base, loadMore });

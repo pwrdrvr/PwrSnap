@@ -124,9 +124,9 @@ describe("useLibrary refresh contract", () => {
   });
 });
 
-async function pagedLibrary() {
+async function pagedLibrary(size = 201) {
   vi.useFakeTimers();
-  const records = Array.from({ length: 201 }, (_, index) => ({
+  const records = Array.from({ length: size }, (_, index) => ({
     id: String(index),
     captured_at: new Date(1_750_000_000_000 - index).toISOString()
   }));
@@ -163,7 +163,9 @@ async function pagedLibrary() {
   const answer = async (index: number, error?: PwrSnapError) => {
     await act(async () => { requests[index]!.answer(error); });
   };
-  const more = async () => { await act(async () => { void latest.loadMore(); }); };
+  const more = async (match?: (row: { id: string }) => boolean) => {
+    await act(async () => { void latest.loadMore(match); });
+  };
   const refresh = async () => { await act(async () => { void latest.refresh(); }); };
   await answer(0);
   return { records, requests, current: () => latest, answer, more, refresh };
@@ -204,4 +206,31 @@ test("a failing cursor stays paused until a successful head refresh", async () =
   await p.answer(3);
   expect(p.current().error).toBeNull();
   expect(p.current().rows).toHaveLength(200);
+});
+
+test.each([1000, 2000, 4000])("empty filter scans %i rows with linear snapshot work", async (size) => {
+  const p = await pagedLibrary(size);
+  let revisited = 0;
+  for (let index = 1; index <= size / 100; index++) {
+    const before = p.current().rows;
+    if (!p.current().isLoadingMore) await p.more(() => false);
+    expect(p.requests[index]?.offset).toBe(index * 100);
+    await p.answer(index);
+    if (p.current().rows !== before) revisited += before.length;
+  }
+  expect(p.current().rows).toEqual(p.records);
+  expect(p.current().hasMore).toBe(false);
+  // Geometrically growing batches re-publish at most two prefixes per row.
+  expect(revisited).toBeLessThanOrEqual(2 * size);
+});
+
+test("a sparse filter publishes the first matching page without requesting another", async () => {
+  const p = await pagedLibrary(1000);
+  const match = (row: { id: string }) => row.id === "415";
+  for (let index = 1; index <= 4; index++) {
+    if (!p.current().isLoadingMore) await p.more(match);
+    await p.answer(index);
+  }
+  expect(p.requests).toHaveLength(5);
+  expect(p.current().rows).toEqual(p.records.slice(0, 500));
 });

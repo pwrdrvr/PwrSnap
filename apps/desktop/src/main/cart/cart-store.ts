@@ -138,12 +138,13 @@ export class CartStore {
         this.cachedBlob = defaultBlob();
         return clone(this.cachedBlob);
       }
-      this.log.warn("cart-store: read failed, returning empty", {
+      this.log.warn("cart-store: read failed", {
         path: this.filePath,
         message: cause instanceof Error ? cause.message : String(cause)
       });
-      this.cachedBlob = defaultBlob();
-      return clone(this.cachedBlob);
+      // Caching an empty draft here would replace the real one on the
+      // next successful mutation. Let the queue retry from disk instead.
+      throw cause;
     }
     if (raw.length === 0) {
       this.cachedBlob = defaultBlob();

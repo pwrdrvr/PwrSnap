@@ -2,7 +2,7 @@
 // sizzle-store.test.ts — real temp files, no mocks, exercising the
 // atomic-write + in-memory-cache + parse-fail-quarantine machinery.
 
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -25,6 +25,21 @@ afterEach(async () => {
 });
 
 describe("CartStore — basics", () => {
+  it("retries an unreadable draft and keeps its contents on the next write", async () => {
+    await makeStore().toggle("a");
+    // A directory gives a deterministic read failure even as root on CI.
+    const saved = join(tmpDir, "saved");
+    await rename(filePath, saved);
+    await mkdir(filePath);
+    const store = makeStore();
+    await expect.soft(store.get()).rejects.toThrow();
+    await rm(filePath, { recursive: true });
+    await rename(saved, filePath);
+    expect.soft((await store.get()).captureIds).toEqual(["a"]);
+    await store.toggle("b");
+    expect((await makeStore().get()).captureIds).toEqual(["a", "b"]);
+  });
+
   it("get() on a fresh store returns an empty default cart", async () => {
     const store = makeStore();
     const cart = await store.get();

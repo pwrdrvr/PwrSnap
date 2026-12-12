@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   homeRoot: "",
   cacheRoot: "",
   dbPath: "",
+  database: null as Database.Database | null,
   link: vi.fn(),
   copyFile: vi.fn()
 }));
@@ -27,7 +29,7 @@ vi.mock("../../command-bus", () => ({
 }));
 
 vi.mock("../../persistence/db", () => ({
-  getDb: () => ({
+  getDb: () => mocks.database ?? ({
     exec: (sql: string) => {
       const match = /^VACUUM INTO '(.+)'$/.exec(sql);
       if (match === null) throw new Error(`unexpected SQL: ${sql}`);
@@ -64,6 +66,70 @@ afterEach(async () => {
 });
 
 describe("exportLibrary", () => {
+  test("an export cannot orphan writes through the open database", async () => {
+    const db = new Database(mocks.dbPath);
+    mocks.database = db;
+    try {
+      db.pragma("journal_mode = WAL");
+      db.exec("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1)");
+      const { exportLibrary } = await import("../export-handler");
+      const original = await stat(mocks.dbPath);
+      await expect.soft(exportLibrary(tempRoot)).rejects.toThrow(/destination/i);
+      expect.soft((await stat(mocks.dbPath)).ino).toBe(original.ino);
+      db.exec("INSERT INTO items VALUES (2)");
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      db.close();
+      const reopened = new Database(mocks.dbPath, { readonly: true });
+      try {
+        expect(reopened.prepare("SELECT id FROM items ORDER BY id").pluck().all()).toEqual([1, 2]);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      mocks.database = null;
+      if (db.open) db.close();
+    }
+  });
+
+  test.each(["documentsRoot", "homeRoot", "cacheRoot"] as const)(
+    "rejects a nested destination under %s before writing anything",
+    async (key) => {
+      const root = mocks[key];
+      await mkdir(root, { recursive: true });
+      const alias = join(tempRoot, "alias");
+      await symlink(root, alias, "junction");
+      const destination = join(alias, "new", "backup");
+      const abort = new AbortController();
+      // Bound a regression that would otherwise walk its own output forever.
+      mocks.link.mockImplementation(async () => { abort.abort(); });
+      const { exportLibrary } = await import("../export-handler");
+      await expect(exportLibrary(destination, abort.signal)).rejects.toThrow(/destination/i);
+      expect(existsSync(join(root, "new"))).toBe(false);
+    }
+  );
+
+  test("rejects an existing backup directory that points into the live Library", async () => {
+    const destination = join(tempRoot, "backup");
+    await mkdir(destination);
+    await mkdir(mocks.homeRoot);
+    await symlink(mocks.homeRoot, join(destination, "captures-home"), "junction");
+    const manifest = join(destination, "manifest.json");
+    await writeFile(manifest, "previous");
+    const { exportLibrary } = await import("../export-handler");
+    await expect(exportLibrary(destination)).rejects.toThrow(/destination/i);
+    expect(await readFile(manifest, "utf8")).toBe("previous");
+    expect(existsSync(join(destination, "pwrsnap.db"))).toBe(false);
+  });
+
+  test("cannot create its own source tree by choosing a missing capture root", async () => {
+    const destination = join(mocks.homeRoot, "backup");
+    const abort = new AbortController();
+    mocks.link.mockImplementation(async () => { abort.abort(); });
+    const { exportLibrary } = await import("../export-handler");
+    await expect(exportLibrary(destination, abort.signal)).rejects.toThrow(/destination/i);
+    expect(existsSync(mocks.homeRoot)).toBe(false);
+  });
+
   test("admits at most two file transfers and publishes the manifest only after all roots drain", async () => {
     await mkdir(join(mocks.documentsRoot, "nested"), { recursive: true });
     await mkdir(mocks.homeRoot, { recursive: true });

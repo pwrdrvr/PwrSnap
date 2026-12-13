@@ -18,12 +18,52 @@ menu"; the implementation is
 | Recording indicator | icon title (`● REC`) + tooltip + menu | tooltip + menu | tooltip + menu |
 | Timed-capture countdown | icon title (`3 / 2 / 1`) | — | — |
 
-On Linux the tray offers Quick Capture, Record Video, **Show Last Capture**,
-Open Library, Settings and Quit. The first two and the last three are the same
-verbs as the popover's primary actions; "Show Last Capture…" opens the popover
-itself — the last-snap preview, the capture toolbar and the export preset row that a
+On Linux the tray offers Quick Capture, Record Video, **Capture Window**,
+**Show Last Capture**, Open Library, Settings and Quit.
+
+Use **Capture Window…** or assign **Window** under Settings → Hotkeys.
+By default on Wayland, select one window in the desktop's sharing dialog. PwrSnap
+reads one frame and closes the session. This works across monitors and
+requires a ScreenCast portal that identifies window streams, GJS, GStreamer
+introspection, and the PipeWire and PNG plugins. On X11 the same command
+opens PwrSnap's window selector.
+
+"Show Last Capture…" opens the popover itself with the last-snap preview,
+the capture toolbar and the export preset row that a
 native menu cannot draw. See §"The popover on Linux" below for what that costs
 on Wayland.
+
+## Optional GNOME Window Picker
+
+On **GNOME Shell 50 with Wayland and one display**, open the PwrSnap tray
+and choose **GNOME Window Picker… → Enable Extension**. PwrSnap uses the
+system `gnome-extensions` command to install its bundled extension for your
+account. If GNOME hasn't discovered it yet, sign out and back in, then enable
+**PwrSnap Window Picker** in Extensions. Disable it from the same tray item
+or GNOME Extensions. Removing the desktop app does not remove the extension.
+To uninstall it, run `gnome-extensions uninstall pwrsnap@pwrdrvr.com`.
+
+- In **Quick Capture**, hover to highlight windows or drag for a region.
+- In **Capture Window**, click to pick one or more windows and press Enter.
+  A single unadjusted window uses Mutter's window stream, including parts
+  covered by other windows. Adjusted areas and multi-window masks use the
+  frozen desktop. A window that disappears or changes size may need a retry.
+- This requires GJS, GStreamer with PipeWire, PNG and `videocrop`, and the
+  GNOME Mutter ScreenCast service. Other desktops, multiple monitors and
+  unavailable window lists keep the system picker for Capture Window.
+- The extension answers local requests from processes running as your user.
+  It shares frame and buffer coordinates, window and process IDs, application
+  names and IDs, stacking order and pointer position. It sends no images or
+  window titles. The desktop app captures the pixels.
+
+To install manually from a checkout, run these commands from the repository
+root and follow the same login and enable instructions.
+
+```sh
+bundle_dir=$(mktemp -d)
+gnome-extensions pack --out-dir "$bundle_dir" apps/desktop/gnome-shell
+gnome-extensions install "$bundle_dir/pwrsnap@pwrdrvr.com.shell-extension.zip"
+```
 
 ## Why not the popover
 

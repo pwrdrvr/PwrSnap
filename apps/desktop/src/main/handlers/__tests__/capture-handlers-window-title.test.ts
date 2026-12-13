@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
   scheduleDockReclaim: vi.fn(),
   listWindows: vi.fn(),
   captureWindow: vi.fn(),
+  gnomeFrame: vi.fn(),
+  layout: vi.fn(),
+  warn: vi.fn(),
   unlink: vi.fn(async () => undefined),
   releaseSnapshot: vi.fn(async () => undefined),
   guardScreenCapture: vi.fn(async () => null),
@@ -50,7 +53,7 @@ vi.mock("electron", () => ({
     getAllWindows: () => [],
     getFocusedWindow: () => null
   },
-  dialog: { showSaveDialog: async () => ({ canceled: true }) }
+  dialog: { showMessageBox: mocks.warn, showSaveDialog: async () => ({ canceled: true }) }
 }));
 
 vi.mock("sharp", () => ({ default: vi.fn() }));
@@ -62,6 +65,13 @@ vi.mock("node:fs/promises", () => ({
   unlink: mocks.unlink,
   writeFile: async () => undefined
 }));
+
+vi.mock("../../capture/gnome-companion", async importOriginal => ({
+  ...await importOriginal<typeof import("../../capture/gnome-companion")>(),
+  hasGnomeCompanion: async () => true,
+  gnomeWindowList: mocks.layout
+}));
+vi.mock("../../capture/linux-screen-grab", () => ({ grabGnomeWindow: mocks.gnomeFrame }));
 
 vi.mock("../../capture/region-selector", () => ({
   pickRegion: mocks.pickRegion,
@@ -233,7 +243,12 @@ const persistedRecord: CaptureRecord = {
   video: null
 };
 
+// Default to X11 unless a test opts into the GNOME companion.
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+  vi.stubEnv("XDG_SESSION_TYPE", "x11");
+  vi.stubEnv("DISPLAY", ":0");
   vi.clearAllMocks();
   mocks.isSelectorInvocationCurrent.mockReturnValue(true);
   mocks.findMainLibraryWindow.mockReturnValue(null);
@@ -292,6 +307,43 @@ describe("capture:interactive selected-window title", () => {
     // Persistence prepares bytes before invoking this root-lock/fallback guard.
     expect(mocks.persistCaptureFromTempV2.mock.calls[0]?.[1]).toBe(mocks.runWithCapturesDirFallback);
   });
+
+  test.each(["same", "closed", "replaced", "resized", "no frame", "unknown id"])(
+    "GNOME only imports a frame that still belongs to the picked window (%s)", async change => {
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+      try {
+        const gnome = { sequence: 7, left: 20, top: 20 };
+        const target = { ...snapshotWindow, gnome, title: null };
+        mocks.pickRegion.mockResolvedValueOnce({
+          ...selection, windowListSnapshot: [target], snappedWindowId: change === "unknown id" ? 48 : 42
+        });
+        mocks.gnomeFrame.mockResolvedValueOnce(change === "no frame" ? null : { png: Buffer.from("png"), scaleFactor: 2 });
+        mocks.layout.mockResolvedValue({
+          windows: change === "closed" ? [] : [{
+            ...target,
+            ...(change === "replaced" ? { gnome: { ...gnome, sequence: 9 } } : {}),
+            ...(change === "resized" ? { bounds: { ...target.bounds, width: 901 } } : {})
+          }]
+        });
+        const result = await bus.dispatch(
+          "capture:interactive",
+          { mode: "window", invocation: createCaptureInvocation({
+            id: "gnome-window", origin: "tray.window", monotonicNow: () => 0
+          }) },
+          { principal: "ipc" }
+        );
+        expect(result.ok).toBe(change === "same");
+        expect(mocks.persistCaptureFromTempV2).toHaveBeenCalledTimes(change === "same" ? 1 : 0);
+        expect(mocks.gnomeFrame).toHaveBeenCalledTimes(change === "unknown id" ? 0 : 1);
+        expect(mocks.captureWindow).not.toHaveBeenCalled();
+        expect(mocks.warn).toHaveBeenCalledTimes(change === "same" ? 0 : 1);
+        expect(mocks.hideSelector).toHaveBeenCalledExactlyOnceWith(23);
+      } finally {
+        platform.mockRestore();
+      }
+    }
+  );
 
   test("X11 full-window capture discards pixels if a different app reused the selected id", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");

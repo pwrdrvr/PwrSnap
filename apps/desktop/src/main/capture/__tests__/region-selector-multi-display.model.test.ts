@@ -56,7 +56,9 @@ const h = vi.hoisted(() => ({
   scheduler: null as fc.Scheduler | null,
   focused: null as number | null,
   /** Chooser grants and revokes main has sent: the hand-off's work count. */
-  chooserSent: 0
+  chooserSent: 0,
+  oneDisplay: false,
+  displayAdded: null as (() => void) | null
 }));
 
 type ModeSeen = { screenUrl: string; displayId: number };
@@ -150,12 +152,12 @@ vi.mock("electron", () => ({
     fromId: () => null
   }),
   screen: {
-    getAllDisplays: () => DISPLAYS,
+    getAllDisplays: () => h.oneDisplay ? DISPLAYS.slice(0, 1) : DISPLAYS,
     getDisplayNearestPoint: (p: { x: number }) => (p.x >= 1440 ? DISPLAYS[1] : DISPLAYS[0]),
     getDisplayMatching: (b: { x: number }) => (b.x >= 1440 ? DISPLAYS[1] : DISPLAYS[0]),
     getCursorScreenPoint: () => ({ x: 20, y: 20 }),
     screenToDipRect: (_win: unknown, rect: unknown) => rect,
-    on: () => undefined,
+    on: (name: string, listener: () => void) => { if (name === "display-added") h.displayAdded = listener; },
     removeListener: () => undefined
   },
   globalShortcut: { register: () => true, unregister: () => undefined },
@@ -301,6 +303,9 @@ async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]): Pr
         selector.hideSelector();
       }
       await flush();
+      // Even after a result settles, a visible selector owns the screen
+      // until the caller hides it. A portal must wait for that teardown.
+      if (h.windows.some((w) => w.visible)) expect(selector.tryAcquireWindowPicker()).toBeNull();
     }
     // Drain: end whatever is live, let every in-flight capture land, then
     // the consumer releases what it was handed.
@@ -336,6 +341,66 @@ const action = fc.record({
 
 const platform = process.platform;
 afterEach(() => { Object.defineProperty(process, "platform", { value: platform, configurable: true }); });
+
+test("a portal and a selector cannot both own capture, in either order", async () => {
+  vi.resetModules();
+  const selector = await import("../region-selector");
+  try {
+    const pending = selector.pickRegion({ keepPwrSnapChrome: true });
+    expect(selector.tryAcquireWindowPicker()).toBeNull();
+    selector.hideSelector();
+    await pending;
+    const release = selector.tryAcquireWindowPicker();
+    expect(release).toBeTypeOf("function");
+    try {
+      expect(selector.tryAcquireWindowPicker()).toBeNull();
+      for (const intent of ["snap", "video"] as const) {
+        const blocked = await selector.pickRegion({ intent });
+        expect(blocked).toMatchObject({ ok: false, reason: "cancelled" });
+        expect(selector.isSelectorInvocationCurrent(blocked.selectorInvocationId)).toBe(false);
+      }
+    } finally {
+      release?.();
+    }
+    const next = selector.tryAcquireWindowPicker();
+    expect(next).toBeTypeOf("function");
+    next?.();
+  } finally {
+    selector.disposeRegionSelector();
+  }
+});
+
+test.each([
+  { mode: "window", x: null, available: false },
+  { mode: "window", x: -1000, available: false },
+  { mode: "window", x: 100, available: true },
+  { mode: "window", x: 1600, available: true },
+  { mode: "auto", x: null, available: true }
+] as const)("Linux $mode snapshot admission follows window coverage (x=$x)", async ({ mode, x, available }) => {
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  vi.resetModules();
+  const tasks = fc.schedulerFor([1]);
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler: tasks, focused: null });
+  const selector = await import("../region-selector");
+  const list = await import("../window-list");
+  const snapshot = await list.listWindowsSnapshot();
+  const windows = x === null ? [] : snapshot.windows.map(w => ({ ...w, bounds: { ...w.bounds, x } }));
+  const enumeration = vi.spyOn(list, "listWindowsSnapshot").mockResolvedValue({ ...snapshot, windows });
+  try {
+    const pending = selector.pickRegion({ mode, keepPwrSnapChrome: true });
+    await flush();
+    expect(enumeration).toHaveBeenCalledTimes(1);
+    expect(tasks.count()).toBe(available ? 1 : 0);
+    if (!available) expect(await pending).toMatchObject({ ok: false, reason: "window_unavailable" });
+    selector.hideSelector();
+    await pending;
+  } finally {
+    enumeration.mockRestore();
+    selector.disposeRegionSelector();
+    await tasks.waitIdle();
+    await flush();
+  }
+});
 
 test("a commit on the primary of a straddling window hands over both displays' snapshots", async () => {
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
@@ -778,3 +843,38 @@ test("hand-off work grows with display crossings, never with moves or picks", as
   }
   expect(counts).toEqual([10, 20, 40]);
 }, 30_000);
+
+test.each(["acquiring", "visible"])("Wayland hotplug invalidates the single-screen snapshot while %s", async phase => {
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+  vi.useFakeTimers();
+  vi.resetModules();
+  const tasks = fc.schedulerFor([1]);
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler: tasks, focused: null, oneDisplay: true, displayAdded: null });
+  h.registry.clear(); h.released.clear(); h.listeners.clear();
+  const selector = await import("../region-selector");
+  try {
+    const results: SelectorResult[] = [];
+    void selector.pickRegion({ keepPwrSnapChrome: true }).then(result => results.push(result));
+    await flush();
+    expect(tasks.count()).toBe(1);
+    if (phase === "visible") {
+      await tasks.waitIdle();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(h.windows.some(w => w.visible)).toBe(true);
+    }
+    h.oneDisplay = false;
+    h.displayAdded!();
+    await tasks.waitIdle();
+    await flush();
+    expect(results).toMatchObject([{ ok: false, reason: "cancelled" }]);
+    selector.hideSelector(results[0]!.selectorInvocationId);
+    expect(h.windows.some(w => w.visible)).toBe(false);
+    expect(h.registry.size).toBe(0);
+  } finally {
+    h.oneDisplay = false;
+    selector.disposeRegionSelector();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});

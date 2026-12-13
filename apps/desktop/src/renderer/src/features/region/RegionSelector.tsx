@@ -94,6 +94,7 @@ import {
   type Point,
   type Rect
 } from "./region-math";
+import { containsWindowPoint, windowHitTest } from "./window-hit-test";
 import { CursorChip, SourceChip } from "../shared/SourceChip";
 import { burstPlanSummary, burstSettingsPatch, stepBurstOptions } from "../burst/burst-options";
 import { BurstModeButton } from "./BurstModeButton";
@@ -525,7 +526,7 @@ export function RegionSelector() {
   const interactionRef = useRef<Interaction>(interaction);
   const spaceRef = useRef(false);
   const snapTargetRef = useRef<SnapTarget>(snapTarget);
-  const windowsRef = useRef<readonly WindowSnapEntry[]>([]);
+  const hitTestRef = useRef<ReturnType<typeof windowHitTest> | null>(null);
   // Coord-space scale: how many CSS pixels equal one display-logical
   // pixel. On macOS "scaled" display modes (fractional
   // devicePixelRatio, e.g. 2.629), `window.innerWidth` is NOT equal
@@ -974,7 +975,16 @@ export function RegionSelector() {
   // snapshot subscription above.
   useLayoutEffect(() => {
     const unsub = window.pwrsnapApi?.onSelectorMode((payload) => {
+      // The companion can disappear between shows. A reused overlay
+      // must never hit-test an old window while the next list is pending.
+      if (payload.screenUrl !== resultScreenUrlRef.current) {
+        hitTestRef.current = null;
+        lastMouseRef.current = null;
+        cssToLogicalRef.current = 1;
+        delete document.body.dataset.windowListCount;
+      }
       resultScreenUrlRef.current = payload.screenUrl ?? null;
+      modeRef.current = payload.mode;
       setMode(payload.mode);
       if (decodedScreenUrlRef.current !== payload.screenUrl) {
         decodedScreenUrlRef.current = null;
@@ -1058,6 +1068,7 @@ export function RegionSelector() {
       // multi-select is off) the user cannot even click them away.
       picksRef.current = [];
       setPicks([]);
+      outputModeRef.current = "windows";
       setOutputMode("windows");
       const nextMulti = payload.multiDisplay === true;
       multiDisplayRef.current = nextMulti;
@@ -1094,8 +1105,13 @@ export function RegionSelector() {
       //   - `shiftHeld` / `spaceHeld` latched, so the next show opened
       //     with full-window armed or the grab cursor up;
       //   - a staged discard kept the rect dimmed at 40%.
-      setInteraction({ kind: "snap" });
+      // Main can forward a key before React renders this show. Reset
+      // everything that commit() reads from the previous selection now.
+      interactionRef.current = { kind: "snap" };
+      setInteraction(interactionRef.current);
+      shiftRef.current = false;
       setShiftHeld(false);
+      spaceRef.current = false;
       setSpaceHeld(false);
       clearDiscardPending();
       // The rect + snap target are re-derived from the cursor on the
@@ -1103,8 +1119,10 @@ export function RegionSelector() {
       // the previous session's frame would still be showing (and
       // committable), so seed them from the display now. `region` mode
       // additionally has no window snapping at all.
-      setSnapTarget({ kind: "display" });
-      setRect(displaySnapRect());
+      snapTargetRef.current = { kind: "display" };
+      setSnapTarget(snapTargetRef.current);
+      rectRef.current = displaySnapRect();
+      setRect(rectRef.current);
     });
     return () => {
       unsub?.();
@@ -1228,15 +1246,17 @@ export function RegionSelector() {
           h: w.rawRect.h * scale
         }
       }));
-      windowsRef.current = scaledWindows;
-      if (payload.cursor !== undefined && interactionRef.current.kind === "snap") {
-        const cursor = {
-          x: payload.cursor.x * scale,
-          y: payload.cursor.y * scale
-        };
+      hitTestRef.current = windowHitTest(scaledWindows);
+      // Enumeration may land after the user has already moved. The native
+      // sample only seeds a show that has not received a local point.
+      const cursor = lastMouseRef.current ?? (payload.cursor && {
+        x: payload.cursor.x * scale, y: payload.cursor.y * scale
+      });
+      if (cursor && interactionRef.current.kind === "snap") {
         lastMouseRef.current = cursor;
         positionCrosshair(cursor.x, cursor.y);
         const next = snapAt(cursor.x, cursor.y);
+        snapTargetRef.current = next;
         setSnapTarget(next);
         setSnapRect(rectForSnap(next));
       }
@@ -1381,22 +1401,7 @@ export function RegionSelector() {
   }
 
   function findWindowAt(clientX: number, clientY: number): WindowSnapEntry | null {
-    // Walk the z-order ascending (frontmost first). Hit-test uses
-    // the RAW bounds so the result matches what the OS considers
-    // topmost-at-point. PwrSnap's normal user windows are valid
-    // targets; main hides capture chrome before it takes this
-    // snapshot so we don't need a same-process exclusion here.
-    for (const w of windowsRef.current) {
-      if (
-        clientX >= w.rawRect.x &&
-        clientX <= w.rawRect.x + w.rawRect.w &&
-        clientY >= w.rawRect.y &&
-        clientY <= w.rawRect.y + w.rawRect.h
-      ) {
-        return w;
-      }
-    }
-    return null;
+    return hitTestRef.current?.at(clientX, clientY) ?? null;
   }
 
   function snapAt(clientX: number, clientY: number): SnapTarget {
@@ -1948,6 +1953,9 @@ export function RegionSelector() {
     // A promoted whole-display pick rides a `window` snap target but has
     // no window behind it (negative id): no tag, no full-window path.
     const fromWindowSnap = snap.kind === "window" && snap.entry.windowId >= 0;
+    // An empty display or a window list still in transit is never a
+    // window target. Peer picks and local pick sets were handled above.
+    if (modeRef.current === "window" && !fromWindowSnap && window.pwrsnapApi?.platform === "linux") return;
     // `screencapture -l` captures the window's own backing buffer and
     // NEVER reads `rect`, so opting into it is only honest while the
     // rect still IS the window. Once the user has nudged or resized it
@@ -2338,30 +2346,16 @@ export function RegionSelector() {
         // on Shift+Tab.
         event.preventDefault();
         const cur = lastCursor();
-        const all = windowsRef.current;
-        const candidates = all.filter(
-          (w) =>
-            cur.x >= w.rawRect.x &&
-            cur.x <= w.rawRect.x + w.rawRect.w &&
-            cur.y >= w.rawRect.y &&
-            cur.y <= w.rawRect.y + w.rawRect.h
+        if (modeRef.current === "region") return;
+        const target = snapTargetRef.current;
+        const entry = hitTestRef.current?.cycle(
+          cur.x, cur.y, target.kind === "window" ? target.entry : null, event.shiftKey
         );
-        if (candidates.length === 0) return;
-        const currentTarget = snapTargetRef.current;
-        const currentIdx =
-          currentTarget.kind === "window"
-            ? candidates.findIndex((w) => w.windowId === currentTarget.entry.windowId)
-            : -1;
-        const dir = event.shiftKey ? -1 : 1;
-        // Wrap around with proper modulo for negative direction.
-        const nextIdx =
-          (currentIdx + dir + candidates.length) % candidates.length;
-        const next: SnapTarget = { kind: "window", entry: candidates[nextIdx]! };
+        if (!entry) return;
+        const next: SnapTarget = { kind: "window", entry };
+        snapTargetRef.current = next;
         setSnapTarget(next);
-        // Honor full-window mode: rect = rawRect (full bounds) when
-        // ⇧ is held, else rect (visible region bbox).
-        const r = shiftRef.current ? next.entry.rawRect : next.entry.rect;
-        setSnapRect({ x: r.x, y: r.y, w: r.w, h: r.h });
+        setSnapRect(rectForSnap(next));
         return;
       }
       if (event.key === " " && !spaceRef.current && !isHudButtonFocused(event.target)) {
@@ -2467,7 +2461,7 @@ export function RegionSelector() {
       const snap = snapTargetRef.current;
       if (
         snap.kind === "window" &&
-        isPointInsideRect(snap.entry.rawRect, event.clientX, event.clientY)
+        containsWindowPoint(snap.entry, event.clientX, event.clientY)
       ) {
         return snap.entry;
       }
@@ -2580,6 +2574,10 @@ export function RegionSelector() {
           });
           return;
         }
+        // On Linux there is no display commit in window mode. Entering
+        // adjustment here would cover every subsequent click with a
+        // full-screen rect and leave the user unable to pick a window.
+        if (modeRef.current === "window" && window.pwrsnapApi?.platform === "linux") return;
         // Pressed the desktop with picks live. Go to `pending` with no
         // snap captured: a click keeps the set (mouseup's picks guard
         // below), a drag past threshold replaces it with a free-drawn
@@ -2728,6 +2726,7 @@ export function RegionSelector() {
                   }
                 : { kind: "display", rect: displaySnapRect() }
           });
+          snapTargetRef.current = next;
           setSnapTarget(next);
           setSnapRect(rectForSnap(next));
           return;

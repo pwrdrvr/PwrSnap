@@ -9,17 +9,17 @@ import {
 /** Complete an image or recording selector's cancellation while it still owns
  * the screen. Supersession can occur before this continuation runs or during
  * the compositor wait; neither case may restore chrome or focus over a newer
- * selector's snapshot. */
+ * selector's snapshot. Return true only when this caller retired the selector. */
 export async function finishSelectorCancellation(
   selection: Extract<SelectorResult, { ok: false }>
-): Promise<void> {
+): Promise<boolean> {
   const invocationId = selection.selectorInvocationId;
-  if (!isSelectorInvocationCurrent(invocationId)) return;
+  if (!isSelectorInvocationCurrent(invocationId)) return false;
   // Park the pre-shown toast before dropping its covering selector. A stale
   // cancel here would restore the waiting dock during the next acquisition.
   setFloatOverState({ kind: "cancel" });
   await new Promise((resolve) => setTimeout(resolve, 50));
-  if (!isSelectorInvocationCurrent(invocationId)) return;
+  if (!isSelectorInvocationCurrent(invocationId)) return false;
   hideSelector(invocationId);
   // A non-activating selector never deactivated another app. Restore focus
   // only when PwrSnap was frontmost, after the selector relinquishes key.
@@ -34,4 +34,5 @@ export async function finishSelectorCancellation(
   // Reassert activation policy after AppKit's asynchronous demotion. This
   // helper restores the Dock icon, never application activation or z-order.
   scheduleDockReclaim();
+  return true;
 }

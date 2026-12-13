@@ -153,10 +153,11 @@ it("only excludes ordinary release metadata edits from a verified main push", ()
     expect(source()).toEqual(classify([{ path: renderer, status: "M" }]));
     for (const modified of [
       packageAfter.replace(/("dependencies": \{)/, '$1\n    "new-dependency": "1.0.0",'),
-      packageAfter.replace('"electron-vite build"', '"echo replaced"'),
+      packageAfter.replace(/("build"\s*:\s*")/, '$1echo fixture && '),
       packageAfter.replace('"100.0.0-rc.1"', '"unrecognized"'),
       packageAfter.slice(0, -4),
     ]) {
+      expect(modified, "the fixture must change more than the version").not.toBe(packageAfter);
       expect(classifyEdit(() => { changelog(); file(manifest, modified); })()).toEqual(classify([]));
     }
     for (const path of [manifest, "CHANGELOG.md"]) {

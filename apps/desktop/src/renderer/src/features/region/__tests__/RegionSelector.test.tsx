@@ -1473,11 +1473,39 @@ describe("U5 — multi-window pick set", () => {
     expect(payload.snappedWindowId).toBe(WIN.windowId);
   });
 
+  test("Linux window mode never submits the desktop while waiting for a window target", async () => {
+    await mount();
+    (window.pwrsnapApi as { platform: string }).platform = "linux";
+    await emitMode({ mode: "window" });
+    const displayBounds = { width: window.innerWidth, height: window.innerHeight };
+    for (const windows of [[], [WIN]]) {
+      await emitSnapshot({ windows, displayBounds });
+      await mouseMove(1, 1);
+      await keyDown("Enter");
+      expect(submitRegion).not.toHaveBeenCalled();
+    }
+    await clickWindow(WIN);
+    await keyDown("Enter");
+    expect(submitRegion.mock.calls[0]?.[0].snappedWindowId).toBe(WIN.windowId);
+  });
+
   test("window mode: an un-nudged pick still takes the full-window path", async () => {
     await mountScene({ mode: "window" });
     await clickWindow(WIN);
     await keyDown("Enter");
     expect(submitRegion.mock.calls[0]?.[0].fullWindow).toBe(true);
+  });
+
+  test("a new show cannot hit-test the previous companion snapshot while enumeration is unavailable", async () => {
+    await mountScene({ mode: "window", screenUrl: "pwrsnap-screen://r/first" });
+    const { x, y } = centerOf(WIN);
+    await mouseMove(x, y);
+    expect(document.body.dataset.snap).toBe("window");
+    await emitMode({ mode: "auto", screenUrl: "pwrsnap-screen://r/second" });
+    await mouseMove(x, y);
+    expect(document.body.dataset.snap).toBe("display");
+    await keyDown("Enter");
+    expect(submitRegion.mock.calls[0]?.[0].snappedWindowId).toBeUndefined();
   });
 
   test("a new mode signal resets the frame, not just the pick set", async () => {
@@ -4049,5 +4077,71 @@ describe("multi-display chooser hand-off", () => {
     expect(document.body.dataset.chooserHeld).toBe("false");
     await emitMode({ ...CHOOSER_SEED, screenUrl: "pwrsnap-screen://r/next", chooserHeld: true });
     expect(document.body.dataset.chooserHeld).toBe("true");
+  });
+});
+
+describe("window hit testing across layout and input delivery", () => {
+  const right = { x: 600, y: 150, w: 300, h: 300 };
+  const next = { ...WIN, windowId: 55, zIndex: 1, rect: right, rawRect: right };
+  const behind = { ...WIN, windowId: 56, zIndex: 2 };
+  const scene = () => ({
+    windows: [WIN, next, behind],
+    displayBounds: { width: window.innerWidth, height: window.innerHeight },
+    cursor: { x: 400, y: 250 }
+  });
+
+  async function startWindow() {
+    await mount();
+    (window.pwrsnapApi as { platform: string }).platform = "linux";
+    await emitMode({ mode: "window", screenUrl: "pwrsnap-screen://r/tiled" });
+  }
+
+  test("a pointer move before enumeration beats the older native cursor sample", async () => {
+    await startWindow();
+    await mouseMove(700, 250);
+    await emitSnapshot(scene());
+    expect((await commitAndRead()).snappedWindowId).toBe(next.windowId);
+  });
+
+  test("missing a window does not trap the Linux picker in a display-sized adjustment", async () => {
+    await startWindow();
+    await emitSnapshot(scene());
+    await mouseMove(10, 10);
+    await mouseDown(10, 10);
+    await mouseUp(10, 10);
+    await keyDown("Enter");
+    expect(submitRegion).not.toHaveBeenCalled();
+    await mouseMove(700, 250);
+    expect((await commitAndRead()).snappedWindowId).toBe(next.windowId);
+  });
+
+  test.each(["hover", "click", "Tab"])("the first pixel of a tiled neighbour belongs to it on %s", async action => {
+    await startWindow();
+    await emitSnapshot(scene());
+    await mouseMove(right.x, 250);
+    if (action === "Tab") await keyDown("Tab");
+    if (action === "click") {
+      await mouseDown(right.x, 250);
+      await mouseUp(right.x, 250);
+    }
+    expect((await commitAndRead()).snappedWindowId).toBe(next.windowId);
+  });
+
+  test("region-only mode never acquires a window with Tab", async () => {
+    await mount();
+    await emitMode({ mode: "region" });
+    await emitSnapshot(scene());
+    await keyDown("Tab");
+    expect(document.body.dataset.snap).toBe("display");
+  });
+
+  test("an immediate commit on a reused renderer cannot submit a previous show's target", async () => {
+    await startWindow();
+    await emitSnapshot(scene());
+    await act(async () => {
+      modeHandler?.({ mode: "window", screenUrl: "pwrsnap-screen://r/new" });
+      keyHandler?.({ key: "Enter" });
+    });
+    expect(submitRegion).not.toHaveBeenCalled();
   });
 });

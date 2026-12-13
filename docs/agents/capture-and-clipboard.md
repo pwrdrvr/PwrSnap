@@ -248,6 +248,27 @@ LIST, and the only authoritative key — `display_id` — is documented as
   converts them back to physical pixels. Unknown owners supply no window
   title. Never use the partial XWayland stack in a Wayland
   session. It cannot account for native surfaces covering an X11 window.
+  X11 Capture Window must find a selectable window on at least one
+  display before taking a snapshot. Explain an empty list to the user
+  and keep Quick Capture available. Enter over bare desktop with no
+  window picked must never capture a display in window mode.
+- **GNOME Window Picker is optional.** On single-display Wayland, local
+  interactive captures can request a single front-to-back layout from the
+  [companion](../../apps/desktop/gnome-shell/extension.js). Keep hit-testing
+  local to the renderer. Clear the previous show's list before allowing
+  hits. For a whole-window commit verify the selected Mutter ID, owner,
+  sequence and frame geometry again after acquiring pixels. The PipeWire
+  window buffer starts at the origin of a padded canvas. Crop its insets
+  at the integral buffer scale. Never substitute display pixels on failure.
+- **Wayland Window Capture otherwise uses the ScreenCast portal.** The native Linux
+  tray and the Window shortcut dispatch the same local interactive command.
+  Route it before the multi-display selector refusal. Fall back only
+  before showing a selector, never after cancelling or committing. Request a single
+  window without persistent access. Verify its source type and use only
+  the session's PipeWire file descriptor. Close the session after one frame,
+  cancellation or failure. Never substitute a monitor or retry with another
+  picker. The portal and the fullscreen selector are mutually exclusive
+  across all entry points, including the Library, tray and hotkeys.
 - **The refusal must SHOW itself, and the notice hangs off the refusal —
   not off the trigger.** A refusal only the log can see is a dead button,
   which is strictly worse than the broken selector it replaced. The

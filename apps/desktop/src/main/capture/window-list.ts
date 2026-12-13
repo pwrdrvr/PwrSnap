@@ -46,6 +46,8 @@ export type WindowBounds = { x: number; y: number; width: number; height: number
 
 export type WindowInfo = {
   windowId: number;
+  /** Main-only identity and frame inset within Mutter's window buffer. */
+  gnome?: { sequence: number; left: number; top: number };
   pid: number;
   bundleId: string | null;
   appName: string | null;
@@ -291,6 +293,7 @@ export async function activateApp(pid: number): Promise<void> {
  * `region-selector.ts/prepareWindowListPayload`.
  */
 export type WindowListSnapshot = {
+  cursor?: { x: number; y: number };
   windows: WindowInfo[];
   frontmostPid: number | null;
   frontmostBundleId: string | null;
@@ -459,7 +462,7 @@ export function findWindowAt(
 ): WindowInfo | null {
   for (const w of windows) {
     const { bounds: b } = w;
-    if (x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height) {
+    if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
       return w;
     }
   }

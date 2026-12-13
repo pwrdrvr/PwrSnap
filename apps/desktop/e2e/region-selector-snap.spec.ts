@@ -88,26 +88,18 @@ test("hovering a window locks the rect to its bounds (no modifier)", async () =>
 test("window-list cursor initializes the snap target before mouse movement", async () => {
   const app = await launchPwrSnap();
   try {
-    const selector = await showAndGetSelector(app);
-    await selector.waitForFunction(() => document.body.dataset.snap !== undefined);
+    // Showing the fullscreen window can deliver a native mousemove. That
+    // newer position correctly wins over the snapshot cursor, so exercise
+    // initialization on the prewarmed page before it receives any input.
+    const selector = await waitForSelectorPage(app);
+    const body = selector.locator("body");
+    await expect(body).toHaveAttribute("data-window-list-ready", "1");
+    await expect(body).toHaveAttribute("data-snap", "display");
 
     const cx = SYNTHETIC_WINDOW.rect.x + SYNTHETIC_WINDOW.rect.w / 2;
     const cy = SYNTHETIC_WINDOW.rect.y + SYNTHETIC_WINDOW.rect.h / 2;
-    // Re-send the cursor-bearing snapshot until the renderer reports the
-    // window snap. This still exercises cursor-init (the snap comes from
-    // the snapshot's cursor, never a test-driven mouse.move) but is
-    // robust to a real OS mousemove over the just-shown fullscreen
-    // overlay re-snapping to "display" — an environmental artifact of
-    // running these specs locally, not a renderer bug.
-    await expect
-      .poll(
-        async () => {
-          await hydrateWindowList(app, [SYNTHETIC_WINDOW], { x: cx, y: cy });
-          return selector.locator("body").getAttribute("data-snap");
-        },
-        { timeout: 5000, intervals: [50, 100, 150, 250] }
-      )
-      .toBe("window");
+    await hydrateWindowList(app, [SYNTHETIC_WINDOW], { x: cx, y: cy });
+    await expect(body).toHaveAttribute("data-snap", "window");
     await expect(selector.locator(".region-dims-chip")).toContainText("Target App");
   } finally {
     await app.close();
@@ -486,26 +478,11 @@ test("click + drag past threshold overrides snap with a free-form region", async
 
     const inX = SYNTHETIC_WINDOW.rect.x + 50;
     const inY = SYNTHETIC_WINDOW.rect.y + 50;
-    // Establish the window snap deterministically. Re-send the snapshot
-    // (cursor parked inside the window, which makes the renderer snap in
-    // the same handler that ingests the list) until data-snap reports
-    // "window". A single send raced the snapshot-delivery / snap-
-    // recompute timing under repeat-load and left the snap on "display";
-    // re-sending inside the poll self-heals that without weakening the
-    // drag-override assertion below.
-    await expect
-      .poll(
-        async () => {
-          await hydrateWindowList(app, [SYNTHETIC_WINDOW], { x: inX, y: inY });
-          return selector.locator("body").getAttribute("data-snap");
-        },
-        { timeout: 5000, intervals: [50, 100, 150, 250] }
-      )
-      .toBe("window");
-
-    // Position Playwright's pointer for the drag (the snap is already
-    // locked to the window).
-    await selector.mouse.move(inX, inY);
+    // This test needs a live pointer at the drag origin. An older
+    // snapshot cursor cannot override a mousemove delivered on show.
+    await hydrateWindowList(app, [SYNTHETIC_WINDOW]);
+    await expect(selector.locator("body")).toHaveAttribute("data-window-list-count", "1");
+    await lockWindowSnap(selector, inX, inY);
 
     // mousedown + drag past the drag-engage threshold → drawing.
     await selector.mouse.down();
@@ -635,6 +612,12 @@ async function showAndGetSelector(
     }
     await new Promise((r) => setTimeout(r, 100));
   }
+  return waitForSelectorPage(app);
+}
+
+async function waitForSelectorPage(
+  app: Awaited<ReturnType<typeof launchPwrSnap>>
+): Promise<Page> {
   for (let i = 0; i < 30; i++) {
     const found = app.electronApp.windows().find((w) => w.url().includes("stage=region"));
     if (found !== undefined) return found;

@@ -10,7 +10,10 @@ import os from "node:os";
 import path from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { isSafeWindowsIconPath } from "../app-icons/app-icon-paths";
+import {
+  isSafeWindowsIconPath,
+  isValidWindowsExeIdentifier
+} from "../app-icons/app-icon-paths";
 import { encodeRgbaPng, isPngBuffer } from "../app-icons/icon-formats";
 import {
   extractWindowsAppIconToFile,
@@ -185,14 +188,26 @@ describe("windows-app-icons pure parsers", () => {
     );
   });
 
-  test("property: isSafeWindowsIconPath always rejects UNC, device, and traversal paths", () => {
+  test("property: isSafeWindowsIconPath and isValidWindowsExeIdentifier reject UNC, mixed-slash prefixes, NUL bytes, and mixed-slash traversal", () => {
     const hostArb = fc.stringMatching(/^[a-z0-9-]{1,12}$/);
     fc.assert(
       fc.property(hostArb, (host) => {
         expect(isSafeWindowsIconPath(`\\\\${host}\\share\\app.exe`)).toBe(false);
+        expect(isSafeWindowsIconPath(`//${host}/share/app.exe`)).toBe(false);
+        expect(isSafeWindowsIconPath(`\\/${host}\\share\\app.exe`)).toBe(false);
+        expect(isSafeWindowsIconPath(`/\\${host}\\share\\app.exe`)).toBe(false);
         expect(isSafeWindowsIconPath(`\\\\?\\C:\\${host}\\app.exe`)).toBe(false);
+        expect(isSafeWindowsIconPath(`\\/?\\C:\\${host}\\app.exe`)).toBe(false);
         expect(isSafeWindowsIconPath(`C:\\Apps\\..\\${host}.exe`)).toBe(false);
+        expect(isSafeWindowsIconPath(`C:\\Apps\\${host}\0.exe`)).toBe(false);
         expect(isSafeWindowsIconPath(`C:\\Program Files\\${host}\\app.exe`)).toBe(true);
+
+        expect(isValidWindowsExeIdentifier(`C:\\Apps/../${host}.exe`)).toBe(false);
+        expect(isValidWindowsExeIdentifier(`C:\\Apps\\../${host}.exe`)).toBe(false);
+        expect(isValidWindowsExeIdentifier(`C:\\Apps/..\\${host}.exe`)).toBe(false);
+        expect(isValidWindowsExeIdentifier(`C:\\Apps/${host}.exe`)).toBe(false);
+        expect(isValidWindowsExeIdentifier(`C:\\Apps\\${host}\0.exe`)).toBe(false);
+        expect(isValidWindowsExeIdentifier(`C:\\Program Files\\${host}\\app.exe`)).toBe(true);
       }),
       { numRuns: 40 }
     );
@@ -224,11 +239,14 @@ describe("windows-app-icons filesystem resolution", () => {
       `<Package><Applications><Application><uap:VisualElements Square44x44Logo="Assets\\Square44x44Logo.png" /></Application></Applications></Package>`
     );
     const pngUnplated = makeTinyPng(10, 20, 30, 48);
+    const pngBase = makeTinyPng(1, 1, 1, 44);
     const pngContrast = makeTinyPng(255, 0, 0, 48);
     const preferredLogoPath = path.join(
       assetsDir,
       "Square44x44Logo.targetsize-48_altform-unplated.png"
     );
+    // Ship the bare base asset alongside MRT variants: MRT ranking must still win!
+    writeFileSync(path.join(assetsDir, "Square44x44Logo.png"), pngBase);
     writeFileSync(preferredLogoPath, pngUnplated);
     writeFileSync(path.join(assetsDir, "Square44x44Logo.contrast-black_scale-200.png"), pngContrast);
 

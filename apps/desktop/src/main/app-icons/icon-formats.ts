@@ -63,15 +63,23 @@ export function detectRasterImageExt(buffer: Buffer): ".png" | ".jpg" | ".webp" 
 }
 
 /**
- * Validate SVG icon markup before caching/serving it. Requires a root `<svg>`
- * tag and rejects embedded `<script>` elements (and oversized payloads).
+ * Validate SVG icon markup before caching/serving it as `image/svg+xml`.
+ * Requires an `<svg>` element and rejects active/unsafe constructs:
+ * `<script>` (including XML-namespaced or self-closing forms), `<foreignObject>`,
+ * inline `on*` event handler attributes, `javascript:`/`vbscript:` URIs,
+ * XML entity definitions (`<!ENTITY`), and XML stylesheets (`<?xml-stylesheet`).
  */
 export function isSafeSvgContent(svgText: string): boolean {
   if (svgText.length === 0 || Buffer.byteLength(svgText, "utf8") > MAX_SVG_ICON_BYTES) {
     return false;
   }
-  if (!/<svg[\s>]/i.test(svgText)) return false;
-  if (/<script[\s>]/i.test(svgText)) return false;
+  if (!/<(?:[a-z0-9_-]+:)?svg[\s>]/i.test(svgText)) return false;
+  if (/<(?:[a-z0-9_-]+:)?script[\s/>]/i.test(svgText)) return false;
+  if (/<(?:[a-z0-9_-]+:)?foreignObject[\s/>]/i.test(svgText)) return false;
+  if (/\bon[a-z]+\s*=/i.test(svgText)) return false;
+  if (/\b(?:javascript|vbscript)\s*:/i.test(svgText)) return false;
+  if (/<!ENTITY\b/i.test(svgText)) return false;
+  if (/<\?xml-stylesheet\b/i.test(svgText)) return false;
   return true;
 }
 
@@ -138,10 +146,14 @@ export function extractIcoPng(
     const payload = buffer.subarray(imageOffset, imageOffset + bytesInRes);
     const png = isPngBuffer(payload);
     const effectiveWidth = png ? payload.readUInt32BE(16) : width;
+    // Per the Windows ICO specification, ICONDIRENTRY.wBitCount may be 0 when
+    // bit depth lives in BITMAPINFOHEADER.biBitCount (offset 14) or the PNG.
+    const effectiveBitCount =
+      !png && bitCount === 0 && payload.length >= 40 ? payload.readUInt16LE(14) : bitCount;
     candidates.push({
       value: { payload, width, height },
       width: effectiveWidth,
-      bitCount,
+      bitCount: effectiveBitCount,
       isPng: png
     });
   }
@@ -488,9 +500,12 @@ export async function extractPeIconPngFromReader(
 
   const groupEntries = await readResourceDirectory(reader, rsrcBaseOffset, groupType.offset);
   if (groupEntries.length === 0) return undefined;
-  // Windows picks the lowest numeric icon group ID first, falling back to the first named group.
+  // Match Windows Explorer / ExtractIconEx(..., 0) canonical `.rsrc` ordering:
+  // named icon groups first (preserving PE directory order, e.g. `MAINICON`),
+  // followed by numeric icon group IDs ascending.
   const orderedGroups = [...groupEntries].sort((left, right) => {
-    if (left.isNamed !== right.isNamed) return left.isNamed ? 1 : -1;
+    if (left.isNamed !== right.isNamed) return left.isNamed ? -1 : 1;
+    if (left.isNamed) return 0;
     return left.idOrName - right.idOrName;
   });
 
@@ -501,6 +516,36 @@ export async function extractPeIconPngFromReader(
       iconDirById.set(entry.idOrName, entry);
     }
   }
+
+  const iconLeafCache = new Map<number, { fileOffset: number; dataSize: number } | null>();
+  const resolveIconLeaf = async (
+    nId: number
+  ): Promise<{ fileOffset: number; dataSize: number } | null> => {
+    const cached = iconLeafCache.get(nId);
+    if (cached !== undefined) return cached;
+    const iconDir = iconDirById.get(nId);
+    if (iconDir === undefined) {
+      iconLeafCache.set(nId, null);
+      return null;
+    }
+    const iconLangs = await readResourceDirectory(reader, rsrcBaseOffset, iconDir.offset);
+    const iconLeaf =
+      iconLangs[0] !== undefined
+        ? await readResourceLeaf(reader, rsrcBaseOffset, iconLangs[0])
+        : undefined;
+    if (
+      iconLeaf === undefined ||
+      iconLeaf.dataSize === 0 ||
+      iconLeaf.dataSize > MAX_PE_ICON_BYTES
+    ) {
+      iconLeafCache.set(nId, null);
+      return null;
+    }
+    const fileOffset = rvaToFileOffset(iconLeaf.dataRva);
+    const resolved = fileOffset !== undefined ? { fileOffset, dataSize: iconLeaf.dataSize } : null;
+    iconLeafCache.set(nId, resolved);
+    return resolved;
+  };
 
   for (const groupEntry of orderedGroups.slice(0, 4)) {
     if (!groupEntry.isDirectory) continue;
@@ -524,37 +569,42 @@ export async function extractPeIconPngFromReader(
       if (base + 14 > groupBytes.length) break;
       const rawWidth = groupBytes[base]!;
       const rawHeight = groupBytes[base + 1]!;
-      const width = rawWidth === 0 ? 256 : rawWidth;
+      let width = rawWidth === 0 ? 256 : rawWidth;
       const height = rawHeight === 0 ? 256 : rawHeight;
-      const bitCount = groupBytes.readUInt16LE(base + 6);
+      let bitCount = groupBytes.readUInt16LE(base + 6);
       const nId = groupBytes.readUInt16LE(base + 12);
+      let isPng = width >= 256;
+
+      // GRPICONDIRENTRY.wBitCount may be 0 for both 32-bit DIBs and sub-256px
+      // PNGs. Peek the first 40 bytes of the RT_ICON leaf so low-depth icons
+      // cannot outrank it.
+      if (bitCount === 0) {
+        const leaf = await resolveIconLeaf(nId);
+        if (leaf !== null) {
+          const head = await reader.read(leaf.fileOffset, Math.min(40, leaf.dataSize));
+          if (isPngBuffer(head)) {
+            isPng = true;
+            width = head.readUInt32BE(16);
+            bitCount = 32;
+          } else if (head.length >= 40) {
+            bitCount = head.readUInt16LE(14);
+          }
+        }
+      }
+
       candidates.push({
         value: { nId, width, height },
         width,
         bitCount,
-        isPng: width >= 256
+        isPng
       });
     }
 
     for (const candidate of sortIconCandidates(candidates, minWidth)) {
-      const iconDir = iconDirById.get(candidate.value.nId);
-      if (iconDir === undefined) continue;
-      const iconLangs = await readResourceDirectory(reader, rsrcBaseOffset, iconDir.offset);
-      const iconLeaf =
-        iconLangs[0] !== undefined
-          ? await readResourceLeaf(reader, rsrcBaseOffset, iconLangs[0])
-          : undefined;
-      if (
-        iconLeaf === undefined ||
-        iconLeaf.dataSize === 0 ||
-        iconLeaf.dataSize > MAX_PE_ICON_BYTES
-      ) {
-        continue;
-      }
-      const iconFileOffset = rvaToFileOffset(iconLeaf.dataRva);
-      if (iconFileOffset === undefined) continue;
-      const iconBytes = await reader.read(iconFileOffset, iconLeaf.dataSize);
-      if (iconBytes.length < iconLeaf.dataSize) continue;
+      const leaf = await resolveIconLeaf(candidate.value.nId);
+      if (leaf === null) continue;
+      const iconBytes = await reader.read(leaf.fileOffset, leaf.dataSize);
+      if (iconBytes.length < leaf.dataSize) continue;
       const png = iconPayloadToPng(iconBytes, candidate.value.width, candidate.value.height);
       if (png !== undefined) return png;
     }

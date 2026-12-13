@@ -309,6 +309,21 @@ describe("parseAppIconBundleId", () => {
     ).toBeNull();
     expect(
       parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("C:\\Apps/../secret.exe")}`
+      )
+    ).toBeNull();
+    expect(
+      parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("C:\\Apps\\../secret.exe")}`
+      )
+    ).toBeNull();
+    expect(
+      parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("C:\\Apps/..\\secret.exe")}`
+      )
+    ).toBeNull();
+    expect(
+      parseAppIconBundleId(
         "pwrsnap-app-icon://r/%5C%5Cserver%5Cshare%5Capp.exe"
       )
     ).toBeNull();

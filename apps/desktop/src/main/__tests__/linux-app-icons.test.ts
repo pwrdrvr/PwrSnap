@@ -13,6 +13,7 @@ import path from "node:path";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
+  extractDistinctiveReverseDnsTail,
   extractOwningAppStem,
   isValidAppIconIdentifier,
   isValidLinuxPathIdentifier
@@ -98,6 +99,29 @@ describe("linux-app-icons pure parsers", () => {
     );
     expect(extractOwningAppStem("/usr/local/bin/mcp-server")).toBeUndefined();
     expect(extractOwningAppStem("/usr/bin/python3")).toBeUndefined();
+  });
+
+  test("property: reverse-DNS tail extraction rejects generic segments like app, client, desktop, server", () => {
+    const vendorArb = fc.constantFrom("com.example", "org.acme", "io.demo", "com.spotify");
+    const genericTailArb = fc.constantFrom(
+      "app",
+      "client",
+      "desktop",
+      "cli",
+      "server",
+      "service",
+      "main",
+      "bin",
+      "helper"
+    );
+    fc.assert(
+      fc.property(vendorArb, genericTailArb, (vendor, tail) => {
+        expect(extractDistinctiveReverseDnsTail(`${vendor}.${tail}`)).toBeUndefined();
+      }),
+      { numRuns: 30 }
+    );
+    expect(extractDistinctiveReverseDnsTail("org.mozilla.firefox")).toBe("firefox");
+    expect(extractDistinctiveReverseDnsTail("com.slack.Slack")).toBe("slack");
   });
 
   test("property: POSIX identifier validator rejects traversal, double slashes, and control characters", () => {
@@ -295,6 +319,63 @@ describe("linux-app-icons filesystem resolution", () => {
         expect(result.watchedPaths).toEqual([desktopPath]);
         expect(isPngBuffer(readFileSync(outPath))).toBe(true);
       }
+    }
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "guards against cache-busting missing binaries, generic reverse-DNS tail collisions, and relative Icon= traversal",
+    async () => {
+      const xdgData = path.join(tempDir, "xdg-guard");
+      const desktopDir = path.join(xdgData, "applications");
+      const iconDir = path.join(xdgData, "icons", "hicolor", "128x128", "apps");
+      mkdirSync(desktopDir, { recursive: true });
+      mkdirSync(iconDir, { recursive: true });
+
+      // 1. Removed/missing binary inside a still-existing app dir must NOT be recorded in watchedPaths
+      const staleAppDir = path.join(tempDir, "opt", "RemovedBinApp");
+      mkdirSync(path.join(staleAppDir, "resources"), { recursive: true });
+      const appDirIcon = path.join(staleAppDir, "resources", "app-icon.png");
+      writeFileSync(appDirIcon, makeTinyPng(10, 20, 30));
+      const missingBinary = path.join(staleAppDir, "removed-binary");
+
+      // 2. Unrelated app with generic tail `.client` / `app.png` must NOT match `com.spotify.client` or `com.unknown.app`
+      writeFileSync(
+        path.join(desktopDir, "org.unrelated.client.desktop"),
+        "[Desktop Entry]\nType=Application\nExec=/usr/bin/unrelated\nIcon=unrelated\n"
+      );
+      writeFileSync(path.join(iconDir, "unrelated.png"), makeTinyPng(50, 60, 70));
+      writeFileSync(path.join(iconDir, "app.png"), makeTinyPng(80, 90, 100));
+      writeFileSync(path.join(iconDir, "desktop.png"), makeTinyPng(80, 90, 100));
+
+      // 3. Relative traversal in non-absolute Icon= must NEVER read files outside iconRoots
+      const secretPng = path.join(tempDir, "secret.png");
+      writeFileSync(secretPng, makeTinyPng(255, 0, 0));
+      writeFileSync(
+        path.join(desktopDir, "org.evil.traversal.desktop"),
+        "[Desktop Entry]\nType=Application\nExec=/usr/bin/traversal\nIcon=../../../../../secret.png\n"
+      );
+      writeFileSync(
+        path.join(desktopDir, "org.evil.subdir.desktop"),
+        "[Desktop Entry]\nType=Application\nExec=/usr/bin/subdir\nIcon=nested/icon.png\n"
+      );
+
+      const opts = {
+        homeDir: tempDir,
+        env: { XDG_DATA_HOME: xdgData, XDG_DATA_DIRS: xdgData },
+        extraDesktopDirs: [],
+        pixmapsDirs: []
+      };
+
+      const staleRes = await resolveLinuxAppIcon(missingBinary, opts);
+      expect(staleRes?.sourcePath).toBe(appDirIcon);
+      expect(staleRes?.watchedPaths).toEqual([]);
+
+      expect(await resolveLinuxAppIcon("com.spotify.client", opts)).toBeNull();
+      expect(await resolveLinuxAppIcon("com.unknown.app", opts)).toBeNull();
+      expect(await resolveLinuxAppIcon("com.unknown.desktop", opts)).toBeNull();
+
+      expect(await resolveLinuxAppIcon("org.evil.traversal", opts)).toBeNull();
+      expect(await resolveLinuxAppIcon("org.evil.subdir", opts)).toBeNull();
     }
   );
 });

@@ -123,9 +123,34 @@ function buildDib24(width: number, height: number, andMaskByte = 0x00): Buffer {
   return Buffer.concat([header, xorData, andData]);
 }
 
-function buildMinimalPeWithIcons(
+function buildDib8(width: number, height: number): Buffer {
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0);
+  header.writeInt32LE(width, 4);
+  header.writeInt32LE(height * 2, 8);
+  header.writeUInt16LE(1, 12);
+  header.writeUInt16LE(8, 14);
+  header.writeUInt32LE(0, 16);
+  header.writeUInt32LE(2, 32); // clrUsed = 2
+
+  const palette = Buffer.alloc(8);
+  palette[0] = 0;
+  palette[1] = 0;
+  palette[2] = 255; // red
+  const xorStride = Math.floor((width * 8 + 31) / 32) * 4;
+  const xorData = Buffer.alloc(xorStride * height, 0);
+  const andStride = Math.floor((width + 31) / 32) * 4;
+  const andData = Buffer.alloc(andStride * height, 0x00);
+  return Buffer.concat([header, palette, xorData, andData]);
+}
+
+function buildMinimalPeWithIconGroups(
   pePlus: boolean,
-  icons: Array<{ id: number; width: number; height: number; bitCount: number; payload: Buffer }>
+  groups: Array<{
+    name?: string;
+    id?: number;
+    entries: Array<{ id: number; width: number; height: number; bitCount: number; payload: Buffer }>;
+  }>
 ): Buffer {
   const peOffset = 0x80;
   const optSize = pePlus ? 240 : 224;
@@ -135,31 +160,51 @@ function buildMinimalPeWithIcons(
   const rsrcRva = 0x2000;
   const rsrcRawOffset = 0x400;
 
+  const allIcons = groups.flatMap((g) => g.entries);
+  const namedGroups = groups.filter((g) => g.name !== undefined);
+  const idGroups = groups.filter((g) => g.name === undefined);
+  const orderedSpecGroups = [...namedGroups, ...idGroups];
+
   const type3DirOff = 32;
-  const type3DirSize = 16 + icons.length * 8;
+  const type3DirSize = 16 + allIcons.length * 8;
   const type14DirOff = type3DirOff + type3DirSize;
-  const type14DirSize = 24;
+  const type14DirSize = 16 + orderedSpecGroups.length * 8;
   const iconLeavesStart = type14DirOff + type14DirSize;
-  const groupLeafStart = iconLeavesStart + icons.length * 40;
-  const groupDataOff = groupLeafStart + 40;
-  const groupDataSize = 6 + icons.length * 14;
-  let payloadCursor = groupDataOff + groupDataSize;
-  const iconDataOffsets: number[] = [];
-  for (const icon of icons) {
-    iconDataOffsets.push(payloadCursor);
-    payloadCursor += icon.payload.length;
+  const groupLeavesStart = iconLeavesStart + allIcons.length * 40;
+  let cursor = groupLeavesStart + orderedSpecGroups.length * 40;
+
+  // Name string entries (length-prefixed UTF-16LE)
+  const groupNameOffsets = new Map<number, number>();
+  for (let i = 0; i < orderedSpecGroups.length; i += 1) {
+    const name = orderedSpecGroups[i]!.name;
+    if (name !== undefined) {
+      groupNameOffsets.set(i, cursor);
+      cursor += 2 + name.length * 2;
+    }
   }
 
-  const rsrc = Buffer.alloc(payloadCursor);
+  const groupDataOffsets: number[] = [];
+  for (const group of orderedSpecGroups) {
+    groupDataOffsets.push(cursor);
+    cursor += 6 + group.entries.length * 14;
+  }
+
+  const iconDataOffsets: number[] = [];
+  for (const icon of allIcons) {
+    iconDataOffsets.push(cursor);
+    cursor += icon.payload.length;
+  }
+
+  const rsrc = Buffer.alloc(cursor);
   rsrc.writeUInt16LE(2, 14);
   rsrc.writeUInt32LE(3, 16);
   rsrc.writeUInt32LE((0x80000000 | type3DirOff) >>> 0, 20);
   rsrc.writeUInt32LE(14, 24);
   rsrc.writeUInt32LE((0x80000000 | type14DirOff) >>> 0, 28);
 
-  rsrc.writeUInt16LE(icons.length, type3DirOff + 14);
-  for (let i = 0; i < icons.length; i += 1) {
-    const icon = icons[i]!;
+  rsrc.writeUInt16LE(allIcons.length, type3DirOff + 14);
+  for (let i = 0; i < allIcons.length; i += 1) {
+    const icon = allIcons[i]!;
     const leafBase = iconLeavesStart + i * 40;
     rsrc.writeUInt32LE(icon.id, type3DirOff + 16 + i * 8);
     rsrc.writeUInt32LE((0x80000000 | leafBase) >>> 0, type3DirOff + 16 + i * 8 + 4);
@@ -167,34 +212,48 @@ function buildMinimalPeWithIcons(
     rsrc.writeUInt16LE(1, leafBase + 14);
     rsrc.writeUInt32LE(1033, leafBase + 16);
     rsrc.writeUInt32LE(leafBase + 24, leafBase + 20);
-
     rsrc.writeUInt32LE(rsrcRva + iconDataOffsets[i]!, leafBase + 24);
     rsrc.writeUInt32LE(icon.payload.length, leafBase + 28);
     icon.payload.copy(rsrc, iconDataOffsets[i]!);
   }
 
-  rsrc.writeUInt16LE(1, type14DirOff + 14);
-  rsrc.writeUInt32LE(1, type14DirOff + 16);
-  rsrc.writeUInt32LE((0x80000000 | groupLeafStart) >>> 0, type14DirOff + 20);
+  rsrc.writeUInt16LE(namedGroups.length, type14DirOff + 12);
+  rsrc.writeUInt16LE(idGroups.length, type14DirOff + 14);
+  for (let i = 0; i < orderedSpecGroups.length; i += 1) {
+    const group = orderedSpecGroups[i]!;
+    const leafBase = groupLeavesStart + i * 40;
+    const entryOff = type14DirOff + 16 + i * 8;
+    const nameOff = groupNameOffsets.get(i);
+    if (nameOff !== undefined && group.name !== undefined) {
+      rsrc.writeUInt16LE(group.name.length, nameOff);
+      rsrc.write(group.name, nameOff + 2, "utf16le");
+      rsrc.writeUInt32LE((0x80000000 | nameOff) >>> 0, entryOff);
+    } else {
+      rsrc.writeUInt32LE(group.id ?? 1, entryOff);
+    }
+    rsrc.writeUInt32LE((0x80000000 | leafBase) >>> 0, entryOff + 4);
 
-  rsrc.writeUInt16LE(1, groupLeafStart + 14);
-  rsrc.writeUInt32LE(1033, groupLeafStart + 16);
-  rsrc.writeUInt32LE(groupLeafStart + 24, groupLeafStart + 20);
-  rsrc.writeUInt32LE(rsrcRva + groupDataOff, groupLeafStart + 24);
-  rsrc.writeUInt32LE(groupDataSize, groupLeafStart + 28);
+    rsrc.writeUInt16LE(1, leafBase + 14);
+    rsrc.writeUInt32LE(1033, leafBase + 16);
+    rsrc.writeUInt32LE(leafBase + 24, leafBase + 20);
+    const dataOff = groupDataOffsets[i]!;
+    const dataSize = 6 + group.entries.length * 14;
+    rsrc.writeUInt32LE(rsrcRva + dataOff, leafBase + 24);
+    rsrc.writeUInt32LE(dataSize, leafBase + 28);
 
-  rsrc.writeUInt16LE(0, groupDataOff);
-  rsrc.writeUInt16LE(1, groupDataOff + 2);
-  rsrc.writeUInt16LE(icons.length, groupDataOff + 4);
-  for (let i = 0; i < icons.length; i += 1) {
-    const icon = icons[i]!;
-    const base = groupDataOff + 6 + i * 14;
-    rsrc[base] = icon.width >= 256 ? 0 : icon.width;
-    rsrc[base + 1] = icon.height >= 256 ? 0 : icon.height;
-    rsrc.writeUInt16LE(1, base + 4);
-    rsrc.writeUInt16LE(icon.bitCount, base + 6);
-    rsrc.writeUInt32LE(icon.payload.length, base + 8);
-    rsrc.writeUInt16LE(icon.id, base + 12);
+    rsrc.writeUInt16LE(0, dataOff);
+    rsrc.writeUInt16LE(1, dataOff + 2);
+    rsrc.writeUInt16LE(group.entries.length, dataOff + 4);
+    for (let j = 0; j < group.entries.length; j += 1) {
+      const icon = group.entries[j]!;
+      const base = dataOff + 6 + j * 14;
+      rsrc[base] = icon.width >= 256 ? 0 : icon.width;
+      rsrc[base + 1] = icon.height >= 256 ? 0 : icon.height;
+      rsrc.writeUInt16LE(1, base + 4);
+      rsrc.writeUInt16LE(icon.bitCount, base + 6);
+      rsrc.writeUInt32LE(icon.payload.length, base + 8);
+      rsrc.writeUInt16LE(icon.id, base + 12);
+    }
   }
 
   const totalSize = rsrcRawOffset + rsrc.length;
@@ -202,7 +261,6 @@ function buildMinimalPeWithIcons(
   pe[0] = 0x4d;
   pe[1] = 0x5a;
   pe.writeUInt32LE(peOffset, 0x3c);
-
   pe.write("PE\0\0", peOffset, "latin1");
   pe.writeUInt16LE(1, peOffset + 6);
   pe.writeUInt16LE(optSize, peOffset + 20);
@@ -218,9 +276,15 @@ function buildMinimalPeWithIcons(
   pe.writeUInt32LE(rsrcRva, sectionTableOffset + 12);
   pe.writeUInt32LE(rsrc.length, sectionTableOffset + 16);
   pe.writeUInt32LE(rsrcRawOffset, sectionTableOffset + 20);
-
   rsrc.copy(pe, rsrcRawOffset);
   return pe;
+}
+
+function buildMinimalPeWithIcons(
+  pePlus: boolean,
+  icons: Array<{ id: number; width: number; height: number; bitCount: number; payload: Buffer }>
+): Buffer {
+  return buildMinimalPeWithIconGroups(pePlus, [{ id: 1, entries: icons }]);
 }
 
 describe("app-icon-formats", () => {
@@ -231,12 +295,25 @@ describe("app-icon-formats", () => {
     expect(detectRasterImageExt(Buffer.from("not an image"))).toBeNull();
   });
 
-  test("validates SVG markup and rejects scripts and oversized payloads", () => {
+  test("validates SVG markup and rejects active payloads, scripts, event handlers, foreignObject, entities, and oversized payloads", () => {
     expect(isSafeSvgContent('<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>')).toBe(
       true
     );
+    expect(
+      isSafeSvgContent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"/></defs><path d="M0 0h24v24H0z"/></svg>'
+      )
+    ).toBe(true);
     expect(isSafeSvgContent("<svg><script>alert(1)</script></svg>")).toBe(false);
     expect(isSafeSvgContent('<svg><SCRIPT src="evil.js"/></svg>')).toBe(false);
+    expect(isSafeSvgContent("<svg><script/></svg>")).toBe(false);
+    expect(isSafeSvgContent("<svg><svg:script>alert(1)</svg:script></svg>")).toBe(false);
+    expect(isSafeSvgContent('<svg onload="alert(1)"></svg>')).toBe(false);
+    expect(isSafeSvgContent('<svg><image href="x" onerror="alert(1)"/></svg>')).toBe(false);
+    expect(isSafeSvgContent('<svg><a href="javascript:alert(1)"><rect/></a></svg>')).toBe(false);
+    expect(isSafeSvgContent("<svg><foreignObject><body/></foreignObject></svg>")).toBe(false);
+    expect(isSafeSvgContent('<!DOCTYPE svg [<!ENTITY xxe "boom">]><svg/>')).toBe(false);
+    expect(isSafeSvgContent('<?xml-stylesheet type="text/xsl" href="x"?><svg/>')).toBe(false);
     expect(isSafeSvgContent("<html><body>not svg</body></html>")).toBe(false);
     expect(isSafeSvgContent(`<svg>${"a".repeat(MAX_SVG_ICON_BYTES + 1)}</svg>`)).toBe(false);
   });
@@ -306,6 +383,55 @@ describe("app-icon-formats", () => {
       expect(totalBytesRead).toBeLessThan(8192);
     }
   );
+
+  test("zero wBitCount in ICO/PE directory entries reads actual depth so 32-bit DIBs and sub-256px PNGs outrank 8-bit icons", async () => {
+    // ICO: 32-bit DIB with wBitCount=0 must outrank an 8-bit DIB with wBitCount=8
+    const ico = buildIco([
+      { width: 48, height: 48, bitCount: 8, payload: buildDib8(48, 48) },
+      { width: 48, height: 48, bitCount: 0, payload: buildDib32(48, 48, 220) }
+    ]);
+    const icoPng = extractIcoPng(ico, 48);
+    expect(icoPng).toBeDefined();
+    // 32-bit DIB has RGBA [50, 100, 200, 220]; 8-bit DIB has RGBA [255, 0, 0, 255]
+    expect([...decodePngRgba(icoPng!).rgba.subarray(0, 4)]).toEqual([50, 100, 200, 220]);
+
+    // PE: sub-256px PNG with wBitCount=0 must outrank an 8-bit DIB with wBitCount=8
+    const png128 = makeSolidPng(128, 128, [7, 8, 9, 255]);
+    const peSub256Png = buildMinimalPeWithIcons(true, [
+      { id: 1, width: 128, height: 128, bitCount: 8, payload: buildDib8(128, 128) },
+      { id: 2, width: 128, height: 128, bitCount: 0, payload: png128 }
+    ]);
+    const extractedPng = await extractPeIconPngFromReader(bufferSliceReader(peSub256Png), 96);
+    expect(extractedPng?.equals(png128)).toBe(true);
+
+    // PE: 32-bit DIB with wBitCount=0 must outrank an 8-bit DIB with wBitCount=8
+    const peZeroDib = buildMinimalPeWithIcons(true, [
+      { id: 1, width: 48, height: 48, bitCount: 8, payload: buildDib8(48, 48) },
+      { id: 2, width: 48, height: 48, bitCount: 0, payload: buildDib32(48, 48, 210) }
+    ]);
+    const extractedDib = await extractPeIconPngFromReader(bufferSliceReader(peZeroDib), 48);
+    expect(extractedDib).toBeDefined();
+    expect([...decodePngRgba(extractedDib!).rgba.subarray(0, 4)]).toEqual([50, 100, 200, 210]);
+  });
+
+  test("PE RT_GROUP_ICON prefers named primary icon groups before numeric IDs, matching Windows Explorer", async () => {
+    const mainPng = makeSolidPng(64, 64, [11, 22, 33, 255]);
+    const docPng = makeSolidPng(64, 64, [200, 10, 10, 255]);
+    const peNamedAndNumeric = buildMinimalPeWithIconGroups(true, [
+      { name: "MAINICON", entries: [{ id: 10, width: 64, height: 64, bitCount: 32, payload: mainPng }] },
+      { id: 1, entries: [{ id: 20, width: 64, height: 64, bitCount: 32, payload: docPng }] }
+    ]);
+    const pickedNamed = await extractPeIconPngFromReader(bufferSliceReader(peNamedAndNumeric), 64);
+    expect(pickedNamed?.equals(mainPng)).toBe(true);
+
+    // When only numeric groups exist, lowest numeric ID still wins.
+    const peNumericOnly = buildMinimalPeWithIconGroups(true, [
+      { id: 10, entries: [{ id: 1, width: 64, height: 64, bitCount: 32, payload: docPng }] },
+      { id: 2, entries: [{ id: 2, width: 64, height: 64, bitCount: 32, payload: mainPng }] }
+    ]);
+    const pickedLowestId = await extractPeIconPngFromReader(bufferSliceReader(peNumericOnly), 64);
+    expect(pickedLowestId?.equals(mainPng)).toBe(true);
+  });
 
   test("property: ICO extraction selects the smallest PNG >= minWidth (or largest below) regardless of order", () => {
     const widthsArb = fc.uniqueArray(fc.constantFrom(16, 24, 32, 48, 64, 96, 128, 256), {

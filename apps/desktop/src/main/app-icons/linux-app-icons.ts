@@ -24,6 +24,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  extractDistinctiveReverseDnsTail,
   extractOwningAppStem,
   findOwningAppDirectory,
   isRunnerCommand,
@@ -331,6 +332,12 @@ export async function resolveLinuxAppIcon(
       return loaded !== undefined ? { ...loaded, sourcePath: trimmed } : undefined;
     }
 
+    // Non-absolute FreeDesktop icon names must be bare names without path
+    // separators or traversal segments so `path.join` cannot escape icon roots.
+    if (trimmed === "." || trimmed === ".." || /[/\\\0\r\n]/.test(trimmed)) {
+      return undefined;
+    }
+
     const hasExt = /\.(?:png|svg|jpg|jpeg|webp|ico)$/i.test(trimmed);
     const fileNames = hasExt ? [trimmed] : [`${trimmed}.png`, `${trimmed}.svg`];
 
@@ -433,7 +440,7 @@ export async function resolveLinuxAppIcon(
   ): Promise<ResolvedLinuxAppIcon | undefined> {
     const lowerId = desktopId.toLowerCase();
     const stem = extractOwningAppStem(desktopId);
-    const tailSegment = desktopId.includes(".") ? desktopId.split(".").pop()?.toLowerCase() : undefined;
+    const tailSegment = extractDistinctiveReverseDnsTail(desktopId);
     const matches: Array<{ score: number; icon: string; desktopPath: string }> = [];
 
     for (const dir of desktopDirs) {
@@ -496,6 +503,7 @@ export async function resolveLinuxAppIcon(
     stem: string | undefined,
     resolvedBinaryPath: string
   ): Promise<ResolvedLinuxAppIcon | undefined> {
+    const watchedPaths = (await isRegularFile(resolvedBinaryPath)) ? [resolvedBinaryPath] : [];
     for (const size of LINUX_ICON_SIZES) {
       const dir = path.join(appDir, "resources", "icons", "hicolor", size, "apps");
       const files = await readdir(dir).catch(() => []);
@@ -504,7 +512,7 @@ export async function resolveLinuxAppIcon(
         const candidate = path.join(dir, png);
         const loaded = await readValidatedIconFile(candidate, minWidth);
         if (loaded !== undefined) {
-          return { ...loaded, sourcePath: candidate, watchedPaths: [resolvedBinaryPath] };
+          return { ...loaded, sourcePath: candidate, watchedPaths };
         }
       }
       const svg = files.find((file) => file.toLowerCase().endsWith(".svg"));
@@ -512,7 +520,7 @@ export async function resolveLinuxAppIcon(
         const candidate = path.join(dir, svg);
         const loaded = await readValidatedIconFile(candidate, minWidth);
         if (loaded !== undefined) {
-          return { ...loaded, sourcePath: candidate, watchedPaths: [resolvedBinaryPath] };
+          return { ...loaded, sourcePath: candidate, watchedPaths };
         }
       }
     }
@@ -532,7 +540,7 @@ export async function resolveLinuxAppIcon(
       if (await isRegularFile(candidate)) {
         const loaded = await readValidatedIconFile(candidate, minWidth);
         if (loaded !== undefined) {
-          return { ...loaded, sourcePath: candidate, watchedPaths: [resolvedBinaryPath] };
+          return { ...loaded, sourcePath: candidate, watchedPaths };
         }
       }
     }
@@ -610,13 +618,11 @@ export async function resolveLinuxAppIcon(
       }
     }
 
-    if (identifier.includes(".")) {
-      const tail = identifier.split(".").pop()?.toLowerCase();
-      if (tail !== undefined && tail.length >= 3) {
-        const tailTheme = await resolveIconName(tail);
-        if (tailTheme !== undefined) {
-          return { ...tailTheme, watchedPaths: [] };
-        }
+    const tail = extractDistinctiveReverseDnsTail(identifier);
+    if (tail !== undefined) {
+      const tailTheme = await resolveIconName(tail);
+      if (tailTheme !== undefined) {
+        return { ...tailTheme, watchedPaths: [] };
       }
     }
   }

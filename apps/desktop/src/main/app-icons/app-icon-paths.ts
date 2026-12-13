@@ -80,13 +80,13 @@ export function isValidSimpleBundleIdentifier(identifier: string): boolean {
 
 /**
  * Windows drive-absolute `.exe` identifier emitted by the Windows window-list
- * helper (`QueryFullProcessImageNameW`). Rejects UNC/device paths and `..`
- * traversal.
+ * helper (`QueryFullProcessImageNameW`). Rejects forward slashes, NUL bytes,
+ * UNC/device paths, and `..` traversal.
  */
 export function isValidWindowsExeIdentifier(identifier: string): boolean {
   if (identifier.length === 0 || identifier.length > 2048) return false;
-  if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]+\.exe$/i.test(identifier)) return false;
-  return !/(?:^|\\)\.\.(?:\\|$)/.test(identifier);
+  if (!/^[A-Za-z]:\\[^<>:"|?*/\0\r\n]+\.exe$/i.test(identifier)) return false;
+  return !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(identifier);
 }
 
 /**
@@ -118,15 +118,42 @@ export function isValidAppIconIdentifier(identifier: string): boolean {
 }
 
 /**
- * Reject Windows UNC (`\\server\share`), device (`\\?\`, `\\.\`), and `..`
- * traversal paths so filesystem reads and Shell icon APIs never trigger
- * outbound SMB/NTLM requests for untrusted paths.
+ * Reject Windows UNC (`\\server\share`), mixed-slash UNC/device prefixes
+ * (`\/...`, `/\...`, `\\?\`, `\\.\`), NUL bytes, and `..` traversal paths so
+ * filesystem reads and Shell icon APIs never trigger outbound SMB/NTLM requests
+ * for untrusted paths.
  */
 export function isSafeWindowsIconPath(filePath: string): boolean {
   if (!filePath || filePath.length > 2048) return false;
-  if (/^(?:\\\\|\/\/)/.test(filePath)) return false;
-  if (/[<>"|?*\r\n]/.test(filePath)) return false;
+  if (/^[\\/]{2}/.test(filePath)) return false;
+  if (/[<>"|?*\0\r\n]/.test(filePath)) return false;
   return !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(filePath);
+}
+
+const GENERIC_REVERSE_DNS_TAILS: ReadonlySet<string> = new Set([
+  ...GENERIC_APP_STEMS,
+  "client",
+  "desktop",
+  "helper",
+  "linux",
+  "mac",
+  "macos",
+  "win",
+  "windows"
+]);
+
+/**
+ * Extract a distinctive trailing segment from a reverse-DNS identifier (e.g.
+ * `org.mozilla.firefox` -> `"firefox"`), returning `undefined` for generic
+ * segments like `app`, `client`, `desktop`, `main`, or `server` so fallback
+ * icon lookups never match an unrelated application.
+ */
+export function extractDistinctiveReverseDnsTail(identifier: string): string | undefined {
+  if (!identifier.includes(".")) return undefined;
+  const tail = identifier.split(".").pop()?.trim().toLowerCase();
+  if (tail === undefined || tail.length < 3) return undefined;
+  if (GENERIC_REVERSE_DNS_TAILS.has(tail) || isRunnerCommand(tail)) return undefined;
+  return tail;
 }
 
 /** Normalize a command basename (lowercased, stripping common executable/script extensions). */

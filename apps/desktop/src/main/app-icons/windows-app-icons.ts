@@ -202,9 +202,10 @@ async function verifyValidPngFile(filePath: string): Promise<boolean> {
 }
 
 /**
- * Look up an MSIX logo asset from `AppxManifest.xml` inside `appDir`, trying
- * exact paths first and then MRT-ranked variants (`targetsize-48`,
- * `altform-unplated`, `scale-200`, etc.).
+ * Look up an MSIX logo asset from `AppxManifest.xml` inside `appDir`, ranking
+ * MRT-qualified variants (`targetsize-48`, `altform-unplated`, `scale-200`,
+ * etc.) together with the base filename before falling back to `exactPath`
+ * directly when directory listing yields no valid image.
  */
 export async function readMsixManifestIcon(
   appDir: string,
@@ -217,13 +218,6 @@ export async function readMsixManifestIcon(
   for (const relLogo of parseAppxManifestLogoPaths(xml)) {
     const normalizedRel = relLogo.replace(/\\/g, path.sep);
     const exactPath = path.join(appDir, normalizedRel);
-    if (await isRegularFile(exactPath)) {
-      const png = await readPngOrIcoAsPng(exactPath, minWidth);
-      if (png !== undefined) {
-        return { bytes: png, sourcePath: exactPath, manifestPath };
-      }
-    }
-
     const logoDir = path.dirname(exactPath);
     const logoExt = path.extname(exactPath);
     const logoStem = path.basename(exactPath, logoExt);
@@ -233,6 +227,13 @@ export async function readMsixManifestIcon(
       const png = await readPngOrIcoAsPng(variantPath, minWidth);
       if (png !== undefined) {
         return { bytes: png, sourcePath: variantPath, manifestPath };
+      }
+    }
+
+    if (await isRegularFile(exactPath)) {
+      const png = await readPngOrIcoAsPng(exactPath, minWidth);
+      if (png !== undefined) {
+        return { bytes: png, sourcePath: exactPath, manifestPath };
       }
     }
   }

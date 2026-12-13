@@ -164,8 +164,8 @@ export function isResolvableAppIdentifier(
     return true;
   }
   if (identifier.length > 2048) return false;
-  if (/^[A-Za-z]:\\[^<>:"|?*\r\n]+\.exe$/i.test(identifier)) {
-    return !/(?:^|\\)\.\.(?:\\|$)/.test(identifier);
+  if (/^[A-Za-z]:\\[^<>:"|?*/\0\r\n]+\.exe$/i.test(identifier)) {
+    return !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(identifier);
   }
   if (
     identifier.startsWith("/") &&

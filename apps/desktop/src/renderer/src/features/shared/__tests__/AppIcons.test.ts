@@ -32,6 +32,9 @@ describe("native app-icon identifiers", () => {
     expect(isResolvableAppIdentifier("//server/share/app")).toBe(false);
     expect(isResolvableAppIdentifier("/usr/bin/")).toBe(false);
     expect(isResolvableAppIdentifier("C:\\Apps\\..\\secret.exe")).toBe(false);
+    expect(isResolvableAppIdentifier("C:\\Apps/../secret.exe")).toBe(false);
+    expect(isResolvableAppIdentifier("C:\\Apps\\../secret.exe")).toBe(false);
+    expect(isResolvableAppIdentifier("C:\\Apps/..\\secret.exe")).toBe(false);
     expect(isResolvableAppIdentifier("\\\\server\\share\\app.exe")).toBe(false);
     expect(isResolvableAppIdentifier("C:\\Windows\\System32\\notepad.dll")).toBe(false);
   });

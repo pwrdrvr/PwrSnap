@@ -107,7 +107,8 @@ vi.mock("../../sizzle/sizzle-store", () => ({
   SizzleStoreCorruptError: mocks.SizzleStoreCorruptError
 }));
 
-vi.mock("../../sizzle/sizzle-close-barrier", () => ({
+vi.mock("../../sizzle/sizzle-close-barrier", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../sizzle/sizzle-close-barrier")>(),
   completeSizzleCloseRequest: mocks.completeSizzleCloseRequest,
   markSizzleCloseRendererReady: mocks.markSizzleCloseRendererReady
 }));
@@ -304,6 +305,28 @@ function localAgentCtx(): Partial<CommandContext> {
 }
 
 describe("sizzle:open — source display placement", () => {
+  test.each([false, true])("blocks opening only while an update owns the close barrier (existing=%s)", async (existing) => {
+    const fake = makeFakeWindow();
+    mocks.findSizzleWindow.mockReturnValue(existing ? fake : null);
+    mocks.createSizzleWindow.mockReturnValue(fake);
+    const handler = await loadHandler("sizzle:open");
+    const { prepareSizzleForUpdate } = await import("../../sizzle/sizzle-close-barrier");
+
+    const release = await prepareSizzleForUpdate();
+    try {
+      expect(await handler({}, commandCtx(42))).toMatchObject({
+        ok: false, error: { code: "update_in_progress" }
+      });
+      expect(mocks.createSizzleWindow).not.toHaveBeenCalled();
+      expect(mocks.positionSizzleWindowForSource).not.toHaveBeenCalled();
+      expect(fake.focus).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    expect(await handler({}, commandCtx(42))).toMatchObject({ ok: true });
+    expect(fake.focus).toHaveBeenCalledOnce();
+  });
+
   test("passes source window id when creating a new Sizzle window", async () => {
     const fake = makeFakeWindow();
     mocks.findSizzleWindow.mockReturnValue(null);

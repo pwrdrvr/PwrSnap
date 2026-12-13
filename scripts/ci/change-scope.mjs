@@ -50,12 +50,39 @@ const spec = /^apps\/desktop\/e2e\/([\w-]+\.spec\.ts)$/;
 const mac = /^apps\/desktop\/native\/(?:apple-caption|pasteboard-writer|preview-extension|recorder|speech-transcriber|thumbnail-extension|window-list)\//;
 const windows = /^apps\/desktop\/native\/(?:screen-snapshot-win|verified-file-win|window-list-win)\//;
 
+const desktopManifest = "apps/desktop/package.json";
+const changelog = "CHANGELOG.md";
+
+function releaseManifest(source) {
+  // Compare the original text with only the version value masked. This
+  // preserves every other byte, even changes a JSON parser could collapse.
+  if (source.includes("\uFFFD")) return null;
+  const matches = [...source.matchAll(/("version"\s*:\s*)"([^"\\]*)"/g)];
+  if (matches.length !== 1) return null;
+  const [member, key, version] = matches[0];
+  if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version) ||
+      JSON.parse(source)?.version !== version) return null;
+  return { version, body: source.replace(member, key + '""') };
+}
+
+function releaseMetadataEdit({ path, status, oldMode, newMode }, git, base, head) {
+  if (status !== "M" || oldMode !== "100644" || newMode !== oldMode) return false;
+  if (path === changelog) return true;
+  if (path !== desktopManifest) return false;
+  const before = releaseManifest(git(["show", base + ":" + path]));
+  const after = releaseManifest(git(["show", head + ":" + path]));
+  return before && after && before.version !== after.version && before.body === after.body;
+}
+
 export function classify(entries, { pullRequest = false,
+  isReleaseMetadataEdit = () => false,
   readDocument = (file) => readFileSync(new URL("../../" + file, import.meta.url), "utf8") } = {}) {
   if (!entries?.length) return full;
   // Sparse checkouts still have the tested Git blobs for all three readmes.
   let linkTargets;
-  const changed = entries.filter(({ path, status }) => {
+  const changed = entries.filter((entry) => {
+    const { path, status } = entry;
+    if (isReleaseMetadataEdit(entry)) return false;
     if (!documentation(path)) return true;
     if (status !== "D" && status !== "T") return false;
     linkTargets ??= releaseReadmes.flatMap((file) => localLinkTargets(file, readDocument(file)));
@@ -63,7 +90,7 @@ export function classify(entries, { pullRequest = false,
   });
   const paths = changed.map(({ path }) => path);
   if (paths.some((path) => path.startsWith(".github/") || path.startsWith("scripts/ci/") ||
-    (!pullRequest && ["CHANGELOG.md", "apps/desktop/package.json"].includes(path)))) return full;
+    (!pullRequest && (path === changelog || path === desktopManifest)))) return full;
   // Job outputs also become environment variables on Windows. Bound their size.
   const withinPathBudget = JSON.stringify(paths).length < 8000;
   const safeInputs = changed.every(({ status, path }) =>
@@ -131,15 +158,20 @@ export function scopeEvent(event, name, ref, head, git) {
     if (git(["rev-parse", "HEAD"]).trim() !== head) return full;
     if (pr ? git(["rev-parse", "HEAD^1", "HEAD^2"]).trim().split(/\s+/).join(" ") !== base + " " + pr.head.sha
       : head !== event.after) return full;
-    const diff = git(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", base, head, "--"]);
+    // Raw diff records also prove that a metadata edit kept its file type and mode.
+    const diff = git(["diff", "--no-ext-diff", "--no-renames", "--raw", "--no-abbrev", "-z", base, head, "--"]);
     const fields = diff.split("\0");
     if (fields.pop() !== "" || fields.length % 2) return full;
     const entries = [];
     for (let i = 0; i < fields.length; i += 2) {
-      if (!/^[AMDT]$/.test(fields[i]) || !fields[i + 1]) return full;
-      entries.push({ status: fields[i], path: fields[i + 1] });
+      const match = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} ([AMDT])$/.exec(fields[i]);
+      if (!match || !fields[i + 1]) return full;
+      const [, oldMode, newMode, status] = match;
+      entries.push({ status, path: fields[i + 1], oldMode, newMode });
     }
-    return classify(entries, { pullRequest: Boolean(pr), readDocument: (file) => git(["show", head + ":" + file]) });
+    return classify(entries, { pullRequest: Boolean(pr),
+      isReleaseMetadataEdit: (entry) => !pr && releaseMetadataEdit(entry, git, base, head),
+      readDocument: (file) => git(["show", head + ":" + file]) });
   } catch (error) {
     console.warn("Cannot verify change range. Running full CI.", error.message);
     return full;

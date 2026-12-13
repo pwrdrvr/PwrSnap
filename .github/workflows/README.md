@@ -17,12 +17,15 @@ If another label changes workflow behavior, document it here in the same change.
 Both classifiers diff the checked-out PR merge against its verified base parent.
 On main they compare the push's before and after commits. Git reports renames
 as deletions and additions. Missing history, forced pushes, release branches
-and manual dispatches select full coverage. CI changes and main pushes touching
-the changelog or desktop manifest also select the full matrix.
+and manual dispatches select full coverage. On verified main pushes, edits to
+the existing changelog and version-only edits to the desktop manifest are
+ignored when selecting product jobs. Other edits to the desktop manifest and
+unrecognized changes to either file select the full matrix. Release tags use
+the separate release workflow, which runs its own build and test jobs.
 
 | Change | Validation |
 |---|---|
-| Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, shipped changelog, distribution runbooks and manifests used by tests also select the app checks. Removing a local target linked from a release README selects unit coverage. |
+| Docs, agent skills, test fixture READMEs | Instruction-size checks. The bundled `pwrsnap-sizzle-reels` skill, shipped changelog on PRs, and distribution runbooks and manifests used by tests also select the app checks. Removing a local target linked from a release README selects unit coverage. |
 | Unit tests only | Renderer suites run on Linux. Main, preload and shared suites keep Windows coverage. Edits confined to the three reviewed Electron runtime-cache test suites run the named files on Linux and Windows. Other script suites retain full discovery and native E2E. |
 | Ordinary app TypeScript or renderer CSS on a PR | Vitest import-related tests plus source-reading guards. Deletes, unfamiliar inputs and oversized selections run the full workspace. Main runs full units for product changes. |
 | Renderer-only PR or main push | Linux lint, build, units and full E2E. For reviewed view-state calculations, Linux covers the change. Other renderer sources select native E2E. macOS and Windows retain platform-specific checks, including clipboard, keyboard shortcuts and macOS visual regression. Portable editor/library specs run on Linux. |

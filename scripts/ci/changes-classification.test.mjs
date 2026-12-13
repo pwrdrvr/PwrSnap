@@ -106,6 +106,71 @@ it("compares actual Git trees, including both ends of a rename, with full covera
   }
 });
 
+it("only excludes ordinary release metadata edits from a verified main push", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pwrsnap-release-scope-"));
+  const git = (args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const manifest = "apps/desktop/package.json";
+  const packageBefore = readFileSync(manifest, "utf8");
+  const packageAfter = packageBefore.replace(/^  "version": ".*",$/m, '  "version": "100.0.0-rc.1",');
+  const renderer = "apps/desktop/src/renderer/src/features/library/Library.tsx";
+  const file = (path, contents) => writeFileSync(join(dir, path), contents);
+  const commit = () => {
+    git(["add", "."]);
+    git(["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"]);
+    return git(["rev-parse", "HEAD"]).trim();
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "core.autocrlf", "false"]);
+    git(["config", "core.filemode", "false"]);
+    mkdirSync(join(dir, "apps/desktop"), { recursive: true });
+    mkdirSync(join(dir, posix.dirname(renderer)), { recursive: true });
+    file(manifest, packageBefore);
+    file("CHANGELOG.md", "Old notes\n");
+    file(renderer, "old source\n");
+    const base = commit();
+    const classifyEdit = (edit) => {
+      git(["reset", "--hard", base]);
+      edit();
+      const after = commit();
+      const event = { before: base, after, forced: false };
+      return (ref = "refs/heads/main", readGit = git) => scopeEvent(event, "push", ref, after, readGit);
+    };
+    const changelog = () => file("CHANGELOG.md", "New notes\n");
+    const version = () => file(manifest, packageAfter);
+    for (const [name, edit] of [["changelog", changelog], ["version", version],
+      ["release prep", () => { changelog(); version(); }]]) {
+      const plan = classifyEdit(edit);
+      expect(plan(), name).toMatchObject(Object.fromEntries(jobs.map((job) => [job, false])));
+      expect(plan("refs/tags/v100.0.0-rc.1"), name).toEqual(classify([]));
+      expect(plan("refs/heads/releases/v100"), name).toEqual(classify([]));
+    }
+    const source = classifyEdit(() => { changelog(); version(); file(renderer, "new source\n"); });
+    expect(source()).toEqual(classify([{ path: renderer, status: "M" }]));
+    for (const modified of [
+      packageAfter.replace(/("dependencies": \{)/, '$1\n    "new-dependency": "1.0.0",'),
+      packageAfter.replace('"electron-vite build"', '"echo replaced"'),
+      packageAfter.replace('"100.0.0-rc.1"', '"unrecognized"'),
+      packageAfter.slice(0, -4),
+    ]) {
+      expect(classifyEdit(() => { changelog(); file(manifest, modified); })()).toEqual(classify([]));
+    }
+    for (const path of [manifest, "CHANGELOG.md"]) {
+      expect(classifyEdit(() => rmSync(join(dir, path)))()).toEqual(classify([]));
+      expect(classifyEdit(() => git(["update-index", "--chmod=+x", path]))()).toEqual(classify([]));
+    }
+    const unreadable = classifyEdit(version);
+    expect(unreadable("refs/heads/main", (args) => {
+      if (args[0] === "show") throw new Error("missing blob");
+      return git(args);
+    })).toEqual(classify([]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("runs each edited spec on every host on which CI permits that file", async () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
   const linuxJob = workflow.split("\n  desktop-e2e:\n")[1].split(/\n  [\w-]+:\n/)[0];

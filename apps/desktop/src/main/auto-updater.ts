@@ -22,6 +22,9 @@ import { app, autoUpdater as electronNativeUpdater, BaseWindow } from "electron"
 import { waitForUpdateCheckSlot } from "./update-check-wait";
 import { onWindowCloseCancelled } from "./window-close-cancellation";
 import electronUpdater from "electron-updater";
+import { installLinuxPackage, LinuxAuthorizationDismissed, linuxFormat, linuxUpdateAssets } from "./linux-updates";
+import { prepareSizzleForUpdate } from "./sizzle/sizzle-close-barrier";
+import { retryQuitAfterDispatch } from "./quit-retry";
 import type {
   AppUpdateCancelResult,
   AppUpdateCheckResult,
@@ -52,6 +55,18 @@ import {
   type UpdateReleaseState
 } from "./update-release-state";
 export { APP_UPDATE_CHECK_INTERVAL_MS, APP_UPDATE_FIRST_CHECK_DELAY_MS } from "./update-release-state";
+
+function packagedLinux(): boolean {
+  return process.platform === "linux" && app.isPackaged === true;
+}
+
+function portableUpdateNotice(): Extract<AppUpdateCheckResult, { status: "skipped" }> | undefined {
+  if (!packagedLinux() || linuxFormat()) return undefined;
+  return {
+    status: "skipped",
+    reason: "Download the Linux tar.gz for your CPU from https://github.com/pwrdrvr/PwrSnap/releases, quit PwrSnap and replace the extracted directory."
+  };
+}
 
 // Access `autoUpdater` lazily. electron-updater exposes it as a
 // property getter that constructs `MacUpdater` on first access,
@@ -187,7 +202,7 @@ let periodicUpdateCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let updaterGeneration = 0;
 let updateCheckInFlight: Promise<AppUpdateCheckResult> | undefined;
 let updateCheckSelectionInFlight: UpdateSelectionKey | undefined;
-type HeldDownload = { selection: UpdateSelectionKey; version: string; downgrade?: true };
+type HeldDownload = { selection: UpdateSelectionKey; version: string; downgrade?: true; linuxFile?: string };
 let heldDownloadedUpdate: HeldDownload | undefined;
 /**
  * A newer release is downloading over an update that was already downloaded.
@@ -702,7 +717,7 @@ function syncAutoInstallOnAppQuit(updateSelection: UpdateSelectionKey): void {
   // but electron-updater still points at it. Quitting now must not try to run
   // it. macOS keeps this on — MacUpdater reads it when the newer download
   // lands, and it is what makes Squirrel stage that build at all.
-  if (supersedingDownload !== undefined && process.platform !== "darwin") {
+  if (packagedLinux() || (supersedingDownload !== undefined && process.platform !== "darwin")) {
     updater.autoInstallOnAppQuit = false;
     return;
   }
@@ -977,6 +992,14 @@ export async function checkForAppUpdatesNow(
     return simulateDevUpdateCheck(trigger);
   }
 
+  const manual = portableUpdateNotice();
+  if (manual) {
+    setUpdateStatus(manual);
+    return manual;
+  }
+  if (packagedLinux() && installRequest?.phase === "installing") {
+    return { status: "skipped", reason: "PwrSnap is installing an update." };
+  }
   const requestedSelection = updateSelectionKey(selection);
   return waitForUpdateCheckSlot(
     requestedSelection,
@@ -1154,6 +1177,11 @@ function startAppUpdateCheck(
           updateTrain: selection.train
         });
         return result;
+      }
+      // A check started before Restart can finish discovery while Polkit
+      // is waiting. Do not evict the package from the single download cache.
+      if (packagedLinux() && installRequest?.phase === "installing") {
+        return { status: "skipped", reason: "PwrSnap is installing an update." };
       }
       if (isDowngrade) {
         allowAutoUpdaterDowngrade(selectedVersion);
@@ -1580,6 +1608,12 @@ function hasUploadedReleaseAsset(
 }
 
 function hasPlatformUpdateAssets(release: GitHubRelease): boolean {
+  if (packagedLinux()) {
+    const format = linuxFormat();
+    if (!format || !release.tag_name) return false;
+    return linuxUpdateAssets(process.arch, format, release.tag_name)
+      .every((asset) => hasUploadedReleaseAsset(release, (name) => name === asset));
+  }
   if (process.platform === "win32") {
     const hasChannelFile = hasUploadedReleaseAsset(
       release,
@@ -1947,7 +1981,18 @@ async function readAppUpdateReleaseForSelection(
   return releaseForSelection(selectAppUpdateReleases(releases), selection);
 }
 
+function unavailableReleaseVersions(message: string): AppUpdateReleaseVersions {
+  const unavailable = { unavailableReason: message };
+  return {
+    fetchedAt: Date.now(),
+    stable: { latest: unavailable, prerelease: unavailable },
+    beta: { latest: unavailable, prerelease: unavailable }
+  };
+}
+
 export async function readAppUpdateReleaseVersions(): Promise<AppUpdateReleaseVersions> {
+  const manual = portableUpdateNotice();
+  if (manual) return { ...unavailableReleaseVersions(manual.reason), manualUpdateReason: manual.reason };
   try {
     const releases = await readGitHubReleases();
     const selected = selectAppUpdateReleases(releases);
@@ -1974,12 +2019,7 @@ export async function readAppUpdateReleaseVersions(): Promise<AppUpdateReleaseVe
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const unavailable = { unavailableReason: message };
-    return {
-      fetchedAt: Date.now(),
-      stable: { latest: unavailable, prerelease: unavailable },
-      beta: { latest: unavailable, prerelease: unavailable }
-    };
+    return unavailableReleaseVersions(message);
   }
 }
 
@@ -2208,8 +2248,7 @@ async function performAppUpdateInstall(
       throw new Error("The downloaded update changed before installation. Please try again.");
     }
     log.info("installing downloaded update", { version });
-    await installWithQuitFlush((onInstallFailed) => {
-      if (request.phase !== "preparing") return;
+    const assertPayload = (): void => {
       assertOwner();
       // The hook can wait while Settings changes selection or a new payload
       // replaces this one. The native updater installs its current payload,
@@ -2217,6 +2256,41 @@ async function performAppUpdateInstall(
       if (heldDownloadedUpdate !== payload || currentUpdateSelectionKey() !== payload.selection) {
         throw new Error("The selected update changed before installation. Please try again.");
       }
+    };
+    if (packagedLinux()) {
+      // BaseUpdater.quitAndInstall is synchronous and latches before Electron
+      // can cancel quit. Use its SHA512-verified download, then quit normally
+      // so diagnostics and recording get their full budget after Polkit.
+      const format = linuxFormat();
+      if (!format || !payload.linuxFile) throw new Error("No matching Linux update is ready.");
+      const release = await prepareSizzleForUpdate();
+      try {
+        assertPayload();
+        if (activeDownload) throw new Error("An update download is in progress. Please try again.");
+        request.phase = "installing";
+        const attempt = recordInstallAttempt(version, selection);
+        try {
+          await installLinuxPackage(format, payload.linuxFile);
+        } catch (error) {
+          if (error instanceof LinuxAuthorizationDismissed && attempt) {
+            assertOwner();
+            clearInstallAttempt("authorization dismissed", attempt);
+          }
+          throw error;
+        }
+        await new Promise<void>((resolve) => retryQuitAfterDispatch(resolve));
+        assertOwner();
+        app.relaunch();
+        request.phase = "handed-off";
+      } finally {
+        release();
+      }
+      app.quit();
+      return { status: "restarting" };
+    }
+    await installWithQuitFlush((onInstallFailed) => {
+      if (request.phase !== "preparing") return;
+      assertPayload();
       recordInstallAttempt(version, selection);
       const updater = autoUpdater();
       const failNativeInstall = (error: Error): void => {
@@ -2328,9 +2402,15 @@ export function initAppUpdater(selectionResolver: SelectionResolver): void {
     return;
   }
 
+  const manual = portableUpdateNotice();
+  if (manual) {
+    setUpdateStatus(manual);
+    return;
+  }
   autoUpdater().logger = log as unknown as Console;
   autoUpdater().autoDownload = true;
-  autoUpdater().autoInstallOnAppQuit = true;
+  // Polkit authorization requires an explicit Restart, never ordinary quit.
+  autoUpdater().autoInstallOnAppQuit = !packagedLinux();
   configureAutoUpdaterChannel();
   const pendingInstallFailed = reconcilePendingInstallAttemptOnBoot();
   reconcileAppUpdateSelection();
@@ -2417,6 +2497,7 @@ export function initAppUpdater(selectionResolver: SelectionResolver): void {
       const next: HeldDownload = {
         selection,
         version: info.version,
+        ...(packagedLinux() ? { linuxFile: info.downloadedFile } : {}),
         ...(isDowngrade ? ({ downgrade: true } as const) : {})
       };
       if (supersedingDownload !== undefined && process.platform === "darwin") {

@@ -412,18 +412,24 @@ export function UpdatesPage(): ReactElement {
     }
   };
 
+  const manual = releaseVersions?.manualUpdateReason;
+  const header = (
+    <div className="pss__main-hdr">
+      <div className="pss__main-hdr-l">
+        <div className="pss__main-eyebrow">{settingsGroupOf("updates")}</div>
+        <h1 className="pss__main-title">{settingsPageName("updates")}</h1>
+        {manual && appVersion ? <p className="pss__main-sub">Installed v{appVersion}</p> : null}
+        <p className="pss__main-sub">
+          {manual ?? "Which published build PwrSnap follows, and when it installs one."}
+        </p>
+      </div>
+    </div>
+  );
+  if (manual) return header;
+
   return (
     <>
-      <div className="pss__main-hdr">
-        <div className="pss__main-hdr-l">
-          <div className="pss__main-eyebrow">{settingsGroupOf("updates")}</div>
-          <h1 className="pss__main-title">{settingsPageName("updates")}</h1>
-          <p className="pss__main-sub">
-            Which published build PwrSnap follows, and when it installs one.
-          </p>
-        </div>
-      </div>
-
+      {header}
       <Card eyebrow="UPDATES" title="Release channel">
         <Row
           label="Follow this build"

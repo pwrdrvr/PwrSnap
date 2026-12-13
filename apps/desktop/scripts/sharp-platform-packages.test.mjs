@@ -120,7 +120,7 @@ describe("Sharp platform package pruning", () => {
     });
   });
 
-  test("treats sharp-wasm32 as foreign on every shipped target", () => {
+  test("treats sharp-wasm32 as foreign on macOS and Windows", () => {
     for (const target of [
       { platform: "darwin", arch: "universal" },
       { platform: "darwin", arch: "arm64" },
@@ -137,14 +137,14 @@ describe("Sharp platform package pruning", () => {
     for (const name of allPlatformPackages.filter((name) => name !== "colour")) {
       expect(isShippedSharpNativePackage(name)).toBe(true);
     }
-    for (const name of ["sharp-wasm32", "sharp-linux-x64", "sharp-libvips-linux-x64", "sharp-win32-ia32", "colour"]) {
+    for (const name of ["sharp-linux-x64", "sharp-libvips-linux-x64", "sharp-win32-ia32", "colour"]) {
       expect(isShippedSharpNativePackage(name)).toBe(false);
     }
   });
 
   test("fails closed for targets nobody mapped", () => {
     for (const target of [
-      { platform: "linux", arch: "x64" },
+      { platform: "linux", arch: "ia32" },
       { platform: "darwin", arch: "ia32" },
       { platform: "win32", arch: "universal" },
       { platform: "darwin", arch: "wasm32" }
@@ -212,4 +212,10 @@ describe("Sharp platform package pruning", () => {
     expect(readFileSync(join(root, foreign), "utf8")).toBe("foreign-native");
     expect(readFileSync(join(root, colour), "utf8")).toBe("colour-js-glue");
   });
+});
+
+test.each(["arm64","x64"])("Linux %s keeps only wasm across mixed native installs", (arch) => {
+  const plan = partitionSharpNativePackages([...allPlatformPackages, "sharp-wasm32", "sharp-linux-" + arch], { platform: "linux", arch });
+  expect(plan.kept).toEqual(["colour", "sharp-wasm32"]);
+  expect(plan.required).toEqual(["sharp-wasm32"]);
 });

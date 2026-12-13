@@ -29,7 +29,7 @@ returns after manually promoting a release. It complements the
 
 | Channel | Package and authoritative source | Payload / support |
 | --- | --- | --- |
-| GitHub | [`pwrdrvr/PwrSnap` releases](https://github.com/pwrdrvr/PwrSnap/releases); REST `/releases/latest` is the operator's Latest pointer | Signed Windows x64 NSIS; signed/notarized universal and ARM64 macOS DMGs. Linux is a build gate, not a distributed package. |
+| GitHub | [`pwrdrvr/PwrSnap` releases](https://github.com/pwrdrvr/PwrSnap/releases); REST `/releases/latest` is the operator's Latest pointer | Signed Windows x64 NSIS; signed/notarized universal and ARM64 macOS DMGs. Linux x64 and arm64 DEB, RPM, pacman and portable archives. |
 | Winget community source `winget` | `PwrDrvr.PwrSnap`; [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs), `master`, `manifests/p/PwrDrvr/PwrSnap/<version>/` | `PwrSnap-<version>-windows-x64-setup.exe`; per-user `nullsoft`, Windows 10/11 x64. No Windows ARM64 payload. Local manifests do not prove catalog publication. |
 | Homebrew | Cask `pwrdrvr/tap/pwrsnap`; [`pwrdrvr/homebrew-tap`](https://github.com/pwrdrvr/homebrew-tap), `main`, [`Casks/pwrsnap.rb`](https://github.com/pwrdrvr/homebrew-tap/blob/main/Casks/pwrsnap.rb) | `PwrSnap-<version>-universal.dmg` for Intel **and** Apple Silicon; macOS Sonoma or newer. `auto_updates true`, `livecheck :github_latest`. No formula, official `Homebrew/homebrew-cask` entry, or beta cask found in the inspection below. |
 

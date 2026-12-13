@@ -36,11 +36,9 @@
 // rasterizes them through Chromium (text-html-bake.ts) — but sharp-only
 // SVG text (the cart drag icon's labels) draws no glyphs on Linux.
 //
-// Linux is not a distribution target: this changes the Linux E2E job and
-// Linux dev runs. macOS and Windows never take this path, and plain Node
-// on Linux (vitest, scripts) keeps the native addon because it has no
-// second glib. `@img/sharp-wasm32` is installed on Linux hosts only — see
-// the readPackage hook in the root .pnpmfile.cjs.
+// Linux packages ship only the wasm binding. macOS and Windows prune
+// it, and plain Node on Linux keeps its native addon for development.
+// See the readPackage hook in the root .pnpmfile.cjs.
 
 import { createRequire, registerHooks } from "node:module";
 

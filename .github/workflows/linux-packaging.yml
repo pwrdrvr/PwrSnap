@@ -1,0 +1,68 @@
+name: Linux desktop packages
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/linux-packaging.yml
+      - .github/workflows/release.yml
+      - apps/desktop/electron-builder.yml
+      - apps/desktop/scripts/*linux*
+      - apps/desktop/scripts/*asar*
+      - apps/desktop/scripts/*sharp*
+      - apps/desktop/src/main/*updat*
+      - apps/desktop/package.json
+      - .pnpmfile.cjs
+      - scripts/generate-third-party-licenses.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Install native tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm rpm2cpio cpio libarchive-tools desktop-file-utils sqlite3 xvfb xauth xdotool dbus-x11 gstreamer1.0-tools
+      - uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        with:
+          node-version: "^24.22.0"
+      - name: Package and verify native payloads
+        run: |
+          test "$(node -p process.arch)" = "${{ matrix.arch }}"
+          pnpm --filter @pwrsnap/desktop package:linux
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          dist=apps/desktop/release-stage/dist
+          node apps/desktop/scripts/verify-linux-packages.mjs "$dist" "$version"
+          (cd "$dist" && sha256sum --check PwrSnap-linux-${{ matrix.arch }}-SHA256SUMS)
+      - name: Install and launch in a private session
+        run: |
+          sudo apt-get install -y "$PWD/apps/desktop/release-stage/dist/PwrSnap-linux-${{ matrix.arch }}.deb"
+          test "$(dpkg-query -W -f='${Architecture}' pwrsnap)" = "$(dpkg --print-architecture)"
+          xvfb-run -a dbus-run-session -- bash apps/desktop/scripts/linux-installed-smoke.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-release-linux-${{ matrix.arch }}
+          compression-level: 0
+          path: apps/desktop/release-stage/dist/*
+          if-no-files-found: error
+          retention-days: 7

@@ -120,11 +120,7 @@ extraResources:
   # Linux reads its OWN 48px PNG with no @Nx siblings — Electron's
   # StatusIconLinuxDbus publishes the image's scale-1 representation into
   # the StatusNotifierItem `IconPixmap` property, which for the set above
-  # is the 16×16 base. See scripts/generate-tray-icon.mjs. There is no
-  # `linux:` target in this file (Linux is not a distribution target — the
-  # Linux CI job is E2E only), so this entry only matters to a build run
-  # by hand; it lives here with its siblings rather than in a fourth
-  # per-platform list that nothing would keep in step.
+  # is the 16×16 base. See scripts/generate-tray-icon.mjs.
   - from: "build/tray-icon-linux.png"
     to: "tray-icon-linux.png"
 
@@ -417,3 +413,99 @@ publish:
   # Every CI-published build is born as a GitHub Pre-release. Promotion to
   # Latest is a separate operator action after the release is validated.
   releaseType: prerelease
+
+# package-linux.mjs runs each target in isolation. FPM writes its updater
+# identity into resources, which must never leak to another package.
+linux:
+  executableName: pwrsnap
+  icon: build/icons
+  category: Graphics
+  maintainer: PwrDrvr LLC <support@pwrdrvr.com>
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"
+  desktop:
+    entry:
+      Name: PwrSnap
+      StartupWMClass: PwrSnap
+
+deb:
+  synopsis: Screen capture with a local-first library
+  compression: gz
+  packageName: pwrsnap
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    - libasound2t64 | libasound2
+    - libglib2.0-bin
+    - apt
+    - pkexec | policykit-1
+    - ffmpeg
+    - gjs
+    - gir1.2-gtk-3.0
+    - gir1.2-wnck-3.0
+    - gir1.2-gstreamer-1.0
+    - gstreamer1.0-pipewire
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - xdg-desktop-portal
+
+rpm:
+  compression: gzip
+  packageName: pwrsnap
+  depends:
+    - gtk3
+    - libnotify
+    - nss
+    - libXScrnSaver
+    - libXtst
+    - xdg-utils
+    - at-spi2-core
+    - libuuid
+    - libsecret
+    - mesa-libgbm
+    - alsa-lib
+    - glib2
+    - polkit
+    - rpm
+    - /usr/bin/ffmpeg
+    - gjs
+    - libwnck3
+    - gstreamer1
+    - pipewire-gstreamer
+    - gstreamer1-plugins-base
+    - gstreamer1-plugins-good
+    - xdg-desktop-portal
+
+pacman:
+  synopsis: Screen capture with a local-first library
+  compression: gz
+  packageName: pwrsnap
+  depends:
+    - gtk3
+    - libnotify
+    - nss
+    - libxss
+    - libxtst
+    - xdg-utils
+    - at-spi2-core
+    - libsecret
+    - mesa
+    - alsa-lib
+    - glib2
+    - polkit
+    - pacman
+    - ffmpeg
+    - gjs
+    - libwnck3
+    - gstreamer
+    - gst-plugin-pipewire
+    - gst-plugins-base
+    - gst-plugins-good
+    - xdg-desktop-portal

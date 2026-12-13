@@ -128,11 +128,11 @@ describe("readPackage / sharp wasm wiring", () => {
     });
   });
 
-  test("gates @img/sharp-wasm32 to linux without pnpm inferring a wasm32 host CPU", () => {
+  test("installs @img/sharp-wasm32 for license checks without pnpm inferring a wasm32 host CPU", () => {
     const pkg = { name: "@img/sharp-wasm32", version: "0.35.4", cpu: ["wasm32"] };
     readPackage(pkg);
     expect(pkg.cpu).toEqual(["any"]);
-    expect(pkg.os).toEqual(["linux"]);
+    expect(pkg.os).toEqual(["any"]);
   });
 
   test("drops the FreeBSD / WebContainers wrappers' edge so pnpm cannot skip it through them", () => {
@@ -150,32 +150,20 @@ describe("readPackage / sharp wasm wiring", () => {
     expect(pkg).toEqual({ name: "@img/sharp-linux-x64", os: ["linux"], cpu: ["x64"], libc: ["glibc"] });
   });
 
-  test("the installed sharp exposes its wasm binding only on Linux", () => {
+  test("the installed sharp exposes its wasm binding on every notice-generation host", () => {
     const desktopRequire = createRequire(
       fileURLToPath(new URL("../../apps/desktop/package.json", import.meta.url))
     );
     const sharpRequire = createRequire(desktopRequire.resolve("sharp"));
     const resolveBinding = () => sharpRequire.resolve("@img/sharp-wasm32/sharp.node");
-    if (process.platform === "linux") {
-      expect(resolveBinding()).toContain("sharp-wasm32");
-    } else {
-      // Measured on pnpm 12.9.1: see the 2026-10-06 addendum in
-      // docs/solutions/2026-10-01-sharp-electron-linux-glib-sigtrap.md.
-      expect(
-        resolveBinding,
-        "@img/sharp-wasm32 is installed on a non-Linux host. If the lockfile " +
-          "test below passes, this node_modules is stale: an install the " +
-          "os: [linux] gate did not apply to left it behind, and pnpm install " +
-          "never removes it. Run `pnpm prune` from the repo root."
-      ).toThrow(/Cannot find module/);
-    }
+    expect(resolveBinding()).toContain("sharp-wasm32");
   });
 
   test("the lockfile carries both edits, so a frozen install on Linux gets the wasm build", () => {
     const lockfile = readFileSync(fileURLToPath(new URL("../../pnpm-lock.yaml", import.meta.url)), "utf8");
     const packageEntry = /\n {2}'@img\/sharp-wasm32@[^']+':\n((?: {4}.*\n)+)/.exec(lockfile);
     expect(packageEntry, "@img/sharp-wasm32 package entry").not.toBeNull();
-    expect(packageEntry[1]).toMatch(/^ {4}os: \[linux\]$/m);
+    expect(packageEntry[1]).toMatch(/^ {4}os: \[any\]$/m);
     expect(packageEntry[1]).toMatch(/^ {4}cpu: \[any\]$/m);
 
     const snapshots = lockfile.slice(lockfile.lastIndexOf("\nsnapshots:\n"));

@@ -210,12 +210,14 @@ function windowsRequiredUnpackedRuntime(arch) {
 }
 
 function packagedPlatform(appPath) {
+  if (existsSync(join(appPath, "pwrsnap"))) return "linux";
   return appPath.endsWith(".app") ? "darwin" : "win32";
 }
 
 // The target a bare call checks, matching what runCli assumes when
 // PWRSNAP_TARGET_ARCH is unset: the universal mac app, the x64 Windows app.
 function defaultArch(platform) {
+  if (platform === "linux") return process.arch;
   return platform === "darwin" ? "universal" : "x64";
 }
 
@@ -226,6 +228,7 @@ function resourcesPath(appPath, platform = packagedPlatform(appPath)) {
 }
 
 function requiredResourcesFor(platform) {
+  if (platform === "linux") return ["LICENSE", "THIRD_PARTY_LICENSES", "CHANGELOG.md", "pwrsnap-mcp", "tray-icon-linux.png"];
   const required = platform === "darwin"
     ? macRequiredResources
     : windowsRequiredResources;
@@ -236,6 +239,16 @@ function requiredResourcesFor(platform) {
 }
 
 function requiredUnpackedNativeFor(platform, arch = defaultArch(platform)) {
+  if (platform === "linux") {
+    const modules = "app.asar.unpacked/node_modules";
+    const wasm = modules + "/@img/sharp-wasm32";
+    return [
+      { label: "sharp wasm loader", dir: wasm, filePattern: /^index\.cjs$/ },
+      { label: "sharp wasm binary", dir: wasm + "/lib", filePattern: /^sharp-wasm32-.+\.node\.wasm$/ },
+      { label: "sharp wasm glue", dir: wasm + "/lib", filePattern: /^sharp-wasm32-.+\.node\.js$/ },
+      { label: "SQLite", dir: modules + "/better-sqlite3/prebuilds", filePattern: new RegExp(`^linux-${arch}[.]node$`) }
+    ];
+  }
   if (platform !== "darwin") return windowsRequiredUnpackedRuntime(arch);
   const required = new Set([
     ...sharpNativePackagesForTarget({ platform, arch }),
@@ -265,7 +278,11 @@ export function findMissingSharpAsarRuntime(listing, platform, arch = defaultArc
   const entries = new Set(normalizedAsarEntries(listing));
   const required = platform === "win32"
     ? windowsSharpAsarRuntime(arch)
-    : sharedSharpAsarRuntime;
+    : platform === "linux"
+      ? [...sharedSharpAsarRuntime, ...["@img/sharp-wasm32", "@emnapi/runtime", "tslib"].map(name => ({
+          label: name, path: `/node_modules/${name}/package.json`
+        }))]
+      : sharedSharpAsarRuntime;
   return required.filter(({ path }) => !entries.has(path));
 }
 
@@ -599,7 +616,7 @@ export function verifyUnpackedNative(
     "optionalDependencies — see the release packager's injection step. If",
     "foreign native slices are present, the stage step that prunes them",
     "(Windows, arm64 mac) or refuses them (universal mac) did not run.",
-    "@img/sharp-wasm32 is Linux-only and must never ship. Foreign",
+    "@img/sharp-wasm32 is Linux-only. Foreign",
     "better-sqlite3 prebuilds mean its prebuild pruning step did not run.",
     "If a native library is missing despite its package being present,",
     "the asarUnpack",

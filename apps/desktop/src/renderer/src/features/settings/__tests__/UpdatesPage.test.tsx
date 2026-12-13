@@ -44,7 +44,7 @@ type Api = {
   pushStatus: (status: AppUpdateStatus) => Promise<void>;
 };
 
-function installFakeApi(options: { checkResult?: AppUpdateCheckResult } = {}): Api {
+function installFakeApi(options: { checkResult?: AppUpdateCheckResult; releases?: AppUpdateReleaseVersions } = {}): Api {
   const calls: { name: string; req: unknown }[] = [];
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   Object.defineProperty(window, "pwrsnapApi", {
@@ -52,7 +52,7 @@ function installFakeApi(options: { checkResult?: AppUpdateCheckResult } = {}): A
     value: {
       dispatch: async (name: string, req: unknown) => {
         calls.push({ name, req });
-        if (name === "app:update:releases") return { ok: true, value: RELEASES };
+        if (name === "app:update:releases") return { ok: true, value: options.releases ?? RELEASES };
         if (name === "app:version") return { ok: true, value: { version: "1.1.0" } };
         if (name === "app:update:status") return { ok: true, value: { status: "idle" } };
         if (name === "app:update:check") {
@@ -209,4 +209,13 @@ describe("UpdatesPage release notes", () => {
     expect(container?.querySelectorAll("a.pss__slot-notes").length).toBe(2);
     expect(container?.querySelectorAll("[role='radio']").length).toBe(4);
   });
+});
+
+test("manual installations show one instruction and no unusable channel or check controls", async () => {
+  const manualUpdateReason = "Download the Linux tar.gz and replace the extracted directory.";
+  installFakeApi({ releases: { ...RELEASES, manualUpdateReason } });
+  await mountPage();
+  expect(container?.textContent?.split(manualUpdateReason)).toHaveLength(2);
+  expect(container?.querySelector('[role="radio"]')).toBeNull();
+  expect(container?.textContent).not.toMatch(/Check for Updates|checks hourly|Unavailable/);
 });

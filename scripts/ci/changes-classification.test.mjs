@@ -106,6 +106,8 @@ it("compares actual Git trees, including both ends of a rename, with full covera
   }
 });
 
+// This fixture runs over 100 Git processes across 13 edits. On Windows their
+// startup time alone can exceed Vitest's five-second default.
 it("only excludes ordinary release metadata edits from a verified main push", () => {
   const dir = mkdtempSync(join(tmpdir(), "pwrsnap-release-scope-"));
   const git = (args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -169,7 +171,7 @@ it("only excludes ordinary release metadata edits from a verified main push", ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it("runs each edited spec on every host on which CI permits that file", async () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");

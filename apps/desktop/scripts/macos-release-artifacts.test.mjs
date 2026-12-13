@@ -90,15 +90,15 @@ describe("macOS paired release", () => {
     expect(() => assertStagedSharpTarget(stage, "arm64")).toThrow(/foreign=@img\/sharp-darwin-x64, @img\/sharp-libvips-darwin-x64/);
   });
 
-  test.each(["universal", "arm64"])("refuses a staged sharp-wasm32 on %s before deleting anything", (arch) => {
+  test.each(["universal", "arm64"])("refuses a staged sharp-unknown on %s before deleting anything", (arch) => {
     const { stage, modules } = deployedStage();
-    mkdirSync(join(modules, "@img/sharp-wasm32"));
+    mkdirSync(join(modules, "@img/sharp-unknown"));
     const manifestBefore = readFileSync(join(modules, "sharp/package.json"), "utf8");
-    expect(() => pruneStagedSharp(stage, arch)).toThrow(/no shipped target uses: @img\/sharp-wasm32/);
-    expect(existsSync(join(modules, "@img/sharp-wasm32"))).toBe(true);
+    expect(() => pruneStagedSharp(stage, arch)).toThrow(/no shipped target uses: @img\/sharp-unknown/);
+    expect(existsSync(join(modules, "@img/sharp-unknown"))).toBe(true);
     expect(existsSync(join(modules, "@img/sharp-darwin-x64"))).toBe(true);
     expect(readFileSync(join(modules, "sharp/package.json"), "utf8")).toBe(manifestBefore);
-    expect(() => assertStagedSharpTarget(stage, arch)).toThrow(/foreign=.*@img\/sharp-wasm32/);
+    expect(() => assertStagedSharpTarget(stage, arch)).toThrow(/foreign=.*@img\/sharp-unknown/);
   });
 
   test("assertStagedSharpTarget reports a missing slice and rejects unknown arches", () => {

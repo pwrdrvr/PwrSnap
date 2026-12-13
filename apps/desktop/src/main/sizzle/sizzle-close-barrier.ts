@@ -10,6 +10,7 @@ type CloseBarrierState = {
   requestSent: boolean;
   rendererReady: boolean;
   allowNextClose: boolean;
+  updateClose?: (closed: boolean) => void;
 };
 
 type QuitApp = Pick<App, "on" | "quit">;
@@ -18,6 +19,8 @@ const barriers = new Map<number, CloseBarrierState>();
 let quitApp: QuitApp | null = null;
 let deferredQuit: CloseBarrierState | null = null;
 let quitAttempt = 0;
+let updatePending = false;
+let quitDuringUpdate = false;
 const quitCancelledListeners = new Set<() => void>();
 
 function resumeDeferredQuit(): void {
@@ -74,6 +77,11 @@ function requestClose(state: CloseBarrierState): void {
 export function installSizzleQuitBarrier(app: QuitApp): void {
   quitApp = app;
   app.on("before-quit", (event) => {
+    if (updatePending) {
+      event.preventDefault();
+      quitDuringUpdate = true;
+      return;
+    }
     const state = [...barriers.values()].find(
       (candidate) =>
         !candidate.window.isDestroyed() && !candidate.allowNextClose
@@ -86,9 +94,41 @@ export function installSizzleQuitBarrier(app: QuitApp): void {
   });
 }
 
-/** True only during the first, intentionally deferred before-quit pass. */
 export function isSizzleQuitDeferred(): boolean {
-  return deferredQuit !== null;
+  return deferredQuit !== null || updatePending;
+}
+
+export function isSizzleClosedForUpdate(): boolean {
+  return updatePending;
+}
+
+/** A Linux package replaces the running installation before Electron quits.
+ * Close editors through their normal save handshake first, and prevent new
+ * editors or a concurrent quit until the transaction settles. */
+export async function prepareSizzleForUpdate(): Promise<() => void> {
+  if (isSizzleQuitDeferred()) throw new Error("A quit is already in progress.");
+  updatePending = true;
+  const release = (): void => {
+    updatePending = false;
+    if (quitDuringUpdate) {
+      quitDuringUpdate = false;
+      for (const listener of quitCancelledListeners) listener();
+    }
+  };
+  try {
+    for (const state of barriers.values()) {
+      if (state.window.isDestroyed()) continue;
+      const closed = await new Promise<boolean>((resolve) => {
+        state.updateClose = resolve;
+        requestClose(state);
+      });
+      if (!closed) throw new Error("Update installation canceled because quitting was canceled.");
+    }
+    return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 /**
@@ -124,6 +164,7 @@ export function wireSizzleCloseBarrier(window: BrowserWindow): void {
 
   window.on("closed", () => {
     if (barriers.get(window.id) === state) barriers.delete(window.id);
+    state.updateClose?.(true);
     // destroy() bypasses close and can win while a save acknowledgement is
     // pending. Its window can no longer answer, so release only its barrier.
     if (deferredQuit === state) resumeDeferredQuit();
@@ -157,6 +198,8 @@ export function completeSizzleCloseRequest(
   state.pendingRequestId = null;
   state.requestSent = false;
   if (action === "cancel") {
+    state.updateClose?.(false);
+    delete state.updateClose;
     const cancelledQuit = deferredQuit !== null;
     deferredQuit = null;
     // Also revoke a successful save's retry queued before this cancellation.

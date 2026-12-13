@@ -592,11 +592,8 @@ mapped popover focus, and which gesture its AppIndicator extension maps to
   Re-check on an Electron bump; it is one `gdbus` call (see §"Against a real
   StatusNotifierItem host").
 
-## Linux is not a distribution target
+## Packaged builds
 
-There is no `linux:` section in
-[electron-builder.yml](../apps/desktop/electron-builder.yml) and no Linux
-release artifact; the Linux CI job is E2E only. Everything above applies to
-running from source (`pnpm dev`) or to a package someone builds by hand.
-Because there is no Linux package, there is also nowhere to *declare* a
-runtime dependency — which is moot anyway, per the libayatana note above.
+The [Linux packages](linux.md) include the same tray icon and use the same
+desktop services. A StatusNotifierItem host still depends on the desktop
+environment and its enabled extensions.

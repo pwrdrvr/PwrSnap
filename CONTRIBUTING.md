@@ -380,9 +380,10 @@ Windows. AGENTS.md has the details.
 ## Release Pipeline
 
 Every tagged desktop release is published only after the macOS
-sign/notarization job, the Windows signing job, and the Linux build gate all
-succeed. Release installers include the controlled FFmpeg sidecar used for
-video processing. The pipeline (Apple Silicon and universal DMGs, Windows x64
+sign/notarization job, Windows signing and Linux packaging all succeed.
+macOS and Windows include the controlled FFmpeg sidecar. Linux uses system
+FFmpeg. The pipeline (Linux AMD64 and ARM64 packages, Apple Silicon and
+universal DMGs, Windows x64
 installer, signing, notarization, updater metadata, stable-name aliases) is
 documented in [docs/desktop-release-runbook.md](docs/desktop-release-runbook.md);
 Homebrew and Winget follow-up is in

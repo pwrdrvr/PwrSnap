@@ -24,8 +24,7 @@ worktrees. Maintainers authenticate once with
 `PWRSNAP_FFMPEG_PATH` remains the explicit override for offline or diagnostic
 work and must name a native `.exe`/`.com`, never a `.cmd`/`.bat` shim.
 
-Linux builds gate the cross-platform TypeScript build in the release workflow,
-but PwrSnap does not distribute a Linux desktop package.
+See [Linux installation](../linux.md) for Linux packages.
 
 ## Install a signed release
 

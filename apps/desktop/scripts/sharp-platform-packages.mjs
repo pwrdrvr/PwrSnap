@@ -18,6 +18,7 @@ function validateTargetToken(label, value) {
 }
 
 const shippedTargetArches = {
+  linux: ["x64", "arm64"],
   win32: ["x64", "arm64"],
   darwin: ["x64", "arm64", "universal"]
 };
@@ -31,8 +32,7 @@ const shippedTargetArches = {
  * nobody mapped, fail closed instead of silently shipping an incomplete app.
  *
  * Everything else matching `isSharpNativePackage` is foreign to the target.
- * That includes `sharp-wasm32`, which `.pnpmfile.cjs` installs on Linux only
- * and which THIRD_PARTY_LICENSES does not disclose.
+ * Linux exclusively uses the wasm build.
  */
 export function sharpNativePackagesForTarget({ platform, arch }) {
   const targetPlatform = validateTargetToken("platform", platform);
@@ -46,6 +46,7 @@ export function sharpNativePackagesForTarget({ platform, arch }) {
     );
   }
 
+  if (targetPlatform === "linux") return ["sharp-wasm32"];
   const binding = `sharp-${targetPlatform}-${targetArch}`;
   if (targetPlatform === "win32") {
     return [binding];
@@ -61,7 +62,7 @@ export function isSharpNativePackage(packageName) {
  * True for a native package that some shipped target uses. A release stage may
  * legitimately hold another target's slice (pnpm-workspace.yaml's
  * supportedArchitectures installs every Darwin and win32 slice), and pruning
- * one is routine. A native package outside this set (sharp-wasm32, a linux
+ * one is routine. A native package outside this set (e.g. a native Linux
  * slice) means the install changed underneath the release, so it is refused.
  */
 export function isShippedSharpNativePackage(packageName) {

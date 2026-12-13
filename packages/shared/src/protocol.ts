@@ -4369,6 +4369,8 @@ export type AppUpdateReleaseSlotVersions = {
 };
 
 export type AppUpdateReleaseVersions = {
+  /** Portable builds have no feed or selectable update channels. */
+  manualUpdateReason?: string;
   stable: AppUpdateReleaseSlotVersions;
   beta: AppUpdateReleaseSlotVersions;
   fetchedAt: number;

@@ -322,7 +322,7 @@ Push the tag after the release metadata is already on `RELEASE_BRANCH`:
 git push origin v<version>
 ```
 
-The tag push triggers `Release Desktop (macOS universal + Apple Silicon + Windows; Linux-gated)`. The workflow must
+The tag push triggers `Release Desktop (macOS universal + Apple Silicon + Windows + Linux)`. The workflow must
 pass `Check release metadata` in the no-secret `Test and prepare signing input`
 job before the environment-gated `Sign, notarize, publish` job can request
 approval and access Apple signing secrets.

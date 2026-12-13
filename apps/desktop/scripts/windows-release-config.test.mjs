@@ -463,7 +463,7 @@ describe("Windows release configuration", () => {
     expect(rootReadme).toContain("macOS 14 or later");
     expect(rootReadme).toContain("Windows 10 or Windows 11");
     expect(rootReadme).toContain("Apple Silicon + Intel");
-    expect(rootReadme).toContain("Linux desktop support is not shipped");
+    expect(rootReadme).toContain("[Linux installation and updates](docs/linux.md)");
     expect(rootReadme).toContain("Developer ID signed, hardened, and Apple-notarized");
     expect(rootReadme).toContain("Authenticode-signed");
     // The Windows stable alias was forbidden in user-facing docs while no

@@ -260,6 +260,65 @@ body[data-stage="float-over"] .fo {
   background: var(--bg-app);
 }
 
+.renderer-failure--chrome {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 41px 1fr;
+  place-items: stretch;
+  padding: 0;
+}
+
+.renderer-failure__chrome {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 0 16px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  -webkit-app-region: drag;
+}
+
+:root[data-platform="darwin"] .renderer-failure__chrome {
+  padding-left: var(--mac-traffic-light-reserve);
+}
+
+:root[data-platform="win32"] .renderer-failure__chrome {
+  padding-right: var(--win-caption-reserve);
+}
+
+.renderer-failure__chrome button {
+  -webkit-app-region: no-drag;
+}
+
+.renderer-failure__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font: 700 17px/1 var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+.renderer-failure__brand .pwrsnap-wordmark {
+  text-box: trim-both cap alphabetic;
+}
+
+.renderer-failure__body {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  overflow: auto;
+  padding: 32px;
+}
+
+.renderer-failure__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .renderer-failure__panel {
   width: min(520px, 100%);
   padding: 18px;

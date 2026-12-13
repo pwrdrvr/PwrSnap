@@ -2,6 +2,10 @@
   width: 100vw;
   height: 100vh;
   display: grid;
+  /* Lock the single column to the viewport so a long titlebar crumb (such as
+     Burst Review's app name) truncates with ellipsis instead of expanding the
+     implicit auto track past 100vw and pushing Linux caption buttons off-screen. */
+  grid-template-columns: minmax(0, 1fr);
   /* 41px title strip: 40px fill + 1px divider below (Pwr-family strip). */
   grid-template-rows: 41px 1fr;
   background: var(--bg-app);
@@ -13,6 +17,7 @@
   display: flex;
   align-items: center;
   gap: 18px;
+  min-width: 0;
   /* Reserve nothing for OS chrome — Linux has an ordinary window frame. macOS
      and Windows opt in below. */
   padding: 0 20px;
@@ -33,12 +38,16 @@
 :root[data-platform="win32"] .ps-doc__titlebar {
   padding-right: var(--win-caption-reserve);
 }
+.ps-doc__titlebar button {
+  -webkit-app-region: no-drag;
+}
 
 .ps-doc__brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: var(--text-primary);
   font: 700 17px/1 var(--font-display);
   letter-spacing: -0.01em;
@@ -49,8 +58,14 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   color: var(--text-muted);
   font: 500 12px/1 var(--font-sans);
+}
+
+.ps-doc__crumb > :not(b) {
+  flex: 0 0 auto;
 }
 
 /* Strip text centres by its cap height (Pwr-family strip): flex centres a
@@ -66,6 +81,13 @@
 .ps-doc__crumb b {
   color: var(--text-primary);
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Restore block box so `text-box: trim-both cap alphabetic` does not clip
+     descenders under `overflow: hidden`. */
+  padding-block: 4px;
 }
 
 .ps-doc__main {

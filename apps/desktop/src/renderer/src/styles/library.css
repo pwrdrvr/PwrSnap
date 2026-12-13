@@ -624,6 +624,11 @@
   overflow: hidden;
   font-family: var(--font-sans);
 }
+/* Linux windows opt out of Electron's rounded corners (`linuxSquareCorners`),
+   so keep the shell square against the `#root::after` hairline. */
+:root[data-platform="linux"] .psl {
+  border-radius: 0;
+}
 /* DetailRail occupies its own 360px column in Focus + Reel modes.
    In Grid mode the column stays at 0 (DetailRail returns null
    internally). Phase B/C of the library three-state plan.
@@ -731,9 +736,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 0 0 auto;
   /* Pins the cluster to the right edge of bars that have no spacer element of
-     their own — `.pss__titlebar`, `.szl__titlebar`, `.ps-doc__titlebar` are
-     brand + crumb and nothing else. */
+     their own — `.pss__titlebar`, `.ps-doc__titlebar`, `.renderer-failure__chrome`
+     are brand + crumb and nothing else. */
   margin-left: auto;
   /* The bar is a drag region; the buttons inside it must not be. */
   -webkit-app-region: no-drag;
@@ -755,6 +761,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   width: 24px;
   height: 24px;
   padding: 0;

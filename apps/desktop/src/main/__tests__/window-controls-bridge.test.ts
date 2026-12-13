@@ -28,6 +28,8 @@ function controllable(overrides: Partial<ControllableWindow> = {}): {
   const window: ControllableWindow = {
     isDestroyed: () => false,
     isMaximized: () => false,
+    isMinimizable: () => true,
+    isMaximizable: () => true,
     minimize: () => void calls.push("minimize"),
     maximize: () => void calls.push("maximize"),
     unmaximize: () => void calls.push("unmaximize"),
@@ -73,6 +75,21 @@ describe("applyWindowControl", () => {
     applyWindowControl(window, "close");
     expect(calls).toEqual([]);
   });
+
+  test("guards minimize with isMinimizable() and maximize with isMaximizable()", () => {
+    const nonMin = controllable({ isMinimizable: () => false });
+    applyWindowControl(nonMin.window, "minimize");
+    expect(nonMin.calls).toEqual([]);
+
+    const nonMax = controllable({ isMaximizable: () => false, isMaximized: () => false });
+    applyWindowControl(nonMax.window, "toggle-maximize");
+    expect(nonMax.calls).toEqual([]);
+
+    // Externally maximized non-maximizable windows can still unmaximize.
+    const externallyMaxed = controllable({ isMaximizable: () => false, isMaximized: () => true });
+    applyWindowControl(externallyMaxed.window, "toggle-maximize");
+    expect(externallyMaxed.calls).toEqual(["unmaximize"]);
+  });
 });
 
 describe("windowFrameState", () => {
@@ -91,23 +108,44 @@ describe("trackWindowFrameState", () => {
   function observable(
     maximized: () => boolean,
     destroyed = (): boolean => false,
-    contentsDestroyed = (): boolean => false
+    contentsDestroyed = (): boolean => false,
+    url = "file:///app/index.html#stage=settings"
   ) {
-    const handlers = new Map<string, () => void>();
+    const handlers = new Map<string, Array<() => void>>();
+    const wcHandlers = new Map<string, Array<() => void>>();
     const sent: Array<[string, unknown]> = [];
+    const emit = (map: Map<string, Array<() => void>>, event: string): void => {
+      for (const fn of map.get(event) ?? []) fn();
+    };
     const window = {
       on: (event: string, handler: () => void) => {
-        handlers.set(event, handler);
+        const list = handlers.get(event) ?? [];
+        list.push(handler);
+        handlers.set(event, list);
         return window;
       },
       isDestroyed: destroyed,
       isMaximized: maximized,
       webContents: {
         isDestroyed: contentsDestroyed,
+        getURL: () => url,
+        on: (event: string, handler: () => void) => {
+          const list = wcHandlers.get(event) ?? [];
+          list.push(handler);
+          wcHandlers.set(event, list);
+          return window.webContents;
+        },
         send: (channel: string, payload: unknown) => void sent.push([channel, payload])
       }
     } as unknown as ObservableWindow;
-    return { window, handlers, sent };
+    return {
+      window,
+      handlers,
+      wcHandlers,
+      emitWindow: (event: string) => emit(handlers, event),
+      emitWebContents: (event: string) => emit(wcHandlers, event),
+      sent
+    };
   }
 
   test("pushes on the window's own maximize and unmaximize", () => {
@@ -115,14 +153,14 @@ describe("trackWindowFrameState", () => {
     // double-click on the drag region, Super+Up, a tiling keybind — so these
     // two events are the only honest account of what the glyph should draw.
     let maximized = false;
-    const { window, handlers, sent } = observable(() => maximized);
+    const { window, handlers, emitWindow, sent } = observable(() => maximized);
     trackWindowFrameState(window);
     expect([...handlers.keys()].sort()).toEqual(["maximize", "unmaximize"]);
 
     maximized = true;
-    handlers.get("maximize")?.();
+    emitWindow("maximize");
     maximized = false;
-    handlers.get("unmaximize")?.();
+    emitWindow("unmaximize");
 
     expect(sent.map(([, payload]) => payload)).toEqual([{ maximized: true }, { maximized: false }]);
     // Per-window, never a broadcast: two windows can disagree about this.
@@ -131,10 +169,39 @@ describe("trackWindowFrameState", () => {
     );
   });
 
-  test("does not send into a destroyed window", () => {
-    const { window, handlers, sent } = observable(() => true, () => true);
+  test("is idempotent per BrowserWindow so duplicate attach cannot multiply IPC sends", () => {
+    let maximized = false;
+    const { window, emitWindow, emitWebContents, sent } = observable(() => maximized);
     trackWindowFrameState(window);
-    handlers.get("maximize")?.();
+    trackWindowFrameState(window);
+    trackWindowFrameState(window);
+
+    maximized = true;
+    emitWindow("maximize");
+    emitWebContents("did-finish-load");
+    expect(sent).toEqual([
+      ["events:window:frame-state", { maximized: true }],
+      ["events:window:frame-state", { maximized: true }]
+    ]);
+  });
+
+  test("re-syncs chrome windows on did-finish-load but stays quiet for non-chrome documents", () => {
+    const chrome = observable(() => true, () => false, () => false, "file:///app/index.html#stage=logs");
+    trackWindowFrameState(chrome.window);
+    chrome.emitWebContents("did-finish-load");
+    expect(chrome.sent).toEqual([["events:window:frame-state", { maximized: true }]]);
+
+    const bakePool = observable(() => false, () => false, () => false, "data:text/html,%3Cdiv%3E%3C%2Fdiv%3E");
+    trackWindowFrameState(bakePool.window);
+    bakePool.emitWebContents("did-finish-load");
+    expect(bakePool.sent).toEqual([]);
+  });
+
+  test("does not send into a destroyed window", () => {
+    const { window, emitWindow, emitWebContents, sent } = observable(() => true, () => true);
+    trackWindowFrameState(window);
+    emitWindow("maximize");
+    emitWebContents("did-finish-load");
     expect(sent).toEqual([]);
   });
 
@@ -143,13 +210,14 @@ describe("trackWindowFrameState", () => {
     // BrowserWindow lives on, and `send` on a destroyed webContents throws —
     // from inside an Electron event handler, where there is no caller to catch
     // it. `isDestroyed()` on the window alone does not see that.
-    const { window, handlers, sent } = observable(
+    const { window, emitWindow, emitWebContents, sent } = observable(
       () => true,
       () => false,
       () => true
     );
     trackWindowFrameState(window);
-    handlers.get("maximize")?.();
+    emitWindow("maximize");
+    emitWebContents("did-finish-load");
     expect(sent).toEqual([]);
   });
 });
@@ -174,22 +242,30 @@ describe("controllableWindowFor", () => {
 
   test.each([
     ["file:///app/index.html", "library (no hash at all)"],
+    ["http://localhost:5173/", "library (dev server root)"],
     ["file:///app/index.html#stage=library", "library"],
     ["file:///app/index.html#stage=settings", "settings"],
     ["file:///app/index.html#stage=sizzle", "sizzle"],
     ["file:///app/index.html#stage=logs", "logs"],
     ["file:///app/index.html#stage=document", "document"],
-    ["file:///app/index.html#stage=local-agent-consent", "consent"]
+    ["file:///app/index.html#stage=local-agent-consent", "consent"],
+    ["file:///app/index.html#stage=burst-review&burst=1", "burst review"]
   ])("%s resolves — %s paints caption buttons", (url) => {
     expect(windowFor(url)).not.toBeNull();
   });
 
   test.each([
+    ["", "empty URL"],
+    ["about:blank", "blank document"],
+    ["data:text/html,", "focus-sink / tray-menu-anchor"],
+    ["file:///app/camera.html", "camera worker"],
+    ["http://localhost:5173/camera.html", "dev camera worker"],
     ["file:///app/index.html#stage=tray", "tray popover"],
     ["file:///app/index.html#stage=float-over", "float-over toast"],
     ["file:///app/index.html#stage=region", "region selector"],
     ["file:///app/index.html#stage=recording-controller", "recording HUD"],
     ["file:///app/index.html#stage=recording-frame", "recording frame"],
+    ["file:///app/index.html#stage=permission-guide", "permission guide"],
     ["file:///app/index.html#stage=not-a-stage", "an unknown stage"]
   ])("%s is refused — %s paints none", (url) => {
     expect(windowFor(url)).toBeNull();

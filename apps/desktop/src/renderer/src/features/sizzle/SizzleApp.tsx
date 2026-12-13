@@ -327,19 +327,17 @@ export function SizzleApp({
             </>
           ) : null}
         </span>
+        <span className="szl__spacer" />
         {active !== null ? (
-          <>
-            <span className="szl__spacer" />
-            <button
-              type="button"
-              className={"szl__chat-toggle" + (showChat ? " is-active" : "")}
-              aria-pressed={showChat}
-              onClick={() => setShowChat((v) => !v)}
-              title={showChat ? "Hide agent chat" : "Show agent chat"}
-            >
-              {showChat ? "Hide chat" : "Chat with agent"}
-            </button>
-          </>
+          <button
+            type="button"
+            className={"szl__chat-toggle" + (showChat ? " is-active" : "")}
+            aria-pressed={showChat}
+            onClick={() => setShowChat((v) => !v)}
+            title={showChat ? "Hide agent chat" : "Show agent chat"}
+          >
+            {showChat ? "Hide chat" : "Chat with agent"}
+          </button>
         ) : null}
         {/* Linux: a frameless window gets neither traffic lights nor a
             `titleBarOverlay` — nobody draws min/max/close but us. */}

@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { WINDOW_CHROME_STAGES } from "@pwrsnap/shared";
 
 const windowSource = readFileSync(fileURLToPath(new URL("../window.ts", import.meta.url)), "utf8");
 const indexSource = readFileSync(fileURLToPath(new URL("../index.ts", import.meta.url)), "utf8");
@@ -53,13 +54,13 @@ function renderer(relativePath: string): string {
  * already reserves.
  */
 const FRAMELESS_SURFACES = [
-  { factory: "createMainWindow", file: "features/library/Library.tsx" },
-  { factory: "createSettingsWindow", file: "features/settings/SettingsTitleBar.tsx" },
-  { factory: "createSizzleWindow", file: "features/sizzle/SizzleApp.tsx" },
-  { factory: "showAppDocumentWindow", file: "features/documents/AppDocumentWindow.tsx" },
-  { factory: "showLogsWindow", file: "features/logs/LogsWindow.tsx" },
-  { factory: "createLocalAgentConsentWindow", file: "features/local-agents/LocalAgentConsentWindow.tsx" },
-  { factory: "showBurstReviewWindow", file: "features/burst/BurstReview.tsx" }
+  { stage: "library", factory: "createMainWindow", file: "features/library/Library.tsx" },
+  { stage: "settings", factory: "createSettingsWindow", file: "features/settings/SettingsTitleBar.tsx" },
+  { stage: "sizzle", factory: "createSizzleWindow", file: "features/sizzle/SizzleApp.tsx" },
+  { stage: "document", factory: "showAppDocumentWindow", file: "features/documents/AppDocumentWindow.tsx" },
+  { stage: "logs", factory: "showLogsWindow", file: "features/logs/LogsWindow.tsx" },
+  { stage: "local-agent-consent", factory: "createLocalAgentConsentWindow", file: "features/local-agents/LocalAgentConsentWindow.tsx" },
+  { stage: "burst-review", factory: "showBurstReviewWindow", file: "features/burst/BurstReview.tsx" }
 ] as const;
 
 describe("Linux caption-button coverage", () => {
@@ -126,5 +127,58 @@ describe("Linux caption-button coverage", () => {
     expect(linuxBranch).toMatch(/process\.platform === "darwin"/);
     // The fall-through — no third platform check, so Linux is what reaches it.
     expect(linuxBranch).toMatch(/return \{ titleBarStyle: "hidden" \};/);
+  });
+
+  test("FRAMELESS_SURFACES matches WINDOW_CHROME_STAGES one-to-one", () => {
+    expect([...FRAMELESS_SURFACES.map((s) => s.stage)].sort()).toEqual(
+      [...WINDOW_CHROME_STAGES].sort()
+    );
+  });
+
+  test("RendererErrorBoundary keeps Linux caption controls on crashed chrome windows", () => {
+    const boundary = renderer("RendererErrorBoundary.tsx");
+    expect(boundary).toContain("isWindowChromeStage");
+    expect(boundary).toContain("paintsOwnCaptionButtons");
+    expect(boundary).toContain("WindowControls");
+  });
+
+  test("window-control IPC and frame-state sync wire before startup windows open", () => {
+    const wireBridgeAt = indexSource.indexOf("wireWindowControlsBridge()");
+    const trackFrameAt = indexSource.indexOf("trackWindowFrameState(window)");
+    const focusSinkAt = indexSource.indexOf("installFocusSink()");
+    const mainWindowAt = indexSource.indexOf("createMainWindow()");
+
+    expect(wireBridgeAt).toBeGreaterThan(-1);
+    expect(trackFrameAt).toBeGreaterThan(-1);
+    expect(focusSinkAt).toBeGreaterThan(wireBridgeAt);
+    expect(focusSinkAt).toBeGreaterThan(trackFrameAt);
+    expect(mainWindowAt).toBeGreaterThan(wireBridgeAt);
+    expect(mainWindowAt).toBeGreaterThan(trackFrameAt);
+  });
+
+  test("caption buttons cannot be squished and auxiliary titlebar crumbs can shrink", () => {
+    const libraryCss = renderer("styles/library.css");
+    const settingsCss = renderer("styles/settings.css");
+    const sizzleCss = renderer("features/sizzle/sizzle.css");
+    const documentsCss = renderer("styles/documents.css");
+    const allBlocks = (css: string, selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return [...css.matchAll(new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, "gm"))]
+        .map((m) => m[1] ?? "")
+        .join("\n");
+    };
+
+    expect(allBlocks(libraryCss, ".ps-wincontrols")).toMatch(/flex:\s*0\s+0\s+auto/);
+    expect(allBlocks(libraryCss, ".ps-wincontrols__btn")).toMatch(/flex:\s*0\s+0\s+auto/);
+
+    expect(allBlocks(settingsCss, ".pss__title-crumb")).toMatch(/min-width:\s*0/);
+    expect(allBlocks(settingsCss, ".pss__title-crumb .here")).toMatch(/text-overflow:\s*ellipsis/);
+
+    expect(allBlocks(sizzleCss, ".szl__title-crumb")).toMatch(/min-width:\s*0/);
+    expect(allBlocks(sizzleCss, ".szl__title-here")).toMatch(/text-overflow:\s*ellipsis/);
+
+    expect(allBlocks(documentsCss, ".ps-doc")).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(allBlocks(documentsCss, ".ps-doc__crumb")).toMatch(/min-width:\s*0/);
+    expect(allBlocks(documentsCss, ".ps-doc__crumb b")).toMatch(/text-overflow:\s*ellipsis/);
   });
 });

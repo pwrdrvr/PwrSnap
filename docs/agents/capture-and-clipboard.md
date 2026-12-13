@@ -252,9 +252,18 @@ LIST, and the only authoritative key — `display_id` — is documented as
   display before taking a snapshot. Explain an empty list to the user
   and keep Quick Capture available. Enter over bare desktop with no
   window picked must never capture a display in window mode.
-- **Wayland Window Capture uses the ScreenCast portal.** The native Linux
+- **GNOME Window Picker is optional.** On single-display Wayland, local
+  interactive captures can request a single front-to-back layout from the
+  [companion](../../apps/desktop/gnome-shell/extension.js). Keep hit-testing
+  local to the renderer. Clear the previous show's list before allowing
+  hits. For a whole-window commit verify the selected Mutter ID, owner,
+  sequence and frame geometry again after acquiring pixels. The PipeWire
+  window buffer starts at the origin of a padded canvas. Crop its insets
+  at the integral buffer scale. Never substitute display pixels on failure.
+- **Wayland Window Capture otherwise uses the ScreenCast portal.** The native Linux
   tray and the Window shortcut dispatch the same local interactive command.
-  Route it before the multi-display selector refusal. Request a single
+  Route it before the multi-display selector refusal. Fall back only
+  before showing a selector, never after cancelling or committing. Request a single
   window without persistent access. Verify its source type and use only
   the session's PipeWire file descriptor. Close the session after one frame,
   cancellation or failure. Never substitute a monitor or retry with another

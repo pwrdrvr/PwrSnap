@@ -8,7 +8,7 @@ import script from "../gnome-screen-grab.gjs?raw";
 const helper = new Script(script);
 type Tile = { id: number; x: number; y: number; scaleFactor: number };
 
-function run(tiles: Tile[], target: number, fault = "") {
+function run(tiles: Tile[], target: number, fault = "", window = false) {
   const events: string[] = [];
   let signal: (...args: unknown[]) => void;
   const monitors = tiles.map(({ id, x, y, scaleFactor }) => [
@@ -24,6 +24,11 @@ function run(tiles: Tile[], target: number, fault = "") {
             fault === "hotplug" && events.length > 1 ? 2 : 1, [], monitors
           ] };
         case "CreateSession": return { deepUnpack: () => ["/session"] };
+        case "RecordWindow": {
+          const properties = args.data[0] as unknown as { "window-id": { data: number } };
+          events.push(String(properties["window-id"].data));
+          return { deepUnpack: () => ["/stream"] };
+        }
         case "RecordMonitor":
           events.push(args.data[0]!);
           return { deepUnpack: () => ["/stream"] };
@@ -53,6 +58,10 @@ function run(tiles: Tile[], target: number, fault = "") {
       MessageType: { EOS: 1, ERROR: 2 }, SECOND: 1,
       parse_launch: (description: string) => {
         expect(description).toContain("path=42 num-buffers=1");
+        if (window) {
+          expect(description).toContain("width=2560,height=1600 ! videocrop left=44 top=44 right=-1 bottom=-1");
+          expect(description).toContain("width=690,height=458 ! pngenc");
+        }
         return {
           set_state: (state: string) => events.push(state),
           get_bus: () => ({ timed_pop_filtered: () => ({ type: fault === "encoder" ? 2 : 1 }) })
@@ -61,7 +70,9 @@ function run(tiles: Tile[], target: number, fault = "") {
     }
   };
   const execute = () => helper.runInNewContext({
-    imports: { gi }, ARGV: [JSON.stringify(tiles), String(target)]
+    imports: { gi }, ARGV: window ? ["window", String(target), JSON.stringify({
+      left: 44, top: 44, width: 690, height: 458, canvasWidth: 2560, canvasHeight: 1600, scaleFactor: 2
+    })] : [JSON.stringify(tiles), String(target)]
   });
   if (fault) expect(execute).toThrow();
   else execute();
@@ -90,3 +101,16 @@ test("ambiguous origins are rejected before creating a session", () => {
   expect(run([1, 2].map(id => ({ id, x: 0, y: 0, scaleFactor: 1 })), 1, "ambiguous"))
     .toEqual(["GetCurrentState"]);
 });
+
+
+test.each(["", "RecordWindow", "Start", "encoder", "hotplug"])(
+  "a GNOME window stream never requests a monitor and always closes (fault %s)", fault => {
+    const events = run([{ id: 3, x: 0, y: 0, scaleFactor: 2 }], 3921315409, fault, true);
+    expect(events).not.toContain("RecordMonitor");
+    expect(events.at(-1)).toBe("Stop");
+    if (!fault) expect(events).toEqual([
+      "GetCurrentState", "CreateSession", "RecordWindow", "3921315409",
+      "Start", "unsubscribe", "play", "release", "GetCurrentState", "Stop"
+    ]);
+  }
+);

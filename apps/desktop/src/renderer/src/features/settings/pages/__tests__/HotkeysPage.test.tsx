@@ -164,6 +164,9 @@ describe("HotkeysPage recorder ownership", () => {
     const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux" });
     expect(view.textContent).toContain("Capture Window");
     expect(view.textContent).toContain("Wayland");
+    for (const option of ["system picker", "GNOME Window Picker", "X11"]) {
+      expect(view.textContent).toContain(option);
+    }
     expect(view.textContent).not.toContain("Click a window. Unbound by default — Quick Capture covers it.");
   });
 

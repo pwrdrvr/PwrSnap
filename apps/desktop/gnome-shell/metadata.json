@@ -1,0 +1,7 @@
+{
+  "uuid": "pwrsnap@pwrdrvr.com",
+  "name": "PwrSnap Window Picker",
+  "description": "Supply window frames, stacking order, app identities and pointer position to PwrSnap for window snapping on GNOME Wayland. No screen pixels or window titles are shared.",
+  "shell-version": ["50"],
+  "version": 1
+}

@@ -37,6 +37,7 @@ import type {
 import { linuxSquareCorners } from "../linux-window-corners";
 import { getMainLogger } from "../log";
 import { getPreloadPath } from "../window";
+import { gnomeWindowList } from "./gnome-companion";
 import { linuxSessionType } from "./linux-session";
 import {
   boundsApproxEqual,
@@ -1448,7 +1449,8 @@ type SelectorOptions = {
 };
 
 export function pickRegion(opts: SelectorOptions = {}): Promise<SelectorResult> {
-  if (releaseWindowPicker !== null) {
+  if (releaseWindowPicker !== null ||
+      (opts.mode === "window" && linuxSessionType() === "wayland" && activeInvocation !== null)) {
     // This request never owns the overlay, so its cancellation cannot
     // restore chrome or focus over the portal.
     return Promise.resolve({
@@ -1724,7 +1726,12 @@ async function prepareRegion(
     surface.window.webContents.send(SELECTOR_WINDOW_LIST_CHANNEL, surface.windowListPayload);
   };
   const requireWindow = process.platform === "linux" && mode === "window";
-  const enumeration = listWindowsSnapshot()
+  const layoutRequest = opts.userInitiated && linuxSessionType() === "wayland"
+    ? gnomeWindowList(targetDisplay.id).then(layout => layout ?? {
+        windows: [], frontmostPid: null, frontmostBundleId: null, cursor: undefined
+      })
+    : listWindowsSnapshot();
+  const enumeration = layoutRequest
     .then((snapshot) => {
       if (!acceptingWindowList || !ownsSelector(invocation)) return;
       log.info("completed fetching window layout info", {
@@ -1748,7 +1755,7 @@ async function prepareRegion(
         frontmostBundleId: snapshot.frontmostBundleId
       };
       const prepared = prepareWindowListPayload({
-        ...layout, targetDisplay, displayCursor, selectorWindow: win
+        ...layout, targetDisplay, displayCursor: snapshot.cursor ?? displayCursor, selectorWindow: win
       });
       lastSnapshot = prepared.snapshot;
       invocation.windowListSnapshot = prepared.snapshot;

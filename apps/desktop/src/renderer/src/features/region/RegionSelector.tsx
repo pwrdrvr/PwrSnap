@@ -974,6 +974,14 @@ export function RegionSelector() {
   // snapshot subscription above.
   useLayoutEffect(() => {
     const unsub = window.pwrsnapApi?.onSelectorMode((payload) => {
+      // The companion can disappear between shows. A reused overlay
+      // must never hit-test an old window while the next list is pending.
+      if (payload.screenUrl !== resultScreenUrlRef.current) {
+        windowsRef.current = [];
+        lastMouseRef.current = null;
+        cssToLogicalRef.current = 1;
+        delete document.body.dataset.windowListCount;
+      }
       resultScreenUrlRef.current = payload.screenUrl ?? null;
       setMode(payload.mode);
       if (decodedScreenUrlRef.current !== payload.screenUrl) {

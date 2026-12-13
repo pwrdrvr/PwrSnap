@@ -1496,6 +1496,18 @@ describe("U5 — multi-window pick set", () => {
     expect(submitRegion.mock.calls[0]?.[0].fullWindow).toBe(true);
   });
 
+  test("a new show cannot hit-test the previous companion snapshot while enumeration is unavailable", async () => {
+    await mountScene({ mode: "window", screenUrl: "pwrsnap-screen://r/first" });
+    const { x, y } = centerOf(WIN);
+    await mouseMove(x, y);
+    expect(document.body.dataset.snap).toBe("window");
+    await emitMode({ mode: "auto", screenUrl: "pwrsnap-screen://r/second" });
+    await mouseMove(x, y);
+    expect(document.body.dataset.snap).toBe("display");
+    await keyDown("Enter");
+    expect(submitRegion.mock.calls[0]?.[0].snappedWindowId).toBeUndefined();
+  });
+
   test("a new mode signal resets the frame, not just the pick set", async () => {
     // Main can end a session with no renderer commit/cancel and re-show
     // the same pre-warmed window; on Windows/Linux the panel is never

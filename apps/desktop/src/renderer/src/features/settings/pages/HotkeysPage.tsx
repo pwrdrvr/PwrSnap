@@ -423,7 +423,7 @@ export function HotkeysPage(): ReactElement {
           <h1 className="pss__main-title">{settingsPageName("hotkeys")}</h1>
           <p className="pss__main-sub">
             {platform === "linux"
-              ? "On Wayland, use Window to choose a single window in the system picker."
+              ? "On Wayland, Window opens the system picker by default."
               : "Quick Capture picks a region, window, or full screen based on the cursor."}{" "}
             Click any chord below to rebind. Press Escape mid-record to cancel.
           </p>
@@ -473,7 +473,7 @@ export function HotkeysPage(): ReactElement {
         <Row
           label="Quick Capture"
           sub={platform === "linux"
-            ? "Select a region or a screen. On X11, you can also snap to windows."
+            ? "Select a region or screen. Snap to windows on X11 or enable GNOME Window Picker from the tray on GNOME 50 with one display."
             : "The smart trigger. Picks region, window, or full-screen based on the cursor."}
         >
           {hotkeyControl("quickCapture", hk?.quickCapture ?? "")}

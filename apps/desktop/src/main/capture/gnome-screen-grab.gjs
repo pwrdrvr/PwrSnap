@@ -19,8 +19,12 @@ function layout() {
 }
 
 function getNode(session, connector) {
-  const [stream] = call(cast, session, cast + ".Session", "RecordMonitor",
-    new GLib.Variant("(sa{sv})", [connector, { "cursor-mode": new GLib.Variant("u", 0) }]));
+  const properties = { "cursor-mode": new GLib.Variant("u", 0) };
+  const [stream] = connector === null
+    ? call(cast, session, cast + ".Session", "RecordWindow", new GLib.Variant("(a{sv})",
+        [{ ...properties, "window-id": new GLib.Variant("t", Number(ARGV[1])) }]))
+    : call(cast, session, cast + ".Session", "RecordMonitor",
+        new GLib.Variant("(sa{sv})", [connector, properties]));
   const loop = GLib.MainLoop.new(null, false);
   let node;
   const subscription = bus.signal_subscribe(
@@ -41,10 +45,17 @@ function getNode(session, connector) {
   }
 }
 
-function frame(node) {
+// RecordWindow on GNOME 50 supplies a monitor-sized canvas. The
+// window buffer (including decoration insets) starts at the origin.
+// Negotiate the expected canvas before cropping; never emit its padding.
+function frame(node, crop) {
+  const conversion = crop === null ? "video/x-raw,format=RGB" :
+    "video/x-raw,format=RGBA,width=" + crop.canvasWidth + ",height=" + crop.canvasHeight +
+    " ! videocrop left=" + crop.left + " top=" + crop.top + " right=-1 bottom=-1" +
+    " ! video/x-raw,width=" + crop.width + ",height=" + crop.height;
   const pipeline = Gst.parse_launch(
     "pipewiresrc path=" + node + " num-buffers=1 ! videoconvert ! " +
-    "video/x-raw,format=RGB ! pngenc compression-level=1 ! fdsink fd=1 sync=false"
+    conversion + " ! pngenc compression-level=1 ! fdsink fd=1 sync=false"
   );
   try {
     pipeline.set_state(Gst.State.PLAYING);
@@ -85,11 +96,16 @@ function chooseConnector(monitors, expected, target) {
 
 Gst.init(null);
 const [serial, , monitors] = layout();
-const connector = chooseConnector(monitors, JSON.parse(ARGV[0]), Number(ARGV[1]));
+const connector = ARGV[0] === "window" ? null : chooseConnector(monitors, JSON.parse(ARGV[0]), Number(ARGV[1]));
+const crop = connector === null ? JSON.parse(ARGV[2]) : null;
+if (connector === null && (monitors.length !== 1 || monitors[0][5].length !== 1 ||
+    Math.abs(monitors[0][2] - crop.scaleFactor) > 0.001 ||
+    ![crop.left, crop.top, crop.width, crop.height, crop.canvasWidth, crop.canvasHeight]
+      .every(n => Number.isSafeInteger(n) && n >= 0))) throw new Error("Invalid window layout");
 const [session] = call(cast, "/org/gnome/Mutter/ScreenCast", cast, "CreateSession",
   new GLib.Variant("(a{sv})", [{}]));
 try {
-  frame(getNode(session, connector));
+  frame(getNode(session, connector), crop);
   if (layout()[0] !== serial) throw new Error("Display layout changed");
 } finally {
   call(cast, session, cast + ".Session", "Stop");

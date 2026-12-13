@@ -37,6 +37,7 @@ import { createCaptureInvocation, type QuickCaptureAction } from "@pwrsnap/share
 const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
   selectorBusy: false,
+  companion: vi.fn(),
   pickWaylandScreenshot: vi.fn(),
   warning: vi.fn(),
   confirmWaylandScreenshot: vi.fn(),
@@ -115,6 +116,7 @@ vi.mock("../../capture/screen-permission-gate", () => ({
   guardScreenCapture: async () => null
 }));
 
+vi.mock("../../capture/gnome-companion", () => ({ hasGnomeCompanion: mocks.companion }));
 vi.mock("../../capture/wayland-screenshot", () => ({
   pickWaylandScreenshot: mocks.pickWaylandScreenshot
 }));
@@ -248,6 +250,7 @@ async function interactive(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.companion.mockResolvedValue(false);
   mocks.getRecordingState.mockReturnValue({ phase: "idle" });
   mocks.isRecordingActive.mockReturnValue(false);
   mocks.readDesktopSettings.mockResolvedValue(settingsWith("snap"));
@@ -411,6 +414,23 @@ test.each(["ipc", "rpc"] as const)("X11 window enumeration failure explains the 
 });
 
 describe("Wayland window picker", () => {
+  test.each([
+    { displays: 1, active: true, reason: "cancelled", portal: false },
+    { displays: 1, active: true, reason: "window_unavailable", portal: true },
+    { displays: 1, active: false, reason: "cancelled", portal: true },
+    { displays: 2, active: true, reason: "cancelled", portal: true }
+  ])("companion routing follows display and picker availability %o", async ({ displays, active, reason, portal }) => {
+    setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+    mocks.getAllDisplays.mockReturnValue(Array.from({length: displays}, (_, id) => ({ id })));
+    mocks.companion.mockResolvedValue(active);
+    mocks.pickRegion.mockResolvedValue({ ok: false, reason });
+    mocks.pickWaylandScreenshot.mockResolvedValue(null);
+    await interactive("window");
+    expect(mocks.pickRegion).toHaveBeenCalledTimes(active && displays === 1 ? 1 : 0);
+    expect(mocks.pickWaylandScreenshot).toHaveBeenCalledTimes(portal ? 1 : 0);
+    expect(mocks.warning).not.toHaveBeenCalled();
+  });
+
   test("the portal cannot open over another entry point's selector", async () => {
     setSession("linux", { XDG_SESSION_TYPE: "wayland" });
     mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);

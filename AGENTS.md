@@ -48,11 +48,18 @@
   any other persisted state: captures dir, cache dir, settings.json, secrets.
   Suggesting "blow it away" is a non-starter.
 - **Reserve local CPU for substantial workloads.** When PwrAgent CPU
-  Reservations are available, obtain a grant before starting a full test
-  suite, heavy build, or similar local workload. Match the reserved units to
-  the job's worker limit and release the grant when the job exits. See
-  [CPU reservations for local workloads](docs/agents/toolchain.md#cpu-reservations-for-local-workloads)
-  for the checkout steps and fallback.
+  Reservations are available, reserve `4` CPUs (`min(4, capacity)`) for
+  focused tests/lint/typecheck/Rust checks, `min(8, max(1, capacity - 2))`
+  CPUs (`8` on an 18-core host — never `16 of 18`) for heavy workspace work
+  (`pnpm build`, `pnpm build:native`, full `pnpm test`, full `pnpm lint`,
+  `pnpm test:desktop-e2e`), and full `sharing.capacity` only for timed
+  benchmarks. Match parallelism caps (`--maxWorkers`, `OXLINT_THREADS`,
+  `GOMAXPROCS`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `RAYON_NUM_THREADS`,
+  `TOKIO_WORKER_THREADS`) to the grant, release on exit, and fall back to
+  `4` CPUs locally outside CI when checkout tools are unavailable (repo
+  entrypoints enforce `<pwragentRoot>/runtime/machine-cpu-budgets/*.json`
+  automatically). See
+  [CPU reservations for local workloads](docs/agents/toolchain.md#cpu-reservations-for-local-workloads).
 - **CI and E2E environments.** Reproduce the Linux GHA Desktop E2E job with
   `pnpm test:desktop-e2e:docker`; the macOS GHA job runs with
   `PWRSNAP_E2E_DISABLE_GPU=1`, which a plain local run does not set; macOS

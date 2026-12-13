@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { resolve, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isCliEntrypoint } from "./lib/cli-entrypoint.mjs";
+import { buildBudgetThreadEnv, resolveLocalCpuBudget } from "./local-cpu-budget.mjs";
 import { attributeLinkedFunctions, buildLinkedChunks, linkedBudgetCandidates } from "./lib/renderer-bytecode-attribution.mjs";
 import { compilerRuntime, measureBytecode, optimizationLimit } from "./lib/renderer-bytecode-compiler.mjs";
 
@@ -213,8 +214,17 @@ async function checkBytecode() {
   console.log(`Renderer bytecode budget passed: ${records.length} per-module and ${linked.reduce((count, result) => count + result.records.length, 0)} linked function measurements`);
 }
 
+export function applyLocalCpuBudgetEnv(env = process.env, root = repoRoot) {
+  const localBudget = resolveLocalCpuBudget({ cwd: root, env });
+  if (!localBudget) return undefined;
+  const overrides = buildBudgetThreadEnv(localBudget.units, env);
+  Object.assign(env, overrides);
+  return { localBudget, overrides };
+}
+
 if (isCliEntrypoint(import.meta.url)) {
   try {
+    applyLocalCpuBudgetEnv();
     await checkBytecode();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

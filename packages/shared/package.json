@@ -20,7 +20,7 @@
     "./release-notes": "./src/release-notes.ts"
   },
   "scripts": {
-    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit -p tsconfig.json",
+    "typecheck": "node ../../scripts/typecheck.mjs --package",
     "typecheck:legacy": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

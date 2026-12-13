@@ -37,17 +37,23 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildBudgetThreadEnv, resolveLocalCpuBudget } from "../../../scripts/local-cpu-budget.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const desktopRoot = resolve(__dirname, "..");
+const repositoryRoot = resolve(desktopRoot, "../..");
+const localBudget = resolveLocalCpuBudget({ cwd: repositoryRoot });
+const childEnv = localBudget
+  ? { ...process.env, ...buildBudgetThreadEnv(localBudget.units, process.env) }
+  : process.env;
 // Development and install builds use the host architecture. Release staging
 // opts into both macOS architectures, matching the other native helpers.
 if (!process.argv.includes("--platform-helpers-only")) {
   execFileSync(process.execPath, [
     join(__dirname, "build-mcp.mjs"),
     ...(process.env.PWRSNAP_NATIVE_UNIVERSAL === "1" ? [] : ["--host"])
-  ], { stdio: "inherit" });
+  ], { stdio: "inherit", env: childEnv });
 }
 const nativeRoot = join(desktopRoot, "native");
 const buildRoot = join(desktopRoot, "build", "native");
@@ -69,7 +75,7 @@ if (process.env.PWRSNAP_PREBUILT_APPLE_CAPTION !== "1") {
     join(__dirname, "build-apple-caption.mjs"),
     "--if-supported",
     ...(process.env.PWRSNAP_NATIVE_UNIVERSAL === "1" ? ["--universal"] : [])
-  ], { stdio: "inherit" });
+  ], { stdio: "inherit", env: childEnv });
 }
 
 const targets = [

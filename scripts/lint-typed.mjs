@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseSync } from "oxc-parser";
 import { isCliEntrypoint } from "./lib/cli-entrypoint.mjs";
+import { resolveLocalCpuBudget, splitTypedLintBudget } from "./local-cpu-budget.mjs";
+import { runOxlint } from "./oxlint.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 export function typedLintFiles(directory = root) {
@@ -40,6 +41,20 @@ export function typedSuppressionLines(filename, source) {
   }).map(({ start }) => source.slice(0, start).split("\n").length);
 }
 
+export function runTypedLint(args = [], options = {}) {
+  const baseEnv = options.env ?? process.env;
+  const localBudget = resolveLocalCpuBudget({ cwd: root, env: baseEnv });
+  const split = localBudget ? splitTypedLintBudget(localBudget.units) : undefined;
+  return runOxlint("oxlint.typed.json", typedLintPaths(), {
+    ...options,
+    extraArgs: args,
+    ...(split ? {
+      defaultThreads: split.oxlintThreads,
+      env: { ...baseEnv, GOMAXPROCS: baseEnv.GOMAXPROCS || String(split.goMaxProcs) },
+    } : { env: baseEnv }),
+  });
+}
+
 if (isCliEntrypoint(import.meta.url)) {
   const files = typedLintFiles();
   const failures = files.flatMap((file) => typedSuppressionLines(file, readFileSync(resolve(root, file), "utf8"))
@@ -48,10 +63,6 @@ if (isCliEntrypoint(import.meta.url)) {
     console.error(failures.join("\n"));
     process.exitCode = 1;
   } else {
-    const result = spawnSync(process.execPath,
-      [resolve(root, "node_modules/oxlint/bin/oxlint"), "--config", "oxlint.typed.json", ...typedLintPaths()],
-      { cwd: root, stdio: "inherit" });
-    if (result.error) throw result.error;
-    process.exitCode = result.status ?? 1;
+    process.exitCode = runTypedLint(process.argv.slice(2));
   }
 }

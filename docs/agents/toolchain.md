@@ -5,25 +5,97 @@ read this guide.
 
 ## CPU reservations for local workloads
 
-Use PwrAgent CPU Reservations for substantial local workloads such as full
-test suites and heavy builds, or when the operator explicitly requests a
-reservation. Routine work such as Git inspection, small checks, and normal
-dev launches can start directly.
+Use PwrAgent CPU Reservations for substantial local workloads such as test
+suites, lint/typecheck passes, builds, and benchmarks, or when the operator
+explicitly requests a reservation. Routine work such as Git inspection,
+small checks, and normal dev launches can start directly.
+
+### Budget tiers
+
+Discover this machine's CPU pool with `resource_checkout_discover` and read
+`sharing.capacity`:
+
+- **Focused work (`4` CPUs, i.e. `min(4, capacity)`):** single-project or
+  single-file Vitest runs (`pnpm test --project shared --maxWorkers=4`,
+  `pnpm test <file> --maxWorkers=4`), focused lint (`OXLINT_THREADS=4 pnpm lint:syntax`,
+  `OXLINT_THREADS=2 GOMAXPROCS=2 pnpm lint:typed`), `GOMAXPROCS=4 pnpm typecheck`,
+  `pnpm check:renderer-bytecode`, and single-crate Rust checks/tests
+  (`pnpm test:mcp` or `cargo check`/`cargo test` on `crates/pwrsnap-mcp`).
+  Do not inflate a sequential chain of focused commands into a heavy-work
+  checkout; keep the grant at `4` CPUs.
+- **Heavy workspace work (`min(8, max(1, capacity - 2))` CPUs — `8` on an
+  18-core host, never `16 of 18`):** `pnpm build`, `pnpm build:native`, full
+  multi-project `pnpm test`, full `pnpm lint`, `pnpm test:desktop-e2e`, and
+  cold Rust release builds. Capping heavy work at `8` CPUs avoids starving
+  concurrent threads, linkers, and the OS on a shared workstation.
+- **Timed benchmarks (full `sharing.capacity`, exclusive/uncontested):**
+  reserve the full discovered `sharing.capacity` only when running isolated
+  timed benchmarks (such as `pnpm check:benchmark`) that require an otherwise
+  idle host, and never cap the measured process.
+- **Local fallback (`4` CPUs, capped to host logical CPUs):** when
+  `resource_checkout_*` tools are unavailable or no active grant matches
+  outside CI, keep local worker/thread caps at `4` CPUs and run expensive
+  commands sequentially.
+
+### Parallelism flags and environment variables
+
+Match command parallelism to the granted CPU budget:
+
+- **Vitest / Node / bundlers:** pass `--maxWorkers=<N>` (or set
+  `VITEST_MAX_WORKERS=<N>`), plus `ROLLDOWN_WORKER_THREADS=<N>` and
+  `UV_THREADPOOL_SIZE=<min(4, N)>`.
+- **Oxlint and native TypeScript 7 (`tsgo`):** set `OXLINT_THREADS=<N>` for
+  `pnpm lint:syntax`. For `pnpm lint:typed`, split the budget between
+  `OXLINT_THREADS` and `GOMAXPROCS` (e.g. `OXLINT_THREADS=2 GOMAXPROCS=2` on
+  a 4-CPU grant, minimum `1` each on a 1-CPU host). For `pnpm typecheck`,
+  set `GOMAXPROCS=<N>` (and `--checkers <N>` when overriding).
+- **Cargo and Rust (`crates/pwrsnap-mcp`):** set `CARGO_BUILD_JOBS=<N>`,
+  `RUST_TEST_THREADS=<N>`, `RAYON_NUM_THREADS=<N>`, and
+  `TOKIO_WORKER_THREADS=<N>`. Use `RUSTC_WRAPPER=sccache` when `sccache` is
+  available. Leave `codegen-units` and `RUSTFLAGS` untouched so compilation
+  caches and release profiles stay deterministic.
+
+### Automatic local budget enforcement (outside CI)
+
+PwrAgent publishes active local machine-CPU grants under
+`<pwragentRoot>/runtime/machine-cpu-budgets/*.json` (where `<pwragentRoot>`
+is `PWRAGENT_HOME` or `~/.pwragent`). Repository entrypoints (`pnpm test`,
+`pnpm test:watch`, direct `vitest --config vitest.workspace.ts`,
+`pnpm lint:syntax`, `pnpm lint:typed`, `pnpm typecheck`, `pnpm build`,
+`pnpm build:native`, `pnpm test:mcp`, and `pnpm check:renderer-bytecode`)
+read this budget through `scripts/local-cpu-budget.mjs` automatically:
+
+1. Skips capping whenever `CI` is truthy (`CI` set and not `"0"`/`"false"`).
+2. Resolves in order: `PWRAGENT_CPU_BUDGET` → active grant matching
+   `PWRAGENT_THREAD_ID` (and optional `PWRAGENT_BACKEND`), or deepest
+   matching directory when `PWRAGENT_THREAD_ID` is unset (rejecting sibling
+   prefix matches and never inheriting another thread's grant when
+   `PWRAGENT_THREAD_ID` is set) → `4`-CPU local fallback capped to host
+   logical CPUs.
+3. Preserves explicit CLI flags (`--maxWorkers`, `--threads`, `--checkers`,
+   `--singleThreaded`) and caller-provided environment variables.
+
+Still pass explicit flags and env caps when invoking raw `cargo`, `vitest`,
+`oxlint`, or external tools outside these entrypoints.
+
+### Checkout steps
 
 1. Discover this machine's CPU pool with `resource_checkout_discover`. Cap the
-   job's parallel worker count at the pool's `sharing.capacity`. Request that
-   worker count as explicit `units` and give a realistic `expectedDurationMs`.
+   job's parallel worker count at the budget tier above (bounded by
+   `sharing.capacity`), request that worker count as explicit `units`, and
+   give a realistic `expectedDurationMs` (the pool uses `backfill` queuing,
+   so honest short estimates start sooner). Hold one checkout per resource at
+   a time — release first before requesting a larger grant.
 2. In Code Mode, use `resource_checkout_acquire` and start the job once it
    returns a grant. Keep the grant until the process exits, including when
    the command launcher returns a running session. Pass the returned
    `releaseAction` to `resource_checkout_action` in a `finally` block.
 3. Outside Code Mode, call `resource_checkout_action` with `kind: request`
    and an `idempotencyKey`. If queued, call `resource_checkout_wait` with the
-   same resource ID and key plus a continuation, then end the turn. Start
-   the job once granted and release the grant when it exits.
-
-If the checkout tools or local CPU pool are unavailable, use conservative
-worker limits and run expensive commands sequentially.
+   same resource ID and key plus a continuation, then end the turn (never
+   sleep, loop, or poll `resource_checkout_status`). Start the job once
+   granted, extend before `deadlineAt` if needed, and release the grant when
+   it exits (even on failure).
 
 ## Dependencies and tooling
 

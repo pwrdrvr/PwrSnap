@@ -13,14 +13,48 @@
 // which fails any test that makes a real outbound HTTP request. See that file
 // for the rationale and for how to fix a failure.
 
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import {
+  buildBudgetThreadEnv,
+  hasCliFlag,
+  resolveLocalCpuBudget,
+} from "./scripts/local-cpu-budget.mjs";
+
+const REPOSITORY_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const LOCAL_CPU_BUDGET = resolveLocalCpuBudget({ cwd: REPOSITORY_ROOT });
+const BUDGET_THREAD_ENV = LOCAL_CPU_BUDGET
+  ? buildBudgetThreadEnv(LOCAL_CPU_BUDGET.units, process.env)
+  : {};
+if (LOCAL_CPU_BUDGET && !process.env.GOMAXPROCS) {
+  // Keep globalSetup and direct Vitest invocations within the thread's CPU checkout.
+  process.env.GOMAXPROCS = String(LOCAL_CPU_BUDGET.units);
+}
+const DEFAULT_MAX_WORKERS =
+  LOCAL_CPU_BUDGET
+  && !process.env.VITEST_MAX_WORKERS
+  && !hasCliFlag(process.argv.slice(2), [
+    "--maxWorkers",
+    "--max-workers",
+    "--fileParallelism",
+    "--file-parallelism",
+    "--no-file-parallelism",
+  ])
+    ? LOCAL_CPU_BUDGET.units
+    : undefined;
+const PROJECT_BUDGET_ENV = Object.keys(BUDGET_THREAD_ENV).length > 0
+  ? { env: BUDGET_THREAD_ENV }
+  : {};
 
 export default defineConfig({
   test: {
+    ...(DEFAULT_MAX_WORKERS !== undefined ? { maxWorkers: DEFAULT_MAX_WORKERS } : {}),
     projects: [
       {
         test: {
           name: "shared",
+          ...PROJECT_BUDGET_ENV,
           globals: true,
           environment: "node",
           include: ["packages/shared/src/**/__tests__/**/*.test.ts"],
@@ -30,6 +64,7 @@ export default defineConfig({
       {
         test: {
           name: "desktop-main",
+          ...PROJECT_BUDGET_ENV,
           globals: true,
           environment: "node",
           // Transform the real discovery engine so its Node imports use the
@@ -53,6 +88,7 @@ export default defineConfig({
       {
         test: {
           name: "desktop-renderer",
+          ...PROJECT_BUDGET_ENV,
           runner: "apps/desktop/src/test-setup/act-warning-runner.ts",
           globals: true,
           environment: "jsdom",

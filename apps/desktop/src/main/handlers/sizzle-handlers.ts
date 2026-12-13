@@ -31,6 +31,7 @@ import { bus, type CommandContext, type CommandDispatchOptions } from "../comman
 import { getMainLogger } from "../log";
 import {
   completeSizzleCloseRequest,
+  isSizzleClosedForUpdate,
   markSizzleCloseRendererReady
 } from "../sizzle/sizzle-close-barrier";
 import {
@@ -458,6 +459,9 @@ export function registerSizzleHandlers(
           message: cause instanceof Error ? cause.message : String(cause)
         });
       }
+    }
+    if (isSizzleClosedForUpdate()) {
+      return err({ kind: "validation", code: "update_in_progress", message: "PwrSnap is installing an update." });
     }
     const existing = findSizzleWindow();
     const placementSource: NonNullable<Parameters<typeof createSizzleWindow>[1]> = {};

@@ -41,6 +41,7 @@ jobs:
     outputs:
       commit: ${{ steps.source.outputs.commit }}
       has-apple-caption: ${{ steps.source.outputs.has-apple-caption }}
+      has-linux-packaging: ${{ steps.source.outputs.has-linux-packaging }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
@@ -57,6 +58,16 @@ jobs:
             echo "has-apple-caption=true" >> "$GITHUB_OUTPUT"
           else
             echo "has-apple-caption=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The sparse checkout omits desktop/scripts. Probe the resolved tree.
+          linux_script="$(git ls-tree --name-only "$commit" -- apps/desktop/scripts/package-linux.mjs)"
+          if [ -n "$linux_script" ]; then
+            echo "has-linux-packaging=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "has-linux-packaging=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Linux packaging is missing from the release commit." >&2
+            exit 1
           fi
 
   apple-caption:
@@ -416,6 +427,7 @@ jobs:
         run: rm -rf -- release-signing
 
   linux-build:
+    if: needs.release-source.outputs.has-linux-packaging == 'true'
     needs: [prepare, release-source]
     uses: ./.github/workflows/linux-packaging.yml
     with:
@@ -744,9 +756,20 @@ jobs:
     name: Create release and publish platform assets
     # PR signing smoke runs stop at the signed workflow artifact. Only tag or
     # explicit release dispatch events may create a GitHub Release.
-    if: ${{ github.event_name != 'pull_request' }}
+    if: >-
+      ${{
+        !cancelled() && github.event_name != 'pull_request' &&
+        needs.release-source.result == 'success' &&
+        needs.sign.result == 'success' && needs.windows-sign.result == 'success' &&
+        (
+          (needs.release-source.outputs.has-linux-packaging == 'true' && needs.linux-build.result == 'success') ||
+          (github.event_name == 'workflow_dispatch' &&
+           needs.release-source.outputs.has-linux-packaging == 'false' && needs.linux-build.result == 'skipped')
+        )
+      }}
     runs-on: ubuntu-24.04
     needs:
+      - release-source
       - linux-build
       - sign
       - windows-sign
@@ -758,7 +781,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.release-source.outputs.commit }}
           persist-credentials: false
 
       # A manual run can publish an older tag that predates the verifier.
@@ -786,6 +809,7 @@ jobs:
           path: windows-dist
 
       - name: Download Linux packages
+        if: needs.release-source.outputs.has-linux-packaging == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: desktop-release-linux-*
@@ -793,6 +817,7 @@ jobs:
           merge-multiple: true
 
       - name: Verify both Linux distributions before creating the draft
+        if: needs.release-source.outputs.has-linux-packaging == 'true'
         run: |
           version=$(node -p "require('./apps/desktop/package.json').version")
           node apps/desktop/scripts/linux-release-artifacts.mjs linux-dist "$version"
@@ -802,6 +827,7 @@ jobs:
 
       - name: Create release and publish all platform assets
         env:
+          HAS_LINUX_PACKAGING: ${{ needs.release-source.outputs.has-linux-packaging }}
           GH_TOKEN: ${{ secrets.RELEASES_PAT || github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
@@ -854,7 +880,10 @@ jobs:
             fi
           done
 
-          linux_assets=(linux-dist/*)
+          linux_assets=()
+          if [ "$HAS_LINUX_PACKAGING" = true ]; then
+            linux_assets=(linux-dist/*)
+          fi
           gh release create "$RELEASE_TAG" \
             --repo pwrdrvr/PwrSnap \
             --verify-tag \
@@ -877,6 +906,7 @@ jobs:
   distribution-audit-after:
     name: Inspect Winget and Homebrew after publication
     needs: publish-release-assets
+    if: ${{ !cancelled() && needs.publish-release-assets.result == 'success' }}
     uses: ./.github/workflows/distribution-audit.yml
     with:
       stage: after-publication

@@ -284,8 +284,8 @@ The release workflow separates preparation, signing, and publication:
    packages, install the DEB and launch it under Xvfb as a regular user.
    The same workflow runs on packaging PRs and by manual dispatch without
    signing credentials. For a local build use `pnpm --filter @pwrsnap/desktop
-   package:linux` with Rust, rpm, rpm2cpio, cpio, desktop-file-utils
-   and gzip installed. Run `node apps/desktop/scripts/verify-linux-packages.mjs
+   package:linux` with Rust, rpm, rpm2cpio, cpio, libarchive-tools (bsdtar),
+   desktop-file-utils and gzip installed. Run `node apps/desktop/scripts/verify-linux-packages.mjs
    apps/desktop/release-stage/dist VERSION` with the desktop version.
 4. **`windows-prepare`** builds a hoisted, self-contained Windows stage without
    signing credentials. It archives the stage and records its SHA-256.
@@ -297,7 +297,9 @@ The release workflow separates preparation, signing, and publication:
    check out source or install dependencies. See
    [desktop-windows-signing.md](desktop-windows-signing.md).
 6. **`publish-release-assets`** depends on successful Linux, macOS, and Windows
-   jobs. Only this job creates the GitHub Pre-release, with changelog notes,
+   jobs. Manual retries of tags that predate Linux packaging skip the Linux
+   job and publish only the macOS and Windows assets. Only this job creates
+   the GitHub Pre-release, with changelog notes,
    macOS DMG/ZIP/updater metadata, the stable `PwrSnap.dmg` alias, the signed
    Windows installer/updater metadata, the stable `PwrSnap.Setup.exe` alias,
    all 20 Linux assets and checksums. Before drafting, recompute each Linux

@@ -42,7 +42,7 @@ jobs:
       - name: Install native tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm rpm2cpio cpio desktop-file-utils sqlite3 xvfb xauth xdotool dbus-x11 gstreamer1.0-tools
+          sudo apt-get install -y rpm rpm2cpio cpio libarchive-tools desktop-file-utils sqlite3 xvfb xauth xdotool dbus-x11 gstreamer1.0-tools
       - uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         with:
           node-version: "^24.22.0"

@@ -22,7 +22,9 @@ import { app, autoUpdater as electronNativeUpdater, BaseWindow } from "electron"
 import { waitForUpdateCheckSlot } from "./update-check-wait";
 import { onWindowCloseCancelled } from "./window-close-cancellation";
 import electronUpdater from "electron-updater";
-import { createLinuxUpdater, linuxFormat, linuxUpdateAssets } from "./linux-updates";
+import { installLinuxPackage, LinuxAuthorizationDismissed, linuxFormat, linuxUpdateAssets } from "./linux-updates";
+import { prepareSizzleForUpdate } from "./sizzle/sizzle-close-barrier";
+import { retryQuitAfterDispatch } from "./quit-retry";
 import type {
   AppUpdateCancelResult,
   AppUpdateCheckResult,
@@ -54,12 +56,11 @@ import {
 } from "./update-release-state";
 export { APP_UPDATE_CHECK_INTERVAL_MS, APP_UPDATE_FIRST_CHECK_DELAY_MS } from "./update-release-state";
 
-let linuxUpdater: typeof electronUpdater.autoUpdater | undefined;
 function packagedLinux(): boolean {
   return process.platform === "linux" && app.isPackaged === true;
 }
 
-function portableUpdateNotice(): AppUpdateCheckResult | undefined {
+function portableUpdateNotice(): Extract<AppUpdateCheckResult, { status: "skipped" }> | undefined {
   if (!packagedLinux() || linuxFormat()) return undefined;
   return {
     status: "skipped",
@@ -76,10 +77,6 @@ function portableUpdateNotice(): AppUpdateCheckResult | undefined {
 // only partial-mocks `electron`. Looking it up per-call instead
 // keeps the import side-effect-free.
 function autoUpdater(): typeof electronUpdater.autoUpdater {
-  if (packagedLinux()) {
-    const format = linuxFormat();
-    if (format) return linuxUpdater ??= createLinuxUpdater(format);
-  }
   return electronUpdater.autoUpdater;
 }
 
@@ -205,7 +202,7 @@ let periodicUpdateCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let updaterGeneration = 0;
 let updateCheckInFlight: Promise<AppUpdateCheckResult> | undefined;
 let updateCheckSelectionInFlight: UpdateSelectionKey | undefined;
-type HeldDownload = { selection: UpdateSelectionKey; version: string; downgrade?: true };
+type HeldDownload = { selection: UpdateSelectionKey; version: string; downgrade?: true; linuxFile?: string };
 let heldDownloadedUpdate: HeldDownload | undefined;
 /**
  * A newer release is downloading over an update that was already downloaded.
@@ -1000,6 +997,9 @@ export async function checkForAppUpdatesNow(
     setUpdateStatus(manual);
     return manual;
   }
+  if (packagedLinux() && installRequest?.phase === "installing") {
+    return { status: "skipped", reason: "PwrSnap is installing an update." };
+  }
   const requestedSelection = updateSelectionKey(selection);
   return waitForUpdateCheckSlot(
     requestedSelection,
@@ -1177,6 +1177,11 @@ function startAppUpdateCheck(
           updateTrain: selection.train
         });
         return result;
+      }
+      // A check started before Restart can finish discovery while Polkit
+      // is waiting. Do not evict the package from the single download cache.
+      if (packagedLinux() && installRequest?.phase === "installing") {
+        return { status: "skipped", reason: "PwrSnap is installing an update." };
       }
       if (isDowngrade) {
         allowAutoUpdaterDowngrade(selectedVersion);
@@ -1976,7 +1981,18 @@ async function readAppUpdateReleaseForSelection(
   return releaseForSelection(selectAppUpdateReleases(releases), selection);
 }
 
+function unavailableReleaseVersions(message: string): AppUpdateReleaseVersions {
+  const unavailable = { unavailableReason: message };
+  return {
+    fetchedAt: Date.now(),
+    stable: { latest: unavailable, prerelease: unavailable },
+    beta: { latest: unavailable, prerelease: unavailable }
+  };
+}
+
 export async function readAppUpdateReleaseVersions(): Promise<AppUpdateReleaseVersions> {
+  const manual = portableUpdateNotice();
+  if (manual) return { ...unavailableReleaseVersions(manual.reason), manualUpdateReason: manual.reason };
   try {
     const releases = await readGitHubReleases();
     const selected = selectAppUpdateReleases(releases);
@@ -2003,12 +2019,7 @@ export async function readAppUpdateReleaseVersions(): Promise<AppUpdateReleaseVe
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const unavailable = { unavailableReason: message };
-    return {
-      fetchedAt: Date.now(),
-      stable: { latest: unavailable, prerelease: unavailable },
-      beta: { latest: unavailable, prerelease: unavailable }
-    };
+    return unavailableReleaseVersions(message);
   }
 }
 
@@ -2237,8 +2248,7 @@ async function performAppUpdateInstall(
       throw new Error("The downloaded update changed before installation. Please try again.");
     }
     log.info("installing downloaded update", { version });
-    await installWithQuitFlush((onInstallFailed) => {
-      if (request.phase !== "preparing") return;
+    const assertPayload = (): void => {
       assertOwner();
       // The hook can wait while Settings changes selection or a new payload
       // replaces this one. The native updater installs its current payload,
@@ -2246,6 +2256,41 @@ async function performAppUpdateInstall(
       if (heldDownloadedUpdate !== payload || currentUpdateSelectionKey() !== payload.selection) {
         throw new Error("The selected update changed before installation. Please try again.");
       }
+    };
+    if (packagedLinux()) {
+      // BaseUpdater.quitAndInstall is synchronous and latches before Electron
+      // can cancel quit. Use its SHA512-verified download, then quit normally
+      // so diagnostics and recording get their full budget after Polkit.
+      const format = linuxFormat();
+      if (!format || !payload.linuxFile) throw new Error("No matching Linux update is ready.");
+      const release = await prepareSizzleForUpdate();
+      try {
+        assertPayload();
+        if (activeDownload) throw new Error("An update download is in progress. Please try again.");
+        request.phase = "installing";
+        const attempt = recordInstallAttempt(version, selection);
+        try {
+          await installLinuxPackage(format, payload.linuxFile);
+        } catch (error) {
+          if (error instanceof LinuxAuthorizationDismissed && attempt) {
+            assertOwner();
+            clearInstallAttempt("authorization dismissed", attempt);
+          }
+          throw error;
+        }
+        await new Promise<void>((resolve) => retryQuitAfterDispatch(resolve));
+        assertOwner();
+        app.relaunch();
+        request.phase = "handed-off";
+      } finally {
+        release();
+      }
+      app.quit();
+      return { status: "restarting" };
+    }
+    await installWithQuitFlush((onInstallFailed) => {
+      if (request.phase !== "preparing") return;
+      assertPayload();
       recordInstallAttempt(version, selection);
       const updater = autoUpdater();
       const failNativeInstall = (error: Error): void => {
@@ -2452,6 +2497,7 @@ export function initAppUpdater(selectionResolver: SelectionResolver): void {
       const next: HeldDownload = {
         selection,
         version: info.version,
+        ...(packagedLinux() ? { linuxFile: info.downloadedFile } : {}),
         ...(isDowngrade ? ({ downgrade: true } as const) : {})
       };
       if (supersedingDownload !== undefined && process.platform === "darwin") {

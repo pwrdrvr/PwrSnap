@@ -1,25 +1,9 @@
+import { EventEmitter } from "node:events";
 import { expect, test, vi } from "vitest";
-import { createLinuxUpdater, installLinuxPackage, linuxFormat, linuxUpdateAssets } from "../linux-updates";
+import { installLinuxPackage, linuxUpdateAssets } from "../linux-updates";
 
 const spawn = vi.hoisted(() => vi.fn());
-vi.mock("node:child_process", () => ({ spawnSync: spawn }));
-const backend = vi.hoisted(() => {
-  const relaunch = vi.fn();
-  class FakeUpdater {
-    app = { relaunch };
-    downloadedUpdateHelper = { file: "" };
-    doInstall(_options: {isForceRunAfter: boolean}): boolean {
-      throw new Error("Expected native install override");
-    }
-  }
-  return {
-    relaunch, autoUpdater: new FakeUpdater(),
-    DebUpdater: class extends FakeUpdater {},
-    RpmUpdater: class extends FakeUpdater {},
-    PacmanUpdater: class extends FakeUpdater {}
-  };
-});
-vi.mock("electron-updater", () => ({default: backend}));
+vi.mock("node:child_process", () => ({ spawn }));
 
 for (const format of ["deb", "rpm", "pacman"] as const) {
   test(`${format} selects only the release tag and native CPU`, () => {
@@ -35,39 +19,26 @@ for (const format of ["deb", "rpm", "pacman"] as const) {
     }
   });
 
-  test(`${format} relaunches only after package manager success`, () => {
-    const Native = { deb: backend.DebUpdater, rpm: backend.RpmUpdater, pacman: backend.PacmanUpdater }[format];
-    backend.autoUpdater = new Native();
-    expect(linuxFormat()).toBe(format);
-    const updater = createLinuxUpdater(format);
-    if (!(updater instanceof Native)) throw new Error("Wrong native download backend");
-    const fake = updater as unknown as InstanceType<typeof Native>;
-    fake.downloadedUpdateHelper.file = "/tmp/update." + format;
-    backend.relaunch.mockClear();
-    spawn.mockReturnValue({status: 126, stderr: ""});
-    expect(() => fake.doInstall({isForceRunAfter: true})).toThrow(/dismissed/);
-    expect(backend.relaunch).not.toHaveBeenCalled();
-    spawn.mockReturnValue({status: 0, stderr: ""});
-    expect(fake.doInstall({isForceRunAfter: true})).toBe(true);
-    expect(backend.relaunch).toHaveBeenCalledTimes(1);
-  });
-
-  test(`${format} authorizes only the verified file and fails closed`, () => {
+  test(`${format} authorizes only the verified file and waits for the package manager`, async () => {
     const path = `/home/Name's Files/package.${format}`;
     spawn.mockClear();
     for (const invalid of [undefined, "relative." + format, path + ".tmp"]) {
-      expect(() => installLinuxPackage(format, invalid)).toThrow();
+      await expect(installLinuxPackage(format, invalid)).rejects.toThrow();
     }
     expect(spawn).not.toHaveBeenCalled();
-    for (const status of [126, 127, 1, null, 0]) {
-      spawn.mockReturnValue({status, stderr: ""});
-      const run = () => installLinuxPackage(format, path);
-      if (status === 0) run();
-      else expect(run).toThrow();
+    for (const status of [126, 127, 1, null, 0, "error"]) {
+      const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+      spawn.mockReturnValueOnce(child);
+      const result = installLinuxPackage(format, path);
       const manager = { deb: "apt-get", rpm: "rpm", pacman: "pacman" }[format];
       expect(spawn).toHaveBeenLastCalledWith("/usr/bin/pkexec",
         expect.arrayContaining(["/usr/bin/" + manager, path]), expect.objectContaining({shell: false}));
+      if (status === "error") child.emit("error", new Error("spawn failed"));
+      else child.emit("close", status);
+      if (status === 0) await expect(result).resolves.toBeUndefined();
+      else if (status === 126) await expect(result).rejects.toThrow(/dismissed/);
+      else await expect(result).rejects.toThrow(/failed/i);
     }
-    expect(spawn).toHaveBeenCalledTimes(5);
+    expect(spawn).toHaveBeenCalledTimes(6);
   });
 }

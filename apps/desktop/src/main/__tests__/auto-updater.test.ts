@@ -350,11 +350,22 @@ describe("auto updater selection", () => {
     vi.spyOn(linux, "linuxFormat").mockReturnValue(undefined);
     const updater = await importAutoUpdater();
     updater.initAppUpdater(() => mocks.resolveSelection());
+    const readManualReleases = async () => {
+      const releases = await updater.readAppUpdateReleaseVersions();
+      expect(releases.manualUpdateReason).toContain("tar.gz");
+      for (const train of [releases.stable, releases.beta]) {
+        for (const slot of [train.latest, train.prerelease]) {
+          expect(slot.unavailableReason).toContain("tar.gz");
+        }
+      }
+    };
+    await readManualReleases();
     for (const trigger of ["manual", "menu", "periodic", "selection"] as const) {
       expect(await updater.checkForAppUpdatesNow(trigger)).toMatchObject({
         status: "skipped", reason: expect.stringContaining("tar.gz")
       });
     }
+    await readManualReleases();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
   });

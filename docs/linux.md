@@ -29,9 +29,11 @@ Install with `sudo apt install ./PwrSnap-linux-x64.deb`,
 `sudo pacman -U ./PwrSnap-linux-x64.pacman`. Launch PwrSnap from the
 applications menu or run `pwrsnap` as your desktop user. Native installs
 check the selected release track using `latest-linux.yml` (AMD64) or
-`latest-linux-arm64.yml` (ARM64). Restart authorizes installation through
-Polkit using apt-get, rpm or pacman. A graphical authentication agent is
-required. If dependencies change, use your distribution's installer.
+`latest-linux-arm64.yml` (ARM64). Restart closes Sizzle after you save
+or discard edits, then asks Polkit to authorize apt-get, rpm or pacman.
+A graphical authentication agent is required. Canceling the close or
+dismissing authorization leaves the download ready for another Restart.
+If dependencies change, use your distribution's installer.
 
 For portable use, extract the tarball into a new directory and run
 `./pwrsnap` there. Use a system supporting unprivileged user namespaces.

@@ -41,6 +41,28 @@ describe("manual release retries", () => {
     expect(prepare).toMatch(/name: Stage Apple captions helper\n\s+if: needs\.release-source\.outputs\.has-apple-caption == 'true'/);
   });
 
+  test("both native runners provision bsdtar for pacman before packaging", () => {
+    const packages = job(workflow("linux-packaging.yml"), "packages");
+    const install = packages.split("package:linux")[0];
+    expect(install).toMatch(/apt-get install .*\blibarchive-tools\b/);
+  });
+
+  test("publication permits a skipped Linux job only for a manual pre-Linux retry", () => {
+    const build = job(release, "linux-build");
+    const publish = job(release, "publish-release-assets");
+    const supported = "needs.release-source.outputs.has-linux-packaging == 'true'";
+    expect(build).toContain("if: " + supported);
+    expect(build).toContain("ref: ${{ needs.release-source.outputs.commit }}");
+    for (const job of ["release-source", "sign", "windows-sign"]) {
+      expect(publish).toContain(`needs.${job}.result == 'success'`);
+    }
+    expect(publish).toContain(supported + " && needs.linux-build.result == 'success'");
+    expect(publish).toMatch(/github.event_name == 'workflow_dispatch' &&\s+needs.release-source.outputs.has-linux-packaging == 'false' && needs.linux-build.result == 'skipped'/);
+    expect(publish.match(/if: needs.release-source.outputs.has-linux-packaging == 'true'/g)).toHaveLength(2);
+    expect(publish).toContain("HAS_LINUX_PACKAGING: ${{ needs.release-source.outputs.has-linux-packaging }}");
+    expect(publish).toMatch(/linux_assets=\(\)\s+if .*HAS_LINUX_PACKAGING.*true.*\n\s+linux_assets=\(linux-dist\/\*\)/);
+  });
+
   test.skipIf(process.platform === "win32")("the release source probe reads the checked-out tag's actual tree", () => {
     const source = job(release, "release-source");
     const script = source.match(/^        run: \|\n((?:^          .*\n)+)/m)?.[1];
@@ -61,14 +83,29 @@ describe("manual release retries", () => {
       git("commit", "-m", "Add Apple captions");
       git("tag", "-a", "v1.1.0", "-m", "Apple captions");
 
+      mkdirSync(join(cwd, "apps/desktop/scripts"), { recursive: true });
+      writeFileSync(join(cwd, "apps/desktop/scripts/package-linux.mjs"), "// fixture\n");
+      git("add", "apps");
+      git("commit", "-m", "Add Linux packages");
+      git("tag", "v1.2.0");
+      git("sparse-checkout", "set", "apps/desktop/native/apple-caption");
       const output = join(cwd, "output");
-      for (const [tag, hasHelper] of [["v1.0.0", "false"], ["v1.1.0", "true"]]) {
+      const probe = (event) => execFileSync("bash", ["-c", script], {
+        cwd, env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_EVENT_NAME: event },
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      for (const [tag, hasHelper, hasLinux] of [
+        ["v1.0.0", false, false], ["v1.1.0", true, false], ["v1.2.0", true, true]
+      ]) {
         git("checkout", "--detach", `refs/tags/${tag}`);
         writeFileSync(output, "");
-        execFileSync("bash", ["-c", script], { cwd, env: { ...process.env, GITHUB_OUTPUT: output } });
+        probe("workflow_dispatch");
         expect(readFileSync(output, "utf8").trim().split("\n").sort()).toEqual([
-          `commit=${git("rev-parse", `refs/tags/${tag}^{commit}`)}`, `has-apple-caption=${hasHelper}`
+          `commit=${git("rev-parse", `refs/tags/${tag}^{commit}`)}`, `has-apple-caption=${hasHelper}`,
+          `has-linux-packaging=${hasLinux}`
         ]);
+        if (hasLinux) expect(() => probe("push")).not.toThrow();
+        else expect(() => probe("push")).toThrow(/Linux packaging is missing/);
       }
     } finally {
       rmSync(cwd, { recursive: true, force: true });

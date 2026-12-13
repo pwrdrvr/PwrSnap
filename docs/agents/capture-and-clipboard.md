@@ -237,13 +237,13 @@ LIST, and the only authoritative key — `display_id` — is documented as
   finds no selector windows, resolves `destroyed`, and the Record button
   does nothing, silently. Pinned by
   [selector-overlay-fullscreen.test.ts](../../apps/desktop/src/main/capture/__tests__/selector-overlay-fullscreen.test.ts).
-- **⇧-snap-to-window and source-app metadata do not work on Linux at all,
-  X11 included.** `build-native.mjs` builds the `window-list` helper for
-  darwin (Swift) and win32 (C++) only, so `listWindowsSnapshot()` returns
-  an empty list behind one `warn`. That is why no hover highlight follows
-  the pointer over windows there. It is a missing native helper, not a
-  Wayland limitation — though a Wayland-native session has no protocol to
-  enumerate other apps' windows, so any Linux helper would be X11-only.
+- **Window snapping and source-app metadata require a complete stack.**
+  Native X11 sessions can enumerate frames through the host's GJS, GTK 3
+  and Wnck 3 bindings. [x11-window-list.gjs](../../apps/desktop/src/main/capture/x11-window-list.gjs)
+  checks monitor geometry against Electron and converts root pixels to
+  logical coordinates only for a consistent scale. Unknown owners supply
+  no window title. Never use the partial XWayland stack in a Wayland
+  session. It cannot account for native surfaces covering an X11 window.
 - **The refusal must SHOW itself, and the notice hangs off the refusal —
   not off the trigger.** A refusal only the log can see is a dead button,
   which is strictly worse than the broken selector it replaced. The

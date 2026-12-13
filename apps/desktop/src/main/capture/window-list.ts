@@ -1,4 +1,4 @@
-// TypeScript wrapper around the bundled `window-list` Swift helper.
+// Window enumeration for macOS, Windows and native X11.
 //
 // The helper enumerates on-screen windows (across every app) with
 // their bounds in global virtual coords + their app's bundle id. We
@@ -12,7 +12,7 @@
 //      finds the window that owns the captured rect's center and
 //      backfills `captures.source_app_bundle_id` + `source_app_name`.
 //
-// The helper is a tiny native CLI compiled at install time by
+// The macOS and Windows helpers are compiled at install time by
 // `apps/desktop/scripts/build-native.mjs`:
 //   - macOS: a Swift binary `window-list` (full surface — list,
 //     --activate-pid, --capture-window, --extract-app-icon).
@@ -20,7 +20,10 @@
 //     (native/window-list-win/main.cpp) that implements LIST plus
 //     --extract-app-icon. Window capture and activate-pid remain macOS-only.
 //
-// In dev it lives at `<desktopRoot>/build/native/window-list[.exe]`; in
+// X11 runs the embedded x11-window-list.gjs with the host's GJS, GTK
+// and Wnck bindings. It supports enumeration only.
+//
+// In dev the native CLI lives at `<desktopRoot>/build/native/window-list[.exe]`; in
 // a packaged build it's shipped under `Contents/Resources/
 // PwrSnapWindowList` (macOS) / `resources\PwrSnapWindowList.exe`
 // (Windows) via the `extraResources` entry in `electron-builder.yml`.
@@ -31,7 +34,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { performance } from "node:perf_hooks";
-import { app } from "electron";
+import { app, screen } from "electron";
+import { linuxSessionType } from "./linux-session";
+import x11WindowList from "./x11-window-list.gjs?raw";
 import { getMainLogger } from "../log";
 
 const execFileAsync = promisify(execFile);
@@ -278,7 +283,7 @@ export async function activateApp(pid: number): Promise<void> {
  * frontmost-app pid (from NSWorkspace.shared.frontmostApplication on
  * macOS; from GetForegroundWindow's owner on Windows). The pid is
  * `null` when no app is reported as frontmost (brief transition
- * states) or on platforms without a helper (Linux).
+ * states) or when the helper reports only stacking order (X11).
  *
  * Callers cross-check `windows[0].pid` against `frontmostPid`; a
  * mismatch indicates CGWindowList's z-order disagrees with the
@@ -294,8 +299,9 @@ export type WindowListSnapshot = {
 /**
  * Enumerate the live on-screen windows + the system's frontmost-app
  * pid. Returns an empty snapshot when the helper isn't available
- * (Linux, or a dev environment where build-native.mjs hasn't run).
- * macOS shells the Swift binary; Windows shells the C++ .exe — both
+ * (Wayland, or a host without the relevant helper). Native X11 uses
+ * the desktop's GJS bindings when present. macOS and Windows use
+ * the Swift and C++ helpers respectively. All three
  * emit the same JSON envelope parsed by `parseHelperOutput`. Logs once
  * at warn level so we notice in dev but don't spam the log on every
  * call.
@@ -304,7 +310,10 @@ export type WindowListSnapshot = {
  * duration of a single user interaction (e.g. one ⌘⇧P session).
  */
 export async function listWindowsSnapshot(): Promise<WindowListSnapshot> {
-  const helper = resolveHelperPath();
+  // Never use XWayland's partial stack. It cannot know whether another
+  // app's native Wayland window is in front of a candidate.
+  const x11 = linuxSessionType() === "x11" && Boolean(process.env.DISPLAY);
+  const helper = x11 ? "/usr/bin/gjs" : resolveHelperPath();
   if (helper === null) {
     if (!warned) {
       log.warn("native window-list helper not found — features dependent on it will degrade", {
@@ -326,7 +335,11 @@ export async function listWindowsSnapshot(): Promise<WindowListSnapshot> {
     };
   };
   try {
-    const { stdout } = await execFileAsync(helper, [], {
+    const args = x11 ? ["-c", x11WindowList, JSON.stringify(
+      screen.getAllDisplays().map(({ bounds, scaleFactor }) => ({ bounds, scaleFactor }))
+    )] : [];
+    const { stdout } = await execFileAsync(helper, args, {
+      ...(x11 ? { env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1" } } : {}),
       timeout: 2_000,
       maxBuffer: 4 * 1024 * 1024
     });

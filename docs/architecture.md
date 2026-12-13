@@ -44,6 +44,10 @@ desktop's own interactive Screenshot portal when available. That lets
 the compositor handle selection without relying on global pointer
 coordinates or placing PwrSnap's selector over the wrong display.
 
+On X11 the desktop window manager can provide the visible window stack
+for snapping and attribution. PwrSnap skips this on Wayland, where
+enumerating XWayland clients alone would miss native windows.
+
 **The selector covers every display on supported desktops.** With more than one display, a
 still's selector freezes and shows all of them at once — the display under
 the cursor first, so its time-to-first-paint does not grow with the number

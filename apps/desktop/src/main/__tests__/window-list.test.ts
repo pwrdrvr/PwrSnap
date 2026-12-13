@@ -60,12 +60,15 @@ describe("findWindowAt", () => {
     expect(findWindowAt([front, back], 50, 50)?.windowId).toBe(2);
   });
 
-  test("inclusive bounds — points exactly on the border count as inside", () => {
+  test("a 200 × 150 frame owns exactly 200 columns and 150 rows", () => {
     const win = w(1, "com.test", { x: 100, y: 100, width: 200, height: 150 });
-    expect(findWindowAt([win], 100, 100)).not.toBeNull(); // top-left corner
-    expect(findWindowAt([win], 300, 250)).not.toBeNull(); // bottom-right corner
-    expect(findWindowAt([win], 99, 100)).toBeNull(); // 1px outside left
-    expect(findWindowAt([win], 100, 251)).toBeNull(); // 1px outside bottom
+    expect(findWindowAt([win], 100, 100)).toBe(win);
+    expect(findWindowAt([win], 299, 249)).toBe(win);
+    expect(findWindowAt([win], 99, 100)).toBeNull();
+    expect(findWindowAt([win], 100, 99)).toBeNull();
+    expect(findWindowAt([win], 300, 249)).toBeNull();
+    expect(findWindowAt([win], 299, 250)).toBeNull();
+    expect(findWindowAt([win], 300, 250)).toBeNull();
   });
 
   test("handles a snapshot with a null bundleId (system processes)", () => {

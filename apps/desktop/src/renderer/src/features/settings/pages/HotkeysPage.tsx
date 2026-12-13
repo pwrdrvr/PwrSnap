@@ -422,8 +422,9 @@ export function HotkeysPage(): ReactElement {
           <div className="pss__main-eyebrow">{settingsGroupOf("hotkeys")}</div>
           <h1 className="pss__main-title">{settingsPageName("hotkeys")}</h1>
           <p className="pss__main-sub">
-            PwrSnap is keyboard-first. Quick Capture is the &ldquo;smart&rdquo;
-            trigger — picks region, window, or full-screen based on the cursor.
+            {platform === "linux"
+              ? "On Wayland, use Window to choose a single window in the system picker."
+              : "Quick Capture picks a region, window, or full screen based on the cursor."}{" "}
             Click any chord below to rebind. Press Escape mid-record to cancel.
           </p>
         </div>
@@ -471,7 +472,9 @@ export function HotkeysPage(): ReactElement {
       <Card eyebrow="CAPTURE" title="Global capture shortcuts">
         <Row
           label="Quick Capture"
-          sub="The smart trigger. Picks region, window, or full-screen based on the cursor."
+          sub={platform === "linux"
+            ? "Select a region or a screen. On X11, you can also snap to windows."
+            : "The smart trigger. Picks region, window, or full-screen based on the cursor."}
         >
           {hotkeyControl("quickCapture", hk?.quickCapture ?? "")}
         </Row>
@@ -483,7 +486,9 @@ export function HotkeysPage(): ReactElement {
         </Row>
         <Row
           label="Window"
-          sub="Click a window. Unbound by default — Quick Capture covers it."
+          sub={platform === "linux"
+            ? "Choose a window to capture. Unbound by default. Also available from Capture Window in the tray."
+            : "Click a window. Unbound by default — Quick Capture covers it."}
         >
           {hotkeyControl("window", hk?.window ?? "")}
         </Row>

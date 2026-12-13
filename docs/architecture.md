@@ -48,6 +48,11 @@ coordinates or placing PwrSnap's selector over the wrong display. PwrSnap
 asks the user to confirm the returned screenshot before importing it
 because the portal may capture the entire desktop.
 
+**Window Capture on Wayland** delegates selection to the desktop's ScreenCast
+portal on any number of displays. PwrSnap accepts only one stream identified
+as a window, reads one frame from the session's PipeWire connection and
+closes the session. No display coordinates or window titles are inferred.
+
 On X11 the desktop window manager can provide the visible window stack
 for snapping and attribution. PwrSnap skips this on Wayland, where
 enumerating XWayland clients alone would miss native windows.

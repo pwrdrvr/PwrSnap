@@ -233,7 +233,12 @@ const persistedRecord: CaptureRecord = {
   video: null
 };
 
+// This fixture uses enumerated native window IDs, unavailable on Wayland.
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+  vi.stubEnv("XDG_SESSION_TYPE", "x11");
+  vi.stubEnv("DISPLAY", ":0");
   vi.clearAllMocks();
   mocks.isSelectorInvocationCurrent.mockReturnValue(true);
   mocks.findMainLibraryWindow.mockReturnValue(null);

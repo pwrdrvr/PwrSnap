@@ -1550,6 +1550,7 @@ export function buildTrayContextMenuTemplate(
   // would go stale between republishes has to be left out.
   const menuIsPersistent = traySurfaceForPlatform(platform) === "native-menu";
   const quickCaptureAccelerator = activeTrayAccelerator("quickCapture", platform);
+  const windowAccelerator = platform === "linux" ? activeTrayAccelerator("window", platform) : null;
   const videoCaptureAccelerator = activeTrayAccelerator("videoCapture", platform);
   const openLibraryAccelerator = activeTrayAccelerator("openLibrary", platform);
   const recordingState = getRecordingState();
@@ -1703,6 +1704,15 @@ export function buildTrayContextMenuTemplate(
         void bus.dispatch("capture:videoInteractive", {}, { principal: "ipc" });
       }
     },
+    ...(menuIsPersistent ? [{
+      label: "Capture Window…",
+      ...(windowAccelerator === null ? {} : {
+        accelerator: windowAccelerator, registerAccelerator: false
+      }),
+      click: () => {
+        void dispatchInteractiveCapture("tray.window", "window");
+      }
+    }] : []),
     { type: "separator" },
     // Linux only: the popover is not reachable any other way there, because
     // the tray's own surface IS this menu (`traySurfaceForPlatform`). macOS

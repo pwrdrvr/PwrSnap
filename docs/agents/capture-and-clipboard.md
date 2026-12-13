@@ -248,6 +248,13 @@ LIST, and the only authoritative key — `display_id` — is documented as
   converts them back to physical pixels. Unknown owners supply no window
   title. Never use the partial XWayland stack in a Wayland
   session. It cannot account for native surfaces covering an X11 window.
+- **Wayland Window Capture uses the ScreenCast portal.** The native Linux
+  tray and the Window shortcut dispatch the same local interactive command.
+  Route it before the multi-display selector refusal. Request a single
+  window without persistent access. Verify its source type and use only
+  the session's PipeWire file descriptor. Close the session after one frame,
+  cancellation or failure. Never substitute a monitor or retry with another
+  picker. This path uses no selector overlay.
 - **The refusal must SHOW itself, and the notice hangs off the refusal —
   not off the trigger.** A refusal only the log can see is a dead button,
   which is strictly worse than the broken selector it replaced. The

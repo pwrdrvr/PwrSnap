@@ -20,7 +20,7 @@ import { mkdtemp, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { screen } from "electron";
+import { dialog, screen } from "electron";
 import { nanoid } from "nanoid";
 import sharp, { type OverlayOptions } from "sharp";
 import {
@@ -48,6 +48,7 @@ import {
 } from "../capture/region-selector";
 import { finishSelectorCancellation } from "../capture/selector-cancellation";
 import {
+  linuxSessionType,
   regionSelectorUnsupported,
   WAYLAND_SELECTOR_ERROR_CODE,
   WAYLAND_SELECTOR_MESSAGE
@@ -299,6 +300,15 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         code: "capture_invocation_required",
         message: "capture:interactive requires a valid invocation trace"
       });
+    }
+    // Wayland has no complete global window list. Let the desktop pick
+    // one window regardless of monitor count, without opening an overlay.
+    if (mode === "window" && linuxSessionType() === "wayland") {
+      if (ctx.principal !== "ipc") {
+        return err({ kind: "capture", code: "window_picker_requires_user",
+          message: "Wayland window capture requires a local user selection." });
+      }
+      return captureWaylandWindow();
     }
     const trace = new CaptureLatencyTrace(req.invocation, mode);
     trace.mark("dispatch_receive", { principal: ctx.principal });
@@ -2312,17 +2322,45 @@ function enqueueScreenGrab<T>(grab: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// A separate choice made in the native notice, never an automatic retry.
-// The portal owns the selection, so no display or cursor is inferred from
-// Electron's unavailable global pointer. Use the returned image density.
-function captureWithSystemPicker(): Promise<Result<CaptureRecord, PwrSnapError>> {
+// Multiple tray clicks during a permission prompt must not queue more
+// prompts after the user has dismissed the first one.
+let windowPickerOpen = false;
+
+async function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> {
+  if (windowPickerOpen) {
+    return err({ kind: "capture", code: "cancelled", message: "Window picker already open" });
+  }
+  windowPickerOpen = true;
+  try {
+    const result = await captureWithSystemPicker("window");
+    if (result.ok) return ok({ kind: "snap", record: result.value });
+    // Both the native menu and hotkeys dispatch without an error surface.
+    if (result.error.code !== "cancelled") {
+      await dialog.showMessageBox({
+        type: "warning", message: "Couldn’t capture a window",
+        detail: result.error.message, buttons: ["OK"]
+      });
+    }
+    return result;
+  } finally {
+    windowPickerOpen = false;
+  }
+}
+
+// A separate choice made in the native notice or Window action. The
+// portal owns the selection, so no global pointer or display is inferred.
+function captureWithSystemPicker(
+  mode: "capture" | "window" = "capture"
+): Promise<Result<CaptureRecord, PwrSnapError>> {
   return enqueueScreenGrab(async () => {
     try {
       const blocked = await guardScreenCapture() ?? await ensureCapturesDirReady();
       if (blocked) return blocked;
       await hidePwrSnapChromeAndSettle();
-      const image = await pickWaylandScreenshot();
-      if (image === null || !(await confirmWaylandScreenshot(image))) {
+      const image = await pickWaylandScreenshot(mode);
+      // Screenshot's interactive flag is a hint. ScreenCast verifies
+      // exactly one WINDOW stream before the helper reads a frame.
+      if (image === null || (mode === "capture" && !(await confirmWaylandScreenshot(image)))) {
         return err({ kind: "capture", code: "cancelled", message: "Screenshot cancelled" });
       }
       const { tempPath, devicePixelRatio } = await ingestImageBufferToTempPng(image, async () => {
@@ -2337,7 +2375,9 @@ function captureWithSystemPicker(): Promise<Result<CaptureRecord, PwrSnapError>>
     } catch {
       return err({
         kind: "capture", code: "system_picker_failed",
-        message: "PwrSnap couldn’t import the system screenshot. Try Capture Full Screen."
+        message: mode === "window"
+          ? "Window Capture needs a Wayland portal with window sharing, GJS and GStreamer with PipeWire and PNG support. Try Quick Capture instead."
+          : "PwrSnap couldn’t import the system screenshot. Try Capture Full Screen."
       });
     } finally {
       releaseFloatOverDock();

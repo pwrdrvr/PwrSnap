@@ -296,6 +296,21 @@ describe("installTray on Linux", () => {
     );
   });
 
+  test("Capture Window dispatches only the window action from the native Linux menu", () => {
+    installTray();
+    const items = latestTray().templates[0] as Array<{ label?: string; click?: () => void }>;
+    const row = items.find((item) => item.label === "Capture Window…");
+    row?.click?.();
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "capture:interactive",
+      expect.objectContaining({ mode: "window", invocation: expect.objectContaining({ origin: "tray.window" }) }),
+      { principal: "ipc" }
+    );
+    for (const platform of ["darwin", "win32"] as const) {
+      expect(labelsOf(buildTrayContextMenuTemplate(undefined, platform))).not.toContain("Capture Window…");
+    }
+  });
+
   test("never builds the popover BrowserWindow", () => {
     installTray();
 

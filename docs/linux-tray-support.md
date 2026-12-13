@@ -18,10 +18,18 @@ menu"; the implementation is
 | Recording indicator | icon title (`● REC`) + tooltip + menu | tooltip + menu | tooltip + menu |
 | Timed-capture countdown | icon title (`3 / 2 / 1`) | — | — |
 
-On Linux the tray offers Quick Capture, Record Video, **Show Last Capture**,
-Open Library, Settings and Quit. The first two and the last three are the same
-verbs as the popover's primary actions; "Show Last Capture…" opens the popover
-itself — the last-snap preview, the capture toolbar and the export preset row that a
+On Linux the tray offers Quick Capture, Record Video, **Capture Window**,
+**Show Last Capture**, Open Library, Settings and Quit.
+
+Use **Capture Window…** or assign **Window** under Settings → Hotkeys.
+On Wayland, select one window in the desktop's sharing dialog. PwrSnap
+reads one frame and closes the session. This works across monitors and
+requires a ScreenCast portal that identifies window streams, GJS, GStreamer
+introspection, and the PipeWire and PNG plugins. On X11 the same command
+opens PwrSnap's window selector.
+
+"Show Last Capture…" opens the popover itself with the last-snap preview,
+the capture toolbar and the export preset row that a
 native menu cannot draw. See §"The popover on Linux" below for what that costs
 on Wayland.
 

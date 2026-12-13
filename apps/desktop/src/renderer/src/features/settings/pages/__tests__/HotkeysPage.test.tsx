@@ -72,6 +72,7 @@ function activeStatus(
 async function renderPage(
   settings = settingsWith(),
   options: {
+    platform?: "linux" | "win32";
     hotkeyStatus?: HotkeyRegistrationStatusSnapshot;
     retryStatus?: HotkeyRegistrationStatusSnapshot;
   } = {}
@@ -98,7 +99,7 @@ async function renderPage(
   Object.defineProperty(window, "pwrsnapApi", {
     configurable: true,
     value: {
-      platform: "win32",
+      platform: options.platform ?? "win32",
       dispatch: dispatchMock
     }
   });
@@ -159,6 +160,13 @@ afterEach(async () => {
 });
 
 describe("HotkeysPage recorder ownership", () => {
+  test("Linux points to the separate Window action on Wayland", async () => {
+    const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux" });
+    expect(view.textContent).toContain("Capture Window");
+    expect(view.textContent).toContain("Wayland");
+    expect(view.textContent).not.toContain("Click a window. Unbound by default — Quick Capture covers it.");
+  });
+
   test("renders every Windows shortcut without Cmd or the Command glyph", async () => {
     const view = await renderPage();
     expect(view.textContent).toContain("Ctrl");

@@ -12,11 +12,11 @@ export function hasWaylandScreenshotPicker(): Promise<boolean> {
   });
 }
 
-export function pickWaylandScreenshot(): Promise<Buffer | null> {
+export function pickWaylandScreenshot(mode: "capture" | "window" = "capture"): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
-    execFile("/usr/bin/gjs", ["-c", script, "capture"], {
+    execFile("/usr/bin/gjs", ["-c", script, mode], {
       encoding: "buffer",
-      timeout: 130_000,
+      timeout: 140_000,
       killSignal: "SIGKILL",
       maxBuffer: PASTE_IMAGE_MAX_BYTES
     }, (error, stdout) => {

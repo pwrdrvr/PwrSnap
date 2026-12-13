@@ -37,6 +37,7 @@ import { createCaptureInvocation, type QuickCaptureAction } from "@pwrsnap/share
 const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
   pickWaylandScreenshot: vi.fn(),
+  warning: vi.fn(),
   confirmWaylandScreenshot: vi.fn(),
   ingest: vi.fn(),
   persist: vi.fn(),
@@ -66,6 +67,7 @@ function settingsWith(quickCaptureAction: QuickCaptureAction) {
 }
 
 vi.mock("electron", () => ({
+  dialog: { showMessageBox: mocks.warning },
   clipboard: {
     readImage: () => ({
       isEmpty: () => true,
@@ -299,8 +301,8 @@ describe("capture:interactive on a Wayland session", () => {
     expect(mocks.pickRegion).not.toHaveBeenCalled();
   });
 
-  test("refuses every interactive mode on multi-display Wayland, including timed", async () => {
-    for (const mode of ["auto", "region", "window", "timed"] as const) {
+  test("refuses modes that require the PwrSnap selector on multi-display Wayland", async () => {
+    for (const mode of ["auto", "region", "timed"] as const) {
       setSession("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" });
       const result = await interactive(mode);
       expect(result.ok, `mode ${mode}`).toBe(false);
@@ -392,4 +394,45 @@ test("the system picker saves exactly the accepted selections and releases the d
   expect(mocks.persist).toHaveBeenCalledExactlyOnceWith("/tmp/owned.png", null, { devicePixelRatio: 1 });
   expect(mocks.float).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "show-loaded", captureId: "picked" }));
   expect(mocks.pickRegion).not.toHaveBeenCalled();
+});
+
+describe("Wayland window picker", () => {
+  test.each([1, 2])("only a verified window reaches the library on %i displays", async (count) => {
+    setSession("linux", { WAYLAND_DISPLAY: "wayland-0" });
+    mocks.getAllDisplays.mockReturnValue(Array.from({ length: count }, (_, id) => ({ id })));
+    const frame = Buffer.from("selected window");
+    mocks.pickWaylandScreenshot.mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("not a window")).mockResolvedValueOnce(frame);
+    mocks.ingest.mockResolvedValue({ tempPath: "/tmp/window.png", devicePixelRatio: 1 });
+    mocks.persist.mockResolvedValue({ ok: true, value: { id: "window" } });
+    for (const outcome of ["cancelled", "system_picker_failed", "success"]) {
+      const result = await interactive("window");
+      if (outcome === "success") {
+        expect(result).toMatchObject({ ok: true, value: { kind: "snap", record: { id: "window" } } });
+      } else {
+        expect(result).toMatchObject({ ok: false, error: { code: outcome } });
+        expect(mocks.persist).not.toHaveBeenCalled();
+        expect(mocks.warning).toHaveBeenCalledTimes(outcome === "cancelled" ? 0 : 1);
+      }
+    }
+    expect(mocks.pickWaylandScreenshot.mock.calls).toEqual([["window"], ["window"], ["window"]]);
+    expect(mocks.ingest).toHaveBeenCalledExactlyOnceWith(frame, expect.any(Function));
+    expect(mocks.persist).toHaveBeenCalledExactlyOnceWith("/tmp/window.png", null, { devicePixelRatio: 1 });
+    expect(mocks.release).toHaveBeenCalledTimes(3);
+    expect(mocks.float).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "show-loaded", captureId: "window" }));
+    expect(mocks.confirmWaylandScreenshot).not.toHaveBeenCalled();
+    expect(mocks.showWaylandRefusalNotice).not.toHaveBeenCalled();
+    expect(mocks.pickRegion).not.toHaveBeenCalled();
+  });
+
+  test("repeat clicks cannot queue a second prompt and RPC cannot open one", async () => {
+    setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+    expect((await interactive("window", "rpc")).ok).toBe(false);
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+    mocks.pickWaylandScreenshot.mockResolvedValueOnce(null);
+    const results = await Promise.all([interactive("window"), interactive("window")]);
+    for (const result of results) expect(result).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    expect(mocks.pickWaylandScreenshot).toHaveBeenCalledExactlyOnceWith("window");
+    expect(mocks.warning).not.toHaveBeenCalled();
+  });
 });

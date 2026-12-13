@@ -170,3 +170,10 @@ test("a replacement monitor cannot inherit pending X11 snap targets", () => repl
 test("X11 enumeration publishes only against the same display layout", async () => {
   await fc.assert(fc.asyncProperty(fc.constantFrom(...layoutChanges), replayLayoutChange));
 });
+
+test("source attribution stops at the first pixel outside a window", () => {
+  for (const [x, y] of [[405, 10], [5, 210]] as const) {
+    const adjacent = { ...tile, windowId: 102, bounds: { ...tile.bounds, x, y } };
+    expect(findWindowAt([tile, adjacent], x, y)).toBe(adjacent);
+  }
+});

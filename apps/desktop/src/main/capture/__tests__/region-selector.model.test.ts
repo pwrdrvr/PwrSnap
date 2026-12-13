@@ -17,6 +17,7 @@ type Session = {
   frameDelivered: boolean;
   frameFailed: boolean;
   layoutDelivered: boolean;
+  listsSent?: number;
   committedLayout?: readonly WindowInfo[];
   resolveFrame?: (frame: ScreenSnapshot) => void;
   rejectFrame?: (error: Error) => void;
@@ -61,6 +62,10 @@ class FakeWindow {
     on: (name: string, callback: (...args: unknown[]) => void) => this.webEvents.set(name, callback),
     send: (channel: string, payload: { screenUrl?: string }) => {
       expect(this.destroyed, "a destroyed renderer cannot receive IPC").toBe(false);
+      if (channel === "region-selector:window-list") {
+        const session = this.mode!.owner;
+        session.listsSent = (session.listsSent ?? 0) + 1;
+      }
       if (channel !== "region-selector:mode") return;
       const owner = h.sessions.find((session) => url(session) === payload.screenUrl);
       expect(owner, "mode must name an acquired snapshot").toBeDefined();
@@ -185,6 +190,9 @@ function retire(outcome: "cancelled" | "destroyed") {
 }
 function checkOracle() {
   for (const session of h.sessions) {
+    if (session.visible && session.layoutDelivered && !session.outcome) {
+      expect(session.listsSent, "a visible selector receives each immutable window stack once").toBe(1);
+    }
     expect(session.results, `terminal settlement for request ${session.ordinal}`).toHaveLength(session.outcome ? 1 : 0);
     const result = session.results[0];
     if (result) {
@@ -317,4 +325,9 @@ test.each(["darwin", "win32", "x11", "wayland"])("generated selector sessions co
     vi.stubEnv("DISPLAY", ":0");
   }
   await fc.assert(fc.asyncProperty(fc.scheduler(), fc.array(action, { minLength: 1, maxLength: 35 }), exercise), { numRuns: 100 });
+});
+
+test("a painted selector receives no delayed replay of its original pointer and window stack", async () => {
+  const sequence: Action["kind"][] = ["start", "frame", "next", "next", "paint", "clock"];
+  await exercise(fc.schedulerFor([1, 2]), sequence.map(kind => ({ kind, target: 0, authentic: true, commit: false })));
 });

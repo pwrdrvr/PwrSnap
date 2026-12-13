@@ -484,3 +484,42 @@ describe("Wayland window picker", () => {
     expect(mocks.warning).not.toHaveBeenCalled();
   });
 });
+
+test.each(["window", "capture"])("a %s portal request excludes the other portal until cancellation", async first => {
+  setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+  await interactive();
+  const screenshot = mocks.showWaylandRefusalNotice.mock.calls.at(-1)![0];
+  const windowPick = () => interactive("window");
+  let cancel!: () => void;
+  let opened!: () => void;
+  const pending = new Promise<null>(resolve => { cancel = () => resolve(null); });
+  const started = new Promise<void>(resolve => { opened = resolve; });
+  mocks.pickWaylandScreenshot.mockImplementationOnce(() => {
+    opened();
+    return pending;
+  }).mockResolvedValue(null);
+  const owner = first === "window" ? windowPick() : screenshot();
+  await started;
+  const overlap = first === "window" ? screenshot() : windowPick();
+  cancel();
+  await Promise.all([owner, overlap]);
+  expect(mocks.pickWaylandScreenshot).toHaveBeenCalledExactlyOnceWith(first);
+  await windowPick();
+  expect(mocks.pickWaylandScreenshot).toHaveBeenCalledTimes(2);
+});
+
+test.each(["auto", "window"] as const)("a display added during %s preflight changes the Wayland route", async mode => {
+  setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+  mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);
+  mocks.companion.mockResolvedValue(true);
+  mocks.readDesktopSettings.mockImplementationOnce(async () => {
+    mocks.getAllDisplays.mockReturnValue([{ id: 1 }, { id: 2 }]);
+    return settingsWith("snap");
+  });
+  mocks.pickWaylandScreenshot.mockResolvedValue(null);
+  mocks.pickRegion.mockResolvedValue({ ok: false, reason: "cancelled" });
+  await interactive(mode);
+  expect(mocks.pickRegion).not.toHaveBeenCalled();
+  expect(mocks.showWaylandRefusalNotice).toHaveBeenCalledTimes(mode === "auto" ? 1 : 0);
+  expect(mocks.pickWaylandScreenshot).toHaveBeenCalledTimes(mode === "window" ? 1 : 0);
+});

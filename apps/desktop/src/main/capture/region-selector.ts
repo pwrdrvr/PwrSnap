@@ -1355,7 +1355,15 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
     onDisplayMetricsChanged = (_event, display) => {
       resizeSelectorToDisplay(display);
     };
-    onDisplaySetChanged = () => preWarmRegionSelector("display-change");
+    onDisplaySetChanged = () => {
+      // A Wayland show is tied to the one display present at admission.
+      // Never commit its old geometry after a hotplug, or interrupt a
+      // committed capture that already transferred its snapshot.
+      if (activeInvocation && ownsSelector(activeInvocation) && linuxSessionType() === "wayland") {
+        forceCancelSelector(activeInvocation, "cancelled", "display_set_changed");
+      }
+      preWarmRegionSelector("display-change");
+    };
     screen.on("display-metrics-changed", onDisplayMetricsChanged);
     screen.on("display-added", onDisplaySetChanged);
     screen.on("display-removed", onDisplaySetChanged);
@@ -1688,17 +1696,9 @@ async function prepareRegion(
     ) {
       return;
     }
+    // Like mode, send this immutable snapshot once. Replaying the
+    // opening cursor after reveal can undo a Tab or mouse selection.
     win.webContents.send(SELECTOR_WINDOW_LIST_CHANNEL, payload);
-    setTimeout(() => {
-      if (
-        !acceptingWindowList ||
-        !ownsSelector(invocation) ||
-        win.isDestroyed()
-      ) {
-        return;
-      }
-      win.webContents.send(SELECTOR_WINDOW_LIST_CHANNEL, payload);
-    }, 50);
   };
   // A secondary display's candidate list: same enumeration, filtered to
   // and localized for that display. Sent only once the surface is on

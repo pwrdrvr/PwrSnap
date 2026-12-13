@@ -462,7 +462,7 @@ export function findWindowAt(
 ): WindowInfo | null {
   for (const w of windows) {
     const { bounds: b } = w;
-    if (x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height) {
+    if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
       return w;
     }
   }

@@ -56,7 +56,9 @@ const h = vi.hoisted(() => ({
   scheduler: null as fc.Scheduler | null,
   focused: null as number | null,
   /** Chooser grants and revokes main has sent: the hand-off's work count. */
-  chooserSent: 0
+  chooserSent: 0,
+  oneDisplay: false,
+  displayAdded: null as (() => void) | null
 }));
 
 type ModeSeen = { screenUrl: string; displayId: number };
@@ -150,12 +152,12 @@ vi.mock("electron", () => ({
     fromId: () => null
   }),
   screen: {
-    getAllDisplays: () => DISPLAYS,
+    getAllDisplays: () => h.oneDisplay ? DISPLAYS.slice(0, 1) : DISPLAYS,
     getDisplayNearestPoint: (p: { x: number }) => (p.x >= 1440 ? DISPLAYS[1] : DISPLAYS[0]),
     getDisplayMatching: (b: { x: number }) => (b.x >= 1440 ? DISPLAYS[1] : DISPLAYS[0]),
     getCursorScreenPoint: () => ({ x: 20, y: 20 }),
     screenToDipRect: (_win: unknown, rect: unknown) => rect,
-    on: () => undefined,
+    on: (name: string, listener: () => void) => { if (name === "display-added") h.displayAdded = listener; },
     removeListener: () => undefined
   },
   globalShortcut: { register: () => true, unregister: () => undefined },
@@ -841,3 +843,38 @@ test("hand-off work grows with display crossings, never with moves or picks", as
   }
   expect(counts).toEqual([10, 20, 40]);
 }, 30_000);
+
+test.each(["acquiring", "visible"])("Wayland hotplug invalidates the single-screen snapshot while %s", async phase => {
+  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+  vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+  vi.useFakeTimers();
+  vi.resetModules();
+  const tasks = fc.schedulerFor([1]);
+  Object.assign(h, { windows: [], nextSnapshot: 0, scheduler: tasks, focused: null, oneDisplay: true, displayAdded: null });
+  h.registry.clear(); h.released.clear(); h.listeners.clear();
+  const selector = await import("../region-selector");
+  try {
+    const results: SelectorResult[] = [];
+    void selector.pickRegion({ keepPwrSnapChrome: true }).then(result => results.push(result));
+    await flush();
+    expect(tasks.count()).toBe(1);
+    if (phase === "visible") {
+      await tasks.waitIdle();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(h.windows.some(w => w.visible)).toBe(true);
+    }
+    h.oneDisplay = false;
+    h.displayAdded!();
+    await tasks.waitIdle();
+    await flush();
+    expect(results).toMatchObject([{ ok: false, reason: "cancelled" }]);
+    selector.hideSelector(results[0]!.selectorInvocationId);
+    expect(h.windows.some(w => w.visible)).toBe(false);
+    expect(h.registry.size).toBe(0);
+  } finally {
+    h.oneDisplay = false;
+    selector.disposeRegionSelector();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});

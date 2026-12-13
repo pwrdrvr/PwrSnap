@@ -323,8 +323,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // to open on. Ahead of guardScreenCapture so a capture we are going to
     // refuse never raises the portal's permission prompt. See
     // linux-session.ts for why this is no longer every Wayland session.
-    if (regionSelectorUnsupported(screen.getAllDisplays().length)) {
+    const unsupportedLayout = async (): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> => {
       trace.finish("error", { code: WAYLAND_SELECTOR_ERROR_CODE });
+      // A monitor may have been connected during the companion probe.
+      // Window capture can still use the single-window portal.
+      if (mode === "window" && ctx.principal === "ipc") return captureWaylandWindow();
       log.warn("interactive capture refused: Wayland session with multiple displays", {
         mode,
         principal: ctx.principal
@@ -333,13 +336,16 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       // — the Library button, the tray tiles, the global hotkeys, the
       // native tray menu. An agent over `mcp`/`rpc` gets the Result and no
       // dialog: nobody is sitting in front of it to dismiss one.
-      if (ctx.principal === "ipc") showWaylandRefusalNotice(captureWithSystemPicker);
+      if (ctx.principal === "ipc") {
+        showWaylandRefusalNotice(() => withSystemPicker(() => grabPortalImage("capture")));
+      }
       return err({
         kind: "capture",
         code: WAYLAND_SELECTOR_ERROR_CODE,
         message: WAYLAND_SELECTOR_MESSAGE
       });
-    }
+    };
+    if (regionSelectorUnsupported(screen.getAllDisplays().length)) return unsupportedLayout();
     try {
       const permissionStage = trace.begin("permission_preflight");
     // Gate BEFORE pickRegion: the selector freezes a screen snapshot on
@@ -489,6 +495,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     const quickCaptureAction = settings?.recording.quickCaptureAction ?? "snap";
     const recordingSources = recordingBackendCapabilities().sources;
     const burstOffered = recordingBackendCapabilities().outputs.burst;
+    // Permissions, storage and the timed countdown can all outlive the
+    // initial monitor layout. Recheck at admission, before any overlay.
+    if (linuxSessionType() === "wayland" && regionSelectorUnsupported(screen.getAllDisplays().length)) {
+      return unsupportedLayout();
+    }
     const selection = await pickRegion({
       userInitiated: ctx.principal === "ipc",
       mode: selectorMode,
@@ -2376,13 +2387,25 @@ async function captureSelectedGnomeWindow(
   }
 }
 
-async function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> {
+// Reserve before joining the grab queue. A second command during a
+// portal prompt must not open another prompt after the first is dismissed.
+async function withSystemPicker<T>(
+  pick: () => Promise<Result<T, PwrSnapError>>
+): Promise<Result<T, PwrSnapError>> {
   const release = tryAcquireWindowPicker();
   if (release === null) {
     return err({ kind: "capture", code: "cancelled", message: "A capture picker is already open" });
   }
   try {
-    const result = await captureWithSystemPicker("window");
+    return await pick();
+  } finally {
+    release();
+  }
+}
+
+function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> {
+  return withSystemPicker<InteractiveCaptureOutcome>(async () => {
+    const result = await grabPortalImage("window");
     if (result.ok) return ok({ kind: "snap", record: result.value });
     // Both the native menu and hotkeys dispatch without an error surface.
     if (result.error.code !== "cancelled") {
@@ -2392,15 +2415,13 @@ async function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome,
       });
     }
     return result;
-  } finally {
-    release();
-  }
+  });
 }
 
 // A separate choice made in the native notice or Window action. The
 // portal owns the selection, so no global pointer or display is inferred.
-function captureWithSystemPicker(
-  mode: "capture" | "window" = "capture"
+function grabPortalImage(
+  mode: "capture" | "window"
 ): Promise<Result<CaptureRecord, PwrSnapError>> {
   return enqueueScreenGrab(async () => {
     try {

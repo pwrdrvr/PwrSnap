@@ -53,7 +53,7 @@ import {
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
 import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
-import { showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
+import { confirmWaylandScreenshot, showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
 import {
   captureRegion,
   captureScreen,
@@ -1042,7 +1042,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // everywhere else. No selector on this path, so no crosshair race.
     const cursorSamplePromise = startCursorSampleIfEnabled();
 
-    const grabOptions = { userInitiated: ctx.principal === "ipc", allScreens: displays };
+    const grabOptions = { userInitiated: ctx.principal === "ipc", allScreens: { displays } };
     if (req.mode === "split") {
       // One capture record per display, saved as a capture SET (a Library
       // group) when there is more than one display — the same shape the
@@ -2309,7 +2309,7 @@ function captureWithSystemPicker(): Promise<Result<CaptureRecord, PwrSnapError>>
       if (blocked) return blocked;
       await hidePwrSnapChromeAndSettle();
       const image = await pickWaylandScreenshot();
-      if (image === null) {
+      if (image === null || !(await confirmWaylandScreenshot(image))) {
         return err({ kind: "capture", code: "cancelled", message: "Screenshot cancelled" });
       }
       const { tempPath, devicePixelRatio } = await ingestImageBufferToTempPng(image, async () => {

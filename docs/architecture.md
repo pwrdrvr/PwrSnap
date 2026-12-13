@@ -37,12 +37,16 @@ path staying instant.
 Capture and Full Screen on one display, and each tile of All Screens, ask
 the compositor for one frame through PipeWire. The system's GJS process
 encodes it with GStreamer and closes the session. No stream stays open
-between captures. The selector and crop share the same PNG. Programmatic
-callers keep the Electron permission flow. Full Screen on multiple displays
+between captures. All Screens uses one backend throughout. If Mutter fails
+after the first tile, the operation stops because a portal pick cannot
+identify the missing display. The selector and crop share the same PNG.
+Programmatic callers keep the Electron permission flow. Full Screen on multiple displays
 keeps the portal picker. On multi-display Wayland, PwrSnap offers the
 desktop's own interactive Screenshot portal when available. That lets
 the compositor handle selection without relying on global pointer
-coordinates or placing PwrSnap's selector over the wrong display.
+coordinates or placing PwrSnap's selector over the wrong display. PwrSnap
+asks the user to confirm the returned screenshot before importing it
+because the portal may capture the entire desktop.
 
 On X11 the desktop window manager can provide the visible window stack
 for snapping and attribution. PwrSnap skips this on Wayland, where

@@ -37,6 +37,7 @@ import { createCaptureInvocation, type QuickCaptureAction } from "@pwrsnap/share
 const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
   pickWaylandScreenshot: vi.fn(),
+  confirmWaylandScreenshot: vi.fn(),
   ingest: vi.fn(),
   persist: vi.fn(),
   float: vi.fn(),
@@ -114,6 +115,7 @@ vi.mock("../../clipboard-image-buffer", () => ({ ingestImageBufferToTempPng: moc
 vi.mock("../../capture/persist-still-capture", () => ({ persistStillCapture: mocks.persist }));
 
 vi.mock("../../capture/wayland-refusal-notice", () => ({
+  confirmWaylandScreenshot: mocks.confirmWaylandScreenshot,
   showWaylandRefusalNotice: mocks.showWaylandRefusalNotice
 }));
 
@@ -364,10 +366,12 @@ test("the system picker saves exactly the accepted selections and releases the d
   mocks.pickWaylandScreenshot
     .mockResolvedValueOnce(null)
     .mockRejectedValueOnce(new Error("desktop unavailable"))
+    .mockResolvedValueOnce(Buffer.from("unrequested whole desktop"))
     .mockResolvedValueOnce(bytes);
+  mocks.confirmWaylandScreenshot.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   mocks.ingest.mockResolvedValue({ tempPath: "/tmp/owned.png", devicePixelRatio: 1 });
   mocks.persist.mockResolvedValue({ ok: true, value: { id: "picked" } });
-  for (const outcome of ["cancelled", "system_picker_failed", "success"]) {
+  for (const outcome of ["cancelled", "system_picker_failed", "cancelled", "success"]) {
     await interactive();
     const choose = mocks.showWaylandRefusalNotice.mock.calls.at(-1)![0];
     expect(mocks.pickWaylandScreenshot).toHaveBeenCalledTimes(mocks.release.mock.calls.length);
@@ -376,10 +380,14 @@ test("the system picker saves exactly the accepted selections and releases the d
       expect(result).toMatchObject({ ok: true, value: { id: "picked" } });
     } else {
       expect(result).toMatchObject({ ok: false, error: { code: outcome } });
+      expect(mocks.ingest).not.toHaveBeenCalled();
       expect(mocks.persist).not.toHaveBeenCalled();
     }
   }
-  expect(mocks.release).toHaveBeenCalledTimes(3);
+  expect(mocks.release).toHaveBeenCalledTimes(4);
+  expect(mocks.confirmWaylandScreenshot.mock.calls).toEqual([
+    [Buffer.from("unrequested whole desktop")], [bytes]
+  ]);
   expect(mocks.ingest).toHaveBeenCalledExactlyOnceWith(bytes, expect.any(Function));
   expect(mocks.persist).toHaveBeenCalledExactlyOnceWith("/tmp/owned.png", null, { devicePixelRatio: 1 });
   expect(mocks.float).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "show-loaded", captureId: "picked" }));

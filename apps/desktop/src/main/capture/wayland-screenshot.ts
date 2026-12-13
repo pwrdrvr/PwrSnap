@@ -2,8 +2,8 @@ import { execFile } from "node:child_process";
 import { PASTE_IMAGE_MAX_BYTES } from "@pwrsnap/shared";
 import script from "./wayland-screenshot.gjs?raw";
 
-// Probe without opening any UI. Older portals can ignore "interactive"
-// and return a whole desktop, which is not a safe substitute for a pick.
+// Version 2 understands the interactive hint. The backend can still
+// ignore it, so the caller must confirm the result before importing.
 export function hasWaylandScreenshotPicker(): Promise<boolean> {
   return new Promise((resolve) => {
     execFile("/usr/bin/gjs", ["-c", script, "probe"], {

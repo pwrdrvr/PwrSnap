@@ -120,8 +120,10 @@ requires a native-size PNG. Keep this opt-in at the handler. Never infer a
 local trigger from request fields or use this path for headless grabs.
 The host needs `/usr/bin/gjs`, GStreamer introspection and the PipeWire and
 PNG plugins. Missing support falls back to Electron. On multiple monitors
-only All Screens specifies the entire layout. Full Screen still needs the
-portal chooser and the selector still cannot route the pointer.
+only All Screens specifies the entire layout. Its first tile chooses the
+backend for the entire operation. If a later Mutter grab fails, abort the
+set or stitch. The picker cannot identify the missing monitor. Full Screen
+still needs the portal chooser and the selector still cannot route the pointer.
 
 Wayland global shortcuts use the desktop portal. Keep Escape and Return
 local to the selector. Main observes Escape before the renderer handles
@@ -241,8 +243,10 @@ LIST, and the only authoritative key — `display_id` — is documented as
   Native X11 sessions can enumerate frames through the host's GJS, GTK 3
   and Wnck 3 bindings. [x11-window-list.gjs](../../apps/desktop/src/main/capture/x11-window-list.gjs)
   checks monitor geometry against Electron and converts root pixels to
-  logical coordinates only for a consistent scale. Unknown owners supply
-  no window title. Never use the partial XWayland stack in a Wayland
+  logical coordinates only for a consistent scale. Preserve fractional
+  logical edges through selector commits and peer reports until the crop
+  converts them back to physical pixels. Unknown owners supply no window
+  title. Never use the partial XWayland stack in a Wayland
   session. It cannot account for native surfaces covering an X11 window.
 - **The refusal must SHOW itself, and the notice hangs off the refusal —
   not off the trigger.** A refusal only the log can see is a dead button,
@@ -257,9 +261,10 @@ LIST, and the only authoritative key — `display_id` — is documented as
   human entry point is `ipc`, and an agent has nobody to dismiss a modal.
   When GJS and the interactive XDG Screenshot portal are available, the
   notice also offers **Use System Picker**. This is a separate user choice.
-  The portal owns the selection and the original file. Import a bounded
-  copy, never move or delete that file, and never turn cancellation into
-  a second screenshot. The portal decides which selection modes it offers.
+  Even a version 2 portal can ignore the interactive hint. Preview the
+  returned image and require explicit confirmation before import. The
+  portal owns the original file. Import a bounded copy, never move or
+  delete that file, and never turn cancellation into a second screenshot.
   The notice offers **Capture Full Screen** rather than only naming it: the
   message already says that is the way to capture here, and making the
   user dismiss an alert and go find a different button is the same dead

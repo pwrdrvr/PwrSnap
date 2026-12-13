@@ -412,8 +412,10 @@ export function configureDevFfmpeg(env, provision = ensureWindowsDevFfmpeg, logg
 // GNOME resolves the shortcut portal caller by its desktop file. Dev has
 // no installer. Publish a hidden, per-user entry only while supervising
 // Electron, including across its keyring restart. Never replace an entry.
-function devPortalIdentity(env) {
-  if (env.PWRSNAP_E2E === "1" || env.XDG_SESSION_TYPE !== "wayland") return;
+async function devPortalIdentity(env) {
+  if (env.PWRSNAP_E2E === "1") return;
+  const { linuxSessionType } = await import("../src/main/capture/linux-session.ts");
+  if (linuxSessionType(env, "linux") !== "wayland") return;
   const data = env.XDG_DATA_HOME || (env.HOME && resolve(env.HOME, ".local/share"));
   if (!data || !isAbsolute(data)) return;
   const dir = resolve(data, "applications");
@@ -447,7 +449,7 @@ export async function runElectronViteDev(command, args, env, options = {}) {
   const runDev = options.run ?? runLongLived;
   if (platform !== "linux") return runDev(command, args, env);
 
-  const retireIdentity = devPortalIdentity(env);
+  const retireIdentity = await devPortalIdentity(env);
   try {
     // electron-vite forwards its Electron child's exit status. Restart the
     // whole pair once so the replacement renderer receives a live Vite URL.

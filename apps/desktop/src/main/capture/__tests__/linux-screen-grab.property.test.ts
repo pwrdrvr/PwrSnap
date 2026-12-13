@@ -112,11 +112,29 @@ test("All Screens targets distinct same-shaped displays without a picker per til
   const left = { ...display, id: 9, bounds: { ...display.bounds, x: -1 } };
   mocks.getAllDisplays.mockReturnValue([display, left]);
   mocks.execFile.mockImplementation((_file, _args, _options, done) => done(null, png));
+  const options = { userInitiated: true, allScreens: { displays: mocks.getAllDisplays() } };
   for (const target of [left, display]) {
-    expect(await captureScreen(target.id, undefined, { userInitiated: true, allScreens: mocks.getAllDisplays() }))
+    expect(await captureScreen(target.id, undefined, options))
       .toMatchObject({ ok: true, displayId: target.id });
   }
   expect(mocks.getSources).not.toHaveBeenCalled();
   expect(mocks.execFile).toHaveBeenCalledTimes(2);
   expect(mocks.execFile.mock.calls[0]![1]).not.toEqual(mocks.execFile.mock.calls[1]![1]);
+});
+
+test.each([true, false])("All Screens sticks with its first backend (Mutter available: %s)", async (nativeFirst) => {
+  const left = { ...display, id: 9, bounds: { ...display.bounds, x: -1 } };
+  const displays = [left, display];
+  mocks.getAllDisplays.mockReturnValue(displays);
+  let calls = 0;
+  mocks.execFile.mockImplementation((_file, _args, _options, done) => {
+    const available = calls++ === 0 ? nativeFirst : !nativeFirst;
+    done(available ? null : new Error("timeout"), png);
+  });
+  const options = { userInitiated: true, allScreens: { displays: mocks.getAllDisplays() } };
+  expect((await captureScreen(left.id, undefined, options)).ok).toBe(true);
+  expect((await captureScreen(display.id, undefined, options)).ok).toBe(!nativeFirst);
+  expect(mocks.getSources).toHaveBeenCalledTimes(nativeFirst ? 0 : 2);
+  expect(mocks.execFile).toHaveBeenCalledTimes(nativeFirst ? 2 : 1);
+  expect(mocks.writeFile.mock.calls.map(([, bytes]) => bytes)).toEqual(nativeFirst ? [png] : [portal, portal]);
 });

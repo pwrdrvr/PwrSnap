@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { linuxSessionType } from "../src/main/capture/linux-session.ts";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -559,6 +560,24 @@ writeFileSync(join(__dirname, "dist", "Electron.app", "Contents", "MacOS", "Elec
 });
 
 describe.runIf(process.platform === "linux")("Wayland shortcut portal identity", () => {
+  it.each([
+    { WAYLAND_DISPLAY: "wayland-1" },
+    { XDG_SESSION_TYPE: " WayLAND " },
+    { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "wayland-0" },
+    { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0" },
+    { WAYLAND_DISPLAY: " " },
+    { XDG_SESSION_TYPE: "wayland", PWRSNAP_E2E: "1" }
+  ])("matches the application's session verdict for %j outside E2E", async (session) => {
+    const env = { ...session, XDG_DATA_HOME: tempElectronRoot() };
+    const file = join(env.XDG_DATA_HOME, "applications", "com.pwrdrvr.pwrsnap.dev.desktop");
+    const expected = linuxSessionType(env, "linux") === "wayland" && env.PWRSNAP_E2E !== "1";
+    await runElectronViteDev("node", [], env, { platform: "linux", run: async () => {
+      expect(existsSync(file)).toBe(expected);
+      return 0;
+    } });
+    expect(existsSync(file)).toBe(false);
+  });
+
   it.each([0, 75])("matches the Electron identity through exit %i and removes only its own entry", async (status) => {
     const data = tempElectronRoot();
     const env = { XDG_DATA_HOME: data, XDG_SESSION_TYPE: "wayland" };

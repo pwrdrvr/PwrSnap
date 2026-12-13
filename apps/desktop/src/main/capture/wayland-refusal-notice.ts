@@ -20,18 +20,17 @@
 // cannot be placed. Full Screen and the editor crop tool remain available
 // on hosts with no interactive portal.
 
-import { dialog } from "electron";
+import { dialog, nativeImage } from "electron";
 import type { Result, PwrSnapError } from "@pwrsnap/shared";
 import { hasWaylandScreenshotPicker } from "./wayland-screenshot";
+import { previewSafeRaster } from "../image/safe-raster-decode";
 import { bus } from "../command-bus";
 import { getMainLogger } from "../log";
 import { WAYLAND_SELECTOR_MESSAGE } from "./linux-session";
 
 /**
- * Let the alert leave the screen before the grab. On Wayland the portal
- * always interposes a permission prompt and a source picker, so in
- * practice seconds pass — but a portal configured to remember the choice
- * would not, and a dialog baked into the user's screenshot is exactly the
+ * Let the alert leave the screen before the grab. The portal may take
+ * the screenshot immediately. A dialog baked into the screenshot is the
  * class of bug `hidePwrSnapChromeAndSettle` exists to prevent. Same 50ms
  * compositor flush it uses.
  */
@@ -56,13 +55,32 @@ export function showWaylandRefusalNotice(systemPicker?: SystemPicker): void {
   });
 }
 
+// Even a v2 portal can ignore the interactive hint and return every
+// monitor. Ask about the actual bytes before any import or enrichment.
+export async function confirmWaylandScreenshot(image: Buffer): Promise<boolean> {
+  const { preview, metadata } = await previewSafeRaster(image);
+  const icon = nativeImage.createFromBuffer(preview);
+  if (icon.isEmpty()) throw new Error("Could not preview the system screenshot");
+  const { response } = await dialog.showMessageBox({
+    icon,
+    message: "Save this screenshot to PwrSnap?",
+    detail: `The system returned a ${metadata.widthPx} × ${metadata.heightPx} image. ` +
+      "It may include your entire desktop, even if you requested a selection.",
+    buttons: ["Cancel", "Save Screenshot"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  });
+  return response === 1;
+}
+
 async function offerCapture(systemPicker?: SystemPicker): Promise<void> {
   const offerPicker = systemPicker !== undefined && await hasWaylandScreenshotPicker();
   const { response } = await dialog.showMessageBox({
     type: "info",
     message: "PwrSnap’s selector can’t open on Wayland with more than one display",
     detail: offerPicker
-      ? "Use the system screenshot picker to choose what to capture. Available choices depend on your desktop. " +
+      ? "Request a screenshot from your desktop and confirm it before saving. Selection options vary by desktop. " +
         "You can also capture a full screen and crop it in PwrSnap."
       : WAYLAND_SELECTOR_MESSAGE,
     buttons: offerPicker

@@ -468,7 +468,8 @@ export async function captureScreen(
   options: {
     displayMatch?: GrabDisplayMatch;
     userInitiated?: boolean;
-    allScreens?: readonly Display[];
+    /** Shared by the serial tile grabs of one split or stitched capture. */
+    allScreens?: { displays: readonly Display[]; backend?: "mutter" | "electron" };
   } = {}
 ): Promise<CaptureRegionResult> {
   const display = screen.getAllDisplays().find((d) => d.id === displayId);
@@ -494,7 +495,18 @@ export async function captureScreen(
     }
     const tempPath = join(dir, `${Date.now()}.png`);
     try {
-      const nativePng = options.userInitiated ? await tryGnomeScreenGrab(display, options.allScreens) : null;
+      const batch = options.allScreens;
+      const nativePng = options.userInitiated && batch?.backend !== "electron"
+        ? await tryGnomeScreenGrab(display, batch?.displays)
+        : null;
+      if (batch) {
+        // A picker cannot identify a missing tile among same-shaped monitors.
+        // The first tile chooses for the batch. A later failure rolls it back.
+        batch.backend ??= nativePng ? "mutter" : "electron";
+        if (batch.backend === "mutter" && !nativePng) {
+          throw new Error("GNOME could not capture every display. Try All Screens again.");
+        }
+      }
       const png = nativePng ?? await captureDisplayPng(display, latencyTrace, options.displayMatch);
       const writeStage = latencyTrace?.begin("screen_file_write");
       try {

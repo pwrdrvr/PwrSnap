@@ -56,7 +56,7 @@ export async function tryGnomeScreenGrab(
       encoding: "buffer", timeout: 4000, killSignal: "SIGKILL", maxBuffer: 128 * 1024 * 1024
     }, (error, stdout) => {
       if (error) {
-        log.warn("Mutter unavailable, using desktop picker", {
+        log.warn("Mutter unavailable", {
           code: error.code, signal: error.signal
         });
         resolve(null);
@@ -70,7 +70,7 @@ export async function tryGnomeScreenGrab(
   }
   if (png === null) return null;
   if (!matchesDisplay(png, display)) {
-    log.warn("Unexpected Mutter frame, using desktop picker");
+    log.warn("Unexpected Mutter frame");
     return null;
   }
   log.info("Captured GNOME display", {

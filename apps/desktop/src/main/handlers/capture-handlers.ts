@@ -88,6 +88,8 @@ import {
 } from "../capture/screen-snapshot";
 import { listWindows, type WindowInfo } from "../capture/window-list";
 import {
+  findWindowById,
+  indexWindowSnapshot,
   resolveSelectedWindowTitle,
   resolveSelectionSourceApp,
   resolveSourceAppByRect
@@ -706,17 +708,20 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       // enumeration alongside pixel capture so its ~30-50ms cost does not
       // lengthen the normal path. A free region has no source-window title
       // and therefore performs no extra lookup.
-      const liveWindowsPromise =
-        selection.snappedWindowId === undefined ? null : listWindows();
       const fullWindowCapture =
         selection.fullWindow === true &&
         selection.snappedWindowId !== undefined &&
         !maskToExtents;
+      // On X11 the full-window path reads live pixels by a reusable XID.
+      // Check ownership after obtaining the frame, not before it.
+      const checkLiveOwner = fullWindowCapture && process.platform === "linux";
+      const liveWindowsPromise =
+        selection.snappedWindowId === undefined || checkLiveOwner ? null : listWindows();
       // Fourth path: the selection reaches onto other displays (a window
       // straddling two monitors, picks on several, whole displays). Same
       // crop and mask, drawn from every display's frozen snapshot.
       const crossDisplay = !fullWindowCapture && extraSnapshots.length > 0;
-      const captureResult: CropResult = fullWindowCapture
+      let captureResult: CropResult = fullWindowCapture
         ? await captureWindow(selection.snappedWindowId!)
         : crossDisplay
           ? await cropAcrossDisplaySnapshots(
@@ -754,6 +759,21 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         snapshot
       );
 
+      const liveWindows = !captureResult.ok
+        ? null
+        : checkLiveOwner ? await listWindows() : await liveWindowsPromise;
+      if (checkLiveOwner && captureResult.ok && liveWindows !== null) {
+        const id = selection.snappedWindowId!;
+        const current = findWindowById(liveWindows, id);
+        // A rect-center fallback cannot establish the owner of this id.
+        if (sourceApp?.windowId === id && current && sourceApp.pid !== current.pid) {
+          await unlinkTempPaths([captureResult.tempPath]);
+          captureResult = {
+            ok: false, reason: "validation",
+            message: "The selected window changed owners. Select the window again."
+          };
+        }
+      }
       if (!captureResult.ok) {
         // Crop/window grab failed before we even tried to save. Mirror the
         // cancel choreography: park the pre-shown idle toast, flush, then
@@ -769,13 +789,9 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       }
 
       const sourceWindowTitle =
-        liveWindowsPromise === null
+        liveWindows === null
           ? null
-          : resolveSelectedWindowTitle(
-              selection.snappedWindowId,
-              snapshot,
-              await liveWindowsPromise
-            );
+          : resolveSelectedWindowTitle(selection.snappedWindowId, snapshot, liveWindows);
 
       // We have the pixels. Tear the selector down NOW — BEFORE the save —
       // so the file write (and any Documents TCC prompt it triggers) runs
@@ -1719,7 +1735,8 @@ async function captureSelectionAsSet(args: {
 
   // Pixels are in hand: drop the selector before any file write.
   await args.tearDownSelector();
-  const liveWindows = liveWindowsPromise === null ? null : await liveWindowsPromise;
+  const selectedWindows = indexWindowSnapshot(selection.windowListSnapshot);
+  const liveWindows = liveWindowsPromise === null ? null : indexWindowSnapshot(await liveWindowsPromise);
   const setId = cropped.length >= 2 ? nanoid(16) : null;
   const records: CaptureRecord[] = [];
   for (let i = 0; i < cropped.length; i += 1) {
@@ -1740,18 +1757,14 @@ async function captureSelectionAsSet(args: {
     const snappedWindowId = item.windowId ?? undefined;
     const persisted = await persistAndBroadcast(
       tempPath,
-      resolveSelectionSourceApp(item.rect, snappedWindowId, selection.windowListSnapshot),
+      resolveSelectionSourceApp(item.rect, snappedWindowId, selectedWindows),
       {
         devicePixelRatio: scaleFactor,
         cursorLayer,
         sourceWindowTitle:
           liveWindows === null || snappedWindowId === undefined
             ? null
-            : resolveSelectedWindowTitle(
-                snappedWindowId,
-                selection.windowListSnapshot,
-                liveWindows
-              ),
+            : resolveSelectedWindowTitle(snappedWindowId, selectedWindows, liveWindows),
         ...(setId === null ? {} : { set: { setId, setIndex: i } })
       }
     );

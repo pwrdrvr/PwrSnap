@@ -137,3 +137,36 @@ test("a window manager without an active desktop cannot prove visibility", async
   desktop([{ kind: 0, hidden: false, otherWorkspace: false, pid: 19 }], [physical], false);
   expect((await listWindowsSnapshot()).windows).toEqual([]);
 });
+
+const layoutChanges = ["replace", "scale", "move", "disconnect", "rotate", "reorder", "unchanged"] as const;
+type LayoutChange = typeof layoutChanges[number];
+
+// The helper establishes the root-to-DIP mapping at start. Electron can
+// deliver a display change while Wnck is still reading the window stack.
+async function replayLayoutChange(change: LayoutChange): Promise<void> {
+  const first = { id: 1, bounds: { x: 0, y: 0, width: 800, height: 600 }, scaleFactor: 2 };
+  const second = { ...first, id: 2, bounds: { ...first.bounds, x: 800 } };
+  const layout = [first, second];
+  mocks.displays.mockReturnValue(layout);
+  desktop([{ kind: 0, hidden: false, otherWorkspace: false, pid: 12 }], [physical, { ...physical, x: 1600 }]);
+  const pending = listWindowsSnapshot();
+  switch (change) {
+    case "replace": first.id = 3; break;
+    case "scale": first.scaleFactor = 1; break;
+    case "move": first.bounds.y = 80; break;
+    case "disconnect": layout.pop(); break;
+    case "rotate": first.bounds = { x: 0, y: 0, width: 600, height: 800 }; break;
+    case "reorder": layout.reverse(); break;
+    case "unchanged": break;
+  }
+  const snapshot = await pending;
+  expect(snapshot.windows.map((w) => w.windowId)).toEqual(
+    change === "unchanged" || change === "reorder" ? [1] : []
+  );
+}
+
+test("a replacement monitor cannot inherit pending X11 snap targets", () => replayLayoutChange("replace"));
+
+test("X11 enumeration publishes only against the same display layout", async () => {
+  await fc.assert(fc.asyncProperty(fc.constantFrom(...layoutChanges), replayLayoutChange));
+});

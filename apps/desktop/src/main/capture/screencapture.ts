@@ -348,7 +348,7 @@ function validateRect(rect: Rect, displayId: number): { valid: boolean; message:
  * generously-sized one so we don't accidentally downscale a
  * Retina window).
  *
- * Fallback: if desktopCapturer doesn't surface the window
+ * macOS fallback: if desktopCapturer doesn't surface the window
  * (uncommon — usually means the window has gone away between
  * pickRegion and capture), fall back to `screencapture -l <id>`.
  * Won't ignore occlusion but at least produces SOMETHING.
@@ -390,15 +390,15 @@ export async function captureWindow(
       const match = /^window:(\d+):/.exec(s.id);
       return match !== null && Number(match[1]) === windowId;
     });
+    const thumbnailEmpty = source?.thumbnail.isEmpty() ?? null;
     log.info("desktopCapturer attempt", {
       windowId,
       sourceCount: sources.length,
       matchedSourceId: source?.id ?? null,
       thumbnailSize: source?.thumbnail.getSize() ?? null,
-      thumbnailEmpty: source?.thumbnail.isEmpty() ?? null,
-      sourceIds: sources.slice(0, 10).map((s) => ({ id: s.id, name: s.name }))
+      thumbnailEmpty
     });
-    if (source !== undefined) {
+    if (source !== undefined && !thumbnailEmpty) {
       const png = source.thumbnail.toPNG();
       if (png.length > 0) {
         await writeFile(tempPath, png);
@@ -410,14 +410,17 @@ export async function captureWindow(
         return { ok: true, tempPath, displayId: 0 };
       }
     }
-    log.warn("desktopCapturer didn't surface the requested window — falling back", {
-      windowId
-    });
-  } catch (cause) {
-    log.warn("desktopCapturer threw — falling back", {
-      windowId,
-      message: cause instanceof Error ? cause.message : String(cause)
-    });
+    log.warn("No image for the requested window", { windowId });
+  } catch {
+    log.warn("Window capture failed", { windowId });
+  }
+
+  if (process.platform !== "darwin") {
+    return {
+      ok: false,
+      reason: "error",
+      message: "Couldn’t capture this window. Make sure it is visible and try again."
+    };
   }
 
   // Fallback: `screencapture -l <id>`. Captures the screen rect

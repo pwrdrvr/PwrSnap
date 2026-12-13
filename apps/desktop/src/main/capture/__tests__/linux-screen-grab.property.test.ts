@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import fc from "fast-check";
-import { captureScreen } from "../screencapture";
+import { captureScreen, captureWindow } from "../screencapture";
 
 const mocks = vi.hoisted(() => ({
+  info: vi.fn(),
   getSources: vi.fn(),
   getAllDisplays: vi.fn(),
   writeFile: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock("electron", () => ({
   screen: { getAllDisplays: mocks.getAllDisplays },
   nativeImage: {}
 }));
-vi.mock("../../log", () => ({ getMainLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+vi.mock("../../log", () => ({ getMainLogger: () => ({ info: mocks.info, warn: vi.fn() }) }));
 vi.mock("sharp", () => ({ default: vi.fn() }));
 vi.mock("../permissions", () => ({ classifyCaptureError: () => "error" }));
 
@@ -137,4 +138,21 @@ test.each([true, false])("All Screens sticks with its first backend (Mutter avai
   expect(mocks.getSources).toHaveBeenCalledTimes(nativeFirst ? 0 : 2);
   expect(mocks.execFile).toHaveBeenCalledTimes(nativeFirst ? 2 : 1);
   expect(mocks.writeFile.mock.calls.map(([, bytes]) => bytes)).toEqual(nativeFirst ? [png] : [portal, portal]);
+});
+
+test.each(["missing", "empty", "error", "available"])("X11 window capture keeps titles private and uses only Electron (%s)", async (state) => {
+  vi.stubEnv("XDG_SESSION_TYPE", "x11");
+  vi.stubEnv("DISPLAY", ":0");
+  mocks.execFile.mockImplementation((_file, _args, _options, done) => done(new Error("ENOENT")));
+  const source = {
+    id: "window:101:0", name: "Private document",
+    thumbnail: { isEmpty: () => state === "empty", getSize: () => display.bounds, toPNG: () => state === "empty" ? Buffer.alloc(0) : png }
+  };
+  if (state === "error") mocks.getSources.mockRejectedValueOnce(new Error("unavailable"));
+  else mocks.getSources.mockResolvedValueOnce([state === "missing" ? { ...source, id: "window:102:0" } : source]);
+  const result = await captureWindow(101);
+  expect(result.ok).toBe(state === "available");
+  expect(mocks.writeFile).toHaveBeenCalledTimes(state === "available" ? 1 : 0);
+  expect(mocks.execFile).not.toHaveBeenCalled();
+  expect(JSON.stringify(mocks.info.mock.calls)).not.toContain(source.name);
 });

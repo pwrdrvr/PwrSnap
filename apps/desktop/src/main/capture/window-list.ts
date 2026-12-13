@@ -296,6 +296,15 @@ export type WindowListSnapshot = {
   frontmostBundleId: string | null;
 };
 
+// Wnck reads the stack asynchronously. Keep a value snapshot (including
+// identity) so a hotplug cannot publish coordinates for a different root.
+// Display enumeration order is immaterial to the helper's geometry check.
+function x11Layout(): string {
+  return JSON.stringify(screen.getAllDisplays().map(({ id, bounds, scaleFactor, rotation }) => ({
+    id, bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }, scaleFactor, rotation
+  })).sort((a, b) => a.id - b.id));
+}
+
 /**
  * Enumerate the live on-screen windows + the system's frontmost-app
  * pid. Returns an empty snapshot when the helper isn't available
@@ -335,14 +344,17 @@ export async function listWindowsSnapshot(): Promise<WindowListSnapshot> {
     };
   };
   try {
-    const args = x11 ? ["-c", x11WindowList, JSON.stringify(
-      screen.getAllDisplays().map(({ bounds, scaleFactor }) => ({ bounds, scaleFactor }))
-    )] : [];
+    const layout = x11 ? x11Layout() : null;
+    const args = layout === null ? [] : ["-c", x11WindowList, layout];
     const { stdout } = await execFileAsync(helper, args, {
       ...(x11 ? { env: { ...process.env, GDK_BACKEND: "x11", GDK_SCALE: "1" } } : {}),
       timeout: 2_000,
       maxBuffer: 4 * 1024 * 1024
     });
+    if (layout !== null && layout !== x11Layout()) {
+      log.warn("Discarding X11 window list after display change");
+      return { windows: [], frontmostPid: null, frontmostBundleId: null };
+    }
     const snapshot = parseHelperOutput(stdout);
     log.debug("window-list helper completed", {
       ...diagnostics(),

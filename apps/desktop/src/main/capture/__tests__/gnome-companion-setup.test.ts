@@ -4,6 +4,7 @@ import { setupGnomeCompanion } from "../gnome-companion-setup";
 const mocks = vi.hoisted(() => ({
   dialog: vi.fn(),
   active: vi.fn(),
+  shellVersion: vi.fn(),
   commands: [] as string[],
   files: new Map<string, string>(),
   cleanup: vi.fn()
@@ -18,7 +19,7 @@ vi.mock("node:fs/promises", () => ({
 vi.mock("node:child_process", async () => {
   const { promisify } = await import("node:util");
   const run = async (path: string, args: string[]) => {
-    if (path === "/usr/bin/gnome-shell") return { stdout: "GNOME Shell 50.1" };
+    if (path === "/usr/bin/gdbus") return mocks.shellVersion(args);
     mocks.commands.push(args[0]!);
     if (args[0] === "enable" && !mocks.commands.includes("install")) throw new Error("missing");
     return { stdout: "" };
@@ -28,8 +29,29 @@ vi.mock("node:child_process", async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.shellVersion.mockResolvedValue({ stdout: "(<'50.1'>,)\n" });
   mocks.commands.length = 0;
   mocks.files.clear();
+});
+
+test.each([
+  ["(<'50'>,)", true],
+  ["(<'50.1'>,)\n", true],
+  ["(<'49.9'>,)", false],
+  ["(<'51'>,)", false],
+  ["(<'500'>,)", false],
+  ["GNOME Shell 50.1", false]
+] as const)("only a supported running Shell can reach setup (%s)", async (stdout, supported) => {
+  mocks.shellVersion.mockResolvedValue({ stdout });
+  mocks.active.mockResolvedValue(false);
+  mocks.dialog.mockResolvedValue({ response: 0 });
+  await setupGnomeCompanion();
+  expect(mocks.shellVersion).toHaveBeenCalledWith([
+    "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell",
+    "--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Shell", "ShellVersion"
+  ]);
+  expect(mocks.active).toHaveBeenCalledTimes(supported ? 1 : 0);
+  expect(mocks.commands).toEqual([]);
 });
 
 test.each([

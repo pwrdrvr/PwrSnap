@@ -20,10 +20,12 @@ export async function setupGnomeCompanion(): Promise<void> {
   if (open) return;
   open = true;
   try {
-    const { stdout } = await promisify(execFile)("/usr/bin/gnome-shell", ["--version"], {
-      timeout: 3000, env: { ...process.env, LC_ALL: "C" }
-    });
-    if (!/^GNOME Shell 50(?:\.|\s|$)/.test(stdout)) {
+    // The running Shell can differ from the installed binary after an upgrade.
+    const { stdout } = await promisify(execFile)("/usr/bin/gdbus", [
+      "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell",
+      "--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Shell", "ShellVersion"
+    ], { timeout: 3000, maxBuffer: 32768 });
+    if (!/^\(<'50(?:\.[^']+)?'>,\)$/.test(stdout.trim())) {
       await dialog.showMessageBox({
         message: "The PwrSnap window picker extension supports GNOME 50.",
         detail: "Capture Window will keep using the system picker."

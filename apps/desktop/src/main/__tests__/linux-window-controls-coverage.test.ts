@@ -171,10 +171,19 @@ describe("Linux caption-button coverage", () => {
     expect(allBlocks(libraryCss, ".ps-wincontrols")).toMatch(/flex:\s*0\s+0\s+auto/);
     expect(allBlocks(libraryCss, ".ps-wincontrols__btn")).toMatch(/flex:\s*0\s+0\s+auto/);
 
-    expect(allBlocks(settingsCss, ".pss__title-crumb")).toMatch(/min-width:\s*0/);
+    const settingsCrumb = allBlocks(settingsCss, ".pss__title-crumb");
+    expect(settingsCrumb).toMatch(/min-width:\s*0/);
+    // Keep overflow visible on the crumb wrapper so `.pss__title-crumb-link`'s
+    // focus ring is never clipped; `.here` owns the ellipsis overflow.
+    expect(settingsCrumb).not.toMatch(/overflow:\s*hidden/);
     expect(allBlocks(settingsCss, ".pss__title-crumb .here")).toMatch(/text-overflow:\s*ellipsis/);
 
-    expect(allBlocks(sizzleCss, ".szl__title-crumb")).toMatch(/min-width:\s*0/);
+    const sizzleCrumb = allBlocks(sizzleCss, ".szl__title-crumb");
+    expect(sizzleCrumb).toMatch(/min-width:\s*0/);
+    // Keep overflow visible on the crumb wrapper so `.szl__title-crumb-btn`'s
+    // negative-margin pill and focus ring are never clipped; `.szl__title-here`
+    // owns the ellipsis overflow.
+    expect(sizzleCrumb).not.toMatch(/overflow:\s*hidden/);
     expect(allBlocks(sizzleCss, ".szl__title-here")).toMatch(/text-overflow:\s*ellipsis/);
 
     expect(allBlocks(documentsCss, ".ps-doc")).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);

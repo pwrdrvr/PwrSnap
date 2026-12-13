@@ -76,7 +76,6 @@
   gap: 8px;
   margin-left: 16px;
   min-width: 0;
-  overflow: hidden;
   font: 600 11px/1 var(--font-sans);
   color: var(--text-muted);
   letter-spacing: 0.08em;

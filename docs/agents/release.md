@@ -20,8 +20,9 @@ AGENTS.md or one of the other files in `docs/agents/`.
   [docs/third-party-license-notices.md](../../docs/third-party-license-notices.md).
 - macOS and Windows both ship: signed/notarized Apple Silicon and universal DMGs and a
   signed NSIS x64 installer (plus the winget manifests under
-  [docs/windows/winget](../../docs/windows/winget)). Linux is not a distribution
-  target — the Linux CI job is E2E only. The old "macOS-first, cross-platform
+  [docs/windows/winget](../../docs/windows/winget)). Linux ships native x64 and
+  arm64 DEB, RPM, pacman and portable archives.
+  The old "macOS-first, cross-platform
   deferred to Phase 8" framing is history; do not write new platform-
   exclusive copy anywhere a user can read it (see the `description` section
   below for where that bit us).

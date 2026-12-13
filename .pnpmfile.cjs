@@ -79,12 +79,8 @@ function isGitSpec(spec) {
 //     of sharp's optional dependencies, at sharp's OWN version: the wasm
 //     binding is built from the same release, and deriving the version here
 //     means a Dependabot sharp bump moves both together.
-//   • `@img/sharp-wasm32` has no platform fields, so as-is it would install
-//     on every host — including the macOS and Windows hosts that stage
-//     release builds, which would ship ~10 MB of LGPL libvips that the
-//     license notice never discloses. Gate it to linux: Linux hosts install
-//     it, and the release hosts skip it because linux is not in their
-//     pnpm-workspace.yaml supportedArchitectures.
+//   • Materialize wasm on every host for the common license notice.
+//     The packaging stages prune all foreign bindings before building.
 //   • sharp's FreeBSD and WebContainers wrappers also depend on it, and
 //     both are platform-skipped everywhere we install. pnpm reaches
 //     `@img/sharp-wasm32` through them first, marks it skipped with them,
@@ -113,10 +109,10 @@ function wireSharpWasmForLinux(pkg) {
   if (pkg.name !== SHARP_WASM_PACKAGE) return;
   // pnpm 12 fills absent platform fields from package-name tokens. Leaving
   // cpu unset makes it infer wasm32 and skip the package on native Linux.
-  // The wasm runtime works on every host CPU; declare that explicitly while
-  // retaining the Linux-only OS gate for release/license boundaries.
+  // The wasm runtime works on every host CPU; declare that explicitly for
+  // both CPU and OS so all hosts generate the same notices.
   pkg.cpu = ["any"];
-  pkg.os = ["linux"];
+  pkg.os = ["any"];
 }
 
 function readPackage(pkg) {

@@ -92,8 +92,7 @@ const NOTICE_RECORD_LINE = /^- (\S+@\S*) \| /gm;
 // platform is able to notice; that is exactly how the notice came to claim
 // @img/sharp-darwin-arm64@0.34.5 while 0.35.3 shipped.
 //
-// There is no `linux:` block in electron-builder.yml — Linux is a build gate
-// only, nothing Linux-native is distributed — so no linux slice is listed.
+// Linux ships the WebAssembly runtime on both architectures.
 
 // Both Darwin libvips slices ship the same payload under the same terms; keep
 // one descriptor so their relink offers cannot drift apart.
@@ -153,6 +152,18 @@ export const SHIPPED_PLATFORM_PACKAGES = [
       sourceRepo: "https://github.com/lovell/sharp-libvips",
     },
   },
+  {
+    name: "@img/sharp-wasm32",
+    resolveFrom: "sharp",
+    shippedIn: "Linux build (x64 and arm64)",
+    lgpl: {
+      library: "libvips",
+      form: "part of a replaceable sharp WebAssembly module in resources/app.asar.unpacked/node_modules/@img/sharp-wasm32/lib",
+      sourceRepo: "https://github.com/lovell/sharp-libvips",
+    },
+  },
+  { name: "@emnapi/runtime", resolveFrom: "@img/sharp-wasm32", shippedIn: "Linux build" },
+  { name: "tslib", resolveFrom: "@emnapi/runtime", shippedIn: "Linux build" },
 ];
 
 /**
@@ -411,7 +422,7 @@ export function locateShippedPlatformPackages(
     // actually ships. If the installed copy disagrees, the notice would name a
     // version the artifact does not contain. Only checked when the pin is an
     // exact version — a range legitimately cannot be compared this way.
-    const pin = readPackageJson(parentPath)?.optionalDependencies?.[entry.name];
+    const pin = entry.name === "@img/sharp-wasm32" ? sharp.version : readPackageJson(parentPath)?.optionalDependencies?.[entry.name];
     if (
       typeof pin === "string" &&
       EXACT_VERSION.test(pin.trim()) &&

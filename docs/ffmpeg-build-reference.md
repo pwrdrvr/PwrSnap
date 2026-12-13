@@ -247,7 +247,7 @@ grep -E "CONFIG_(ZLIB|PNG_DECODER)\b" ffbuild/config.mak
 |---|---|---|
 | macOS (universal) | yes | yes |
 | Windows (x64) | yes | yes — injected by `scripts/package-win.mjs` |
-| Linux (x64) | no — dropped 2026-08-17 | no — there is no `linux:` section in `electron-builder.yml` |
+| Linux (x64 and arm64) | no | system FFmpeg on PATH |
 
 Every platform the build repo builds is packaged by PwrSnap. That is now
 enforced, not observed: the build repo's `npm run check` fails if its build
@@ -263,11 +263,9 @@ external dependency. Video export and Sizzle reel rendering both need H.264, so
 wiring that artifact into a Linux package would have failed at runtime while its
 green check advertised Linux support that did not exist.
 
-Linux packaging is Phase 8 (see `CLAUDE.md`, "macOS-first … cross-platform
-deferred to Phase 8") and starts with the H.264 licensing decision, not with the
-build. The restore recipe — profile shape, the `apt-get` line, and the
-PwrSnap-side `electron-builder.yml` / `release.yml` wiring — lives in the comment
-where the profile used to be in the build repo's `scripts/lib/config.mjs`.
+Linux packages now depend on the distribution's FFmpeg. No Linux CLI is
+redistributed. Codec availability depends on the host package. Electron's
+own libffmpeg.so remains part of its runtime.
 
 **This did not require a pin bump.** The macOS and Windows profiles are unchanged
 by the drop. That historical cleanup did not change the consumer pin.

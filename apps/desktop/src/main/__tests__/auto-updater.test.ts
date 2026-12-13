@@ -5,6 +5,7 @@ type UpdateEventHandler = (info?: { version?: string }) => void;
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, Set<UpdateEventHandler>>();
   return {
+    packaged: false,
     logInfo: vi.fn(),
     appPaths: { userData: "", home: "" },
     handlers,
@@ -39,6 +40,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("electron", (): Partial<typeof import("electron")> => ({
   app: {
+    get isPackaged() { return mocks.packaged; },
     getVersion: () => mocks.autoUpdater.currentVersion.version,
     getPath: (name: string) => {
       if (name === "userData") return mocks.appPaths.userData;
@@ -320,6 +322,7 @@ describe("auto updater selection", () => {
   });
 
   afterEach(async () => {
+    mocks.packaged = false;
     vi.restoreAllMocks();
     process.env.NODE_ENV = originalNodeEnv;
     Object.defineProperty(process, "platform", {
@@ -339,6 +342,43 @@ describe("auto updater selection", () => {
     await updater.checkForAppUpdatesNow("startup");
     return updater;
   }
+
+  test("portable Linux never contacts a feed or hands off to AppImage", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    mocks.packaged = true;
+    const linux = await import("../linux-updates");
+    vi.spyOn(linux, "linuxFormat").mockReturnValue(undefined);
+    const updater = await importAutoUpdater();
+    updater.initAppUpdater(() => mocks.resolveSelection());
+    for (const trigger of ["manual", "menu", "periodic", "selection"] as const) {
+      expect(await updater.checkForAppUpdatesNow(trigger)).toMatchObject({
+        status: "skipped", reason: expect.stringContaining("tar.gz")
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  test("native Linux needs an uploaded channel and the matching versioned package", async () => {
+    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    mocks.packaged = true;
+    const linux = await import("../linux-updates");
+    const format = vi.spyOn(linux, "linuxFormat");
+    const updater = await importAutoUpdater();
+    for (const kind of ["deb", "rpm", "pacman"] as const) {
+      format.mockReturnValue(kind);
+      const names = linux.linuxUpdateAssets(process.arch, kind, "v1.2.0");
+      const select = (names: string[], state = "uploaded") =>
+        updater.selectAppUpdateReleases([githubRelease("v1.2.0", {
+          assets: names.map(name => ({name, state}))
+        })]).latest;
+      expect(select(names)?.tag_name).toBe("v1.2.0");
+      expect(select(names, "new")).toBeUndefined();
+      for (const name of names) expect(select([name])).toBeUndefined();
+      expect(select(names.map(name => name.replace("1.2.0", "1.1.0")))).toBeUndefined();
+      expect(select(names.map(name => name.replace("1.2.0-", "")))).toBeUndefined();
+    }
+  });
 
   test("changing the selected track revalidates and downloads, unrelated writes do not", async () => {
     const updater = await startWithoutUpdate();
@@ -472,6 +512,7 @@ describe("auto updater selection", () => {
     await vi.waitFor(() => expect(updater.readAppUpdateStatus().status).toBe("canceled"));
     await updater.readAppUpdateReleaseVersions();
     expect(mocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    mocks.packaged = false;
     vi.restoreAllMocks();
   });
 

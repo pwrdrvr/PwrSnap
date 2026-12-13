@@ -156,6 +156,10 @@ for (const unexpected of ["ci:windows-package", "\n  windows-package:\n"]) {
 
 for (const expected of [
   "  linux-build:",
+  "uses: ./.github/workflows/linux-packaging.yml",
+  "pattern: desktop-release-linux-*",
+  "node apps/desktop/scripts/linux-release-artifacts.mjs linux-dist",
+  '"${linux_assets[@]}"',
   "  windows-prepare:",
   "  windows-sign:",
   "  publish-release-assets:",

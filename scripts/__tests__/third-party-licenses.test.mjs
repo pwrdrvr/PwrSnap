@@ -579,14 +579,14 @@ describe("locateShippedPlatformPackages", () => {
     // electron-builder.yml ships a universal macOS dmg/zip and an x64 Windows
     // nsis. An exact-set assertion, because a one-directional `toContain` check
     // cannot catch an ADDED entry — and over-claiming makes the notice assert
-    // PwrSnap distributes an artifact it does not. Linux is a build gate only
-    // (no `linux:` block), so no Linux slice belongs here.
+    // PwrSnap distributes an artifact it does not.
     expect(SHIPPED_PLATFORM_PACKAGES.map((entry) => entry.name)).toEqual([
       "@img/sharp-darwin-arm64",
       "@img/sharp-darwin-x64",
       "@img/sharp-libvips-darwin-arm64",
       "@img/sharp-libvips-darwin-x64",
       "@img/sharp-win32-x64",
+      "@img/sharp-wasm32", "@emnapi/runtime", "tslib",
     ]);
   });
 
@@ -905,6 +905,9 @@ describe("weak-copyleft disclosure", () => {
         { name: "@img/sharp-libvips-darwin-arm64", version: "1.3.2", license: "LGPL-3.0-or-later", parent: "@img/sharp-darwin-arm64" },
         { name: "@img/sharp-libvips-darwin-x64", version: "1.3.2", license: "LGPL-3.0-or-later", parent: "@img/sharp-darwin-x64" },
         { name: "@img/sharp-win32-x64", version: "0.35.3", license: "Apache-2.0 AND LGPL-3.0-or-later", licenseText: "Apache" },
+        { name: "@img/sharp-wasm32", version: "0.35.3", license: "Apache-2.0 AND LGPL-3.0-or-later AND MIT" },
+        { name: "@emnapi/runtime", version: "1.11.3", license: "MIT", parent: "@img/sharp-wasm32" },
+        { name: "tslib", version: "2.8.1", license: "0BSD", parent: "@emnapi/runtime" },
       ],
     });
 

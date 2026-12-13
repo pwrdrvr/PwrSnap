@@ -118,7 +118,10 @@ The Windows installer is Authenticode-signed and runs on
 Windows 10 or Windows 11, x64. A release lists it as `PwrSnap-<version>-windows-x64-setup.exe`;
 `PwrSnap.Setup.exe` is the same file under a stable name, and
 `PwrSnap-windows-SHA256SUMS` carries its checksum. There is no Windows arm64
-build. Linux desktop support is not shipped.
+build.
+
+[Linux installation and updates](docs/linux.md) covers AMD64 and ARM64
+downloads for Debian, RPM and pacman systems and portable tar archives.
 
 On Windows, recordings have no audio yet. The details are in the
 [Windows guide](docs/windows/README.md).

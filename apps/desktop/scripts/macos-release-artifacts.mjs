@@ -70,9 +70,7 @@ export function pruneStagedSharp(stage, arch) {
   if (!MAC_ARCHES.includes(arch)) throw new Error(`Unsupported macOS architecture: ${arch}`);
   const nodeModulesDir = join(stage, "node_modules");
   const target = { nodeModulesDir, platform: "darwin", arch };
-  // Refuse before deleting anything: a slice no shipped target uses (notably
-  // the Linux-only @img/sharp-wasm32, whose LGPL libvips THIRD_PARTY_LICENSES
-  // does not disclose) means the deploy or the injection changed.
+  // Refuse unknown slices before deleting anything.
   const unknown = inspectSharpNativePackages(target).removed.filter((name) => !isShippedSharpNativePackage(name));
   if (unknown.length > 0) {
     throw new Error(`Staged Sharp package(s) no shipped target uses: ${scoped(unknown)}. Refusing to prune them quietly; find what put them in the stage.`);

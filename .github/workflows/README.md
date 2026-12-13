@@ -14,6 +14,10 @@ If another label changes workflow behavior, document it here in the same change.
 
 ## Changed-file scope
 
+The separate `linux-packaging.yml` workflow runs for packaging changes,
+on manual dispatch and on release. It builds and verifies native x64 and
+arm64 packages and tests installed startup on GitHub-hosted Ubuntu runners.
+
 Both classifiers diff the checked-out PR merge against its verified base parent.
 On main they compare the push's before and after commits. Git reports renames
 as deletions and additions. Missing history, forced pushes, release branches

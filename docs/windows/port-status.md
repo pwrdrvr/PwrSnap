@@ -26,8 +26,7 @@ functional on Windows, and signed releases now ship. This document tracks
 that workstream: the architecture decisions, what has landed, and what
 remains.
 
-Linux remains fully deferred. This document covers **Windows only** (call it
-Phase 8a); Linux is Phase 8b and unplanned.
+This document covers Windows. See [Linux installation](../linux.md) for Linux packages.
 
 **Verification posture:** unit + E2E run on `windows-latest` in CI; interactive
 behavior is verified over RDP on a semi-durable EC2 Windows dev box (the SSM
@@ -138,8 +137,6 @@ Cross-cutting:
 
 ### ❌ Out of scope here
 
-- **Linux** (Phase 8b) — still fully deferred; `desktopCapturer` is portable but
-  Wayland/X11 capture, tray, and global-shortcut behavior need their own pass.
 - **macOS-only features on Windows** - Quick Look thumbnail/preview extensions,
   the ScreenCaptureKit recorder implementation, and presenter-cam segmentation.
   Video capture now has a Windows FFmpeg backend; a future Windows Graphics

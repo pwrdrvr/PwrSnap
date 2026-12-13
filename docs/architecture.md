@@ -693,7 +693,10 @@ measured against a seeded large library rather than a handful of captures.
   neither compositor depends on a restricted video framework.
 - **Windows.** Ships signed, with a known backlog tracked in
   [docs/windows/port-status.md](windows/port-status.md) §Status. No Arm64
-  package yet; no distributed Linux desktop build.
+  package yet.
+- **Linux.** Native x64 and arm64 packages use the distribution's FFmpeg,
+  desktop services and package manager. Portable archives update manually.
+  See [Linux installation](linux.md).
 - **Cloud sync and alternate storage targets** (Drive / Dropbox / S3 / R2)
   are named goals with no shipped implementation. Nothing in the current
   storage model blocks them — bundles are already portable files.

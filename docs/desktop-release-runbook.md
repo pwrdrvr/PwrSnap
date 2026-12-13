@@ -8,8 +8,8 @@
 
 This runbook covers cutting v0.x and v1.x desktop releases. macOS ships as a
 pair of Apple Silicon-only and universal Apple Silicon + Intel builds outside the Mac App Store; Windows ships
-as an Azure Artifact Signed x64 NSIS installer. Linux distribution remains
-Phase 8b, but a native Linux desktop build is a required release gate.
+as an Azure Artifact Signed x64 NSIS installer. Linux ships [native packages and portable
+archives](linux.md) on both AMD64 and ARM64.
 
 All CI-published GitHub Releases are created as **Pre-release** entries by
 default, even when the version string has no prerelease suffix. Promotion to
@@ -279,9 +279,14 @@ The release workflow separates preparation, signing, and publication:
    the pinned macOS FFmpeg artifact, signs/notarizes/packages with
    `--sign-stage-only --no-publish`, and uploads the macOS payload. It does not
    check out source or install dependencies.
-3. **`linux-build`** checks out the tag on Ubuntu and runs the desktop build.
-   Linux packages are not shipped yet, but a Linux regression blocks release
-   creation.
+3. **`linux-build`** calls `linux-packaging.yml` at the resolved release commit
+   on GitHub-hosted Ubuntu 24.04 x64 and arm64. Both jobs validate all four
+   packages, install the DEB and launch it under Xvfb as a regular user.
+   The same workflow runs on packaging PRs and by manual dispatch without
+   signing credentials. For a local build use `pnpm --filter @pwrsnap/desktop
+   package:linux` with Rust, rpm, rpm2cpio, cpio, desktop-file-utils
+   and gzip installed. Run `node apps/desktop/scripts/verify-linux-packages.mjs
+   apps/desktop/release-stage/dist VERSION` with the desktop version.
 4. **`windows-prepare`** builds a hoisted, self-contained Windows stage without
    signing credentials. It archives the stage and records its SHA-256.
 5. **`windows-sign`** runs inside `windows-signing`, verifies the archive,
@@ -295,7 +300,8 @@ The release workflow separates preparation, signing, and publication:
    jobs. Only this job creates the GitHub Pre-release, with changelog notes,
    macOS DMG/ZIP/updater metadata, the stable `PwrSnap.dmg` alias, the signed
    Windows installer/updater metadata, the stable `PwrSnap.Setup.exe` alias,
-   and checksums.
+   all 20 Linux assets and checksums. Before drafting, recompute each Linux
+   digest and verify the complete inventory and both native updater feeds.
 
 ### Verify published assets
 

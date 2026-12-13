@@ -502,8 +502,7 @@ function universalSharpAsarListing() {
   ];
 }
 
-// The Linux-only wasm build: .pnpmfile.cjs gates it to os: linux, and
-// THIRD_PARTY_LICENSES does not disclose its LGPL libvips.
+// Linux requires this package, and every macOS or Windows payload rejects it.
 const wasmAsarEntries = [
   "/node_modules/@img/sharp-wasm32/package.json",
   "/node_modules/@img/sharp-wasm32/lib/sharp-wasm32.node.wasm"
@@ -581,7 +580,7 @@ describe("universal macOS Sharp runtime", () => {
     ]);
   });
 
-  test("refuses @img/sharp-wasm32 on every shipped target", () => {
+  test("refuses @img/sharp-wasm32 on macOS and Windows", () => {
     for (const [platform, arch, base] of [
       ["darwin", "universal", universalSharpAsarListing()],
       ["darwin", "arm64", universalSharpAsarListing().filter((entry) => !entry.includes("-x64/"))],
@@ -597,8 +596,8 @@ describe("universal macOS Sharp runtime", () => {
 
   test("fails closed for a target nobody mapped", () => {
     const listing = universalSharpAsarListing();
-    expect(() => findForeignSharpAsarPackages(listing, "linux", "x64")).toThrow(
-      /unsupported Sharp package target: linux\/x64/
+    expect(() => findForeignSharpAsarPackages(listing, "linux", "ia32")).toThrow(
+      /unsupported Sharp package target: linux\/ia32/
     );
     expect(() => findForeignSharpAsarPackages(listing, "darwin", "ia32")).toThrow(
       /unsupported Sharp package target: darwin\/ia32/
@@ -702,4 +701,19 @@ describe("packaged renderer HTML", () => {
     expect(remoteScripts).toHaveLength(1);
     expect(remoteScripts[0].entry).toBe("/out/renderer/index.html");
   });
+});
+
+test.each(["x64", "arm64"])("Linux %s requires the full wasm dependency chain and refuses native sharp", arch => {
+  const linux = [
+    ...universalSharpAsarListing().filter(path => !path.includes("darwin")),
+    ...wasmAsarEntries,
+    "/node_modules/@emnapi/runtime/package.json",
+    "/node_modules/tslib/package.json"
+  ];
+  verifySharpAsarRuntime(linux, "linux", arch);
+  for (const path of linux.filter(entry => entry.endsWith("package.json"))) {
+    expect(() => verifySharpAsarRuntime(linux.filter(entry => entry !== path), "linux", arch)).toThrow();
+  }
+  const leaked = `/node_modules/sharp/node_modules/@img/sharp-linux-${arch}/package.json`;
+  expect(() => verifySharpAsarRuntime([...linux, leaked], "linux", arch)).toThrow(/foreign Sharp/);
 });

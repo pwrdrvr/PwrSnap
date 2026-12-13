@@ -98,15 +98,14 @@ Four things that bite:
   isolated layout hides a sibling from sharp's loader. The hook adds it to
   sharp's optional dependencies at sharp's own version. It declares `cpu: any`
   explicitly: pnpm 12 otherwise infers `wasm32` from the name and skips it on
-  native Linux CPUs. It gates the package to `os: linux` so macOS and Windows
-  release staging never ship it (the license notice does not disclose it).
-  It also drops the edge from sharp's
+  native Linux CPUs. Every host installs the wasm package for license
+  enumeration. The hook also drops the edge from sharp's
   FreeBSD and WebContainers wrappers: pnpm 10.33 otherwise reaches the
   package through them first, skips it along with them, and never
   reconsiders.
-- **Every shipped target refuses it at release time, too.** pnpm never
-  removes an installed package that the lockfile now skips, so a stale tree
-  can still hold it. `verify-asar-contents` fails any Sharp native package the
+- **Only Linux ships wasm.** The Linux stage declares the hook's wasm edge
+  in sharp's staged manifest and removes native slices. Other targets prune
+  wasm. `verify-asar-contents` fails any Sharp native package the
   target does not use, in the asar and in `app.asar.unpacked`, on universal
   mac as well. Before packaging, `pruneStagedSharp` narrows each mac stage's
   sharp manifest to the target's slices, because electron-builder follows
@@ -122,8 +121,7 @@ Four things that bite:
 The wasm build is slower. It also rasterizes SVG with resvg instead of
 librsvg, and renders SVG `<text>` blank. Text annotations are unaffected:
 they bake through Chromium (`text-html-bake.ts`). On Linux, the cart drag
-icon's labels draw no glyphs. Linux is not a distribution target, so this
-covers the Linux E2E job and Linux dev runs. Plain Node on Linux (vitest,
+icon's labels draw no glyphs. Plain Node on Linux (vitest,
 scripts, the Playwright runner) keeps the native addon, because it has no
 second glib.
 

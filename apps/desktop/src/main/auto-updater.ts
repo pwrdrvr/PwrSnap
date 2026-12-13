@@ -22,6 +22,7 @@ import { app, autoUpdater as electronNativeUpdater, BaseWindow } from "electron"
 import { waitForUpdateCheckSlot } from "./update-check-wait";
 import { onWindowCloseCancelled } from "./window-close-cancellation";
 import electronUpdater from "electron-updater";
+import { createLinuxUpdater, linuxFormat, linuxUpdateAssets } from "./linux-updates";
 import type {
   AppUpdateCancelResult,
   AppUpdateCheckResult,
@@ -53,6 +54,19 @@ import {
 } from "./update-release-state";
 export { APP_UPDATE_CHECK_INTERVAL_MS, APP_UPDATE_FIRST_CHECK_DELAY_MS } from "./update-release-state";
 
+let linuxUpdater: typeof electronUpdater.autoUpdater | undefined;
+function packagedLinux(): boolean {
+  return process.platform === "linux" && app.isPackaged === true;
+}
+
+function portableUpdateNotice(): AppUpdateCheckResult | undefined {
+  if (!packagedLinux() || linuxFormat()) return undefined;
+  return {
+    status: "skipped",
+    reason: "Download the Linux tar.gz for your CPU from https://github.com/pwrdrvr/PwrSnap/releases, quit PwrSnap and replace the extracted directory."
+  };
+}
+
 // Access `autoUpdater` lazily. electron-updater exposes it as a
 // property getter that constructs `MacUpdater` on first access,
 // and MacUpdater's constructor reads `app.getVersion()`. A
@@ -62,6 +76,10 @@ export { APP_UPDATE_CHECK_INTERVAL_MS, APP_UPDATE_FIRST_CHECK_DELAY_MS } from ".
 // only partial-mocks `electron`. Looking it up per-call instead
 // keeps the import side-effect-free.
 function autoUpdater(): typeof electronUpdater.autoUpdater {
+  if (packagedLinux()) {
+    const format = linuxFormat();
+    if (format) return linuxUpdater ??= createLinuxUpdater(format);
+  }
   return electronUpdater.autoUpdater;
 }
 
@@ -702,7 +720,7 @@ function syncAutoInstallOnAppQuit(updateSelection: UpdateSelectionKey): void {
   // but electron-updater still points at it. Quitting now must not try to run
   // it. macOS keeps this on — MacUpdater reads it when the newer download
   // lands, and it is what makes Squirrel stage that build at all.
-  if (supersedingDownload !== undefined && process.platform !== "darwin") {
+  if (packagedLinux() || (supersedingDownload !== undefined && process.platform !== "darwin")) {
     updater.autoInstallOnAppQuit = false;
     return;
   }
@@ -977,6 +995,11 @@ export async function checkForAppUpdatesNow(
     return simulateDevUpdateCheck(trigger);
   }
 
+  const manual = portableUpdateNotice();
+  if (manual) {
+    setUpdateStatus(manual);
+    return manual;
+  }
   const requestedSelection = updateSelectionKey(selection);
   return waitForUpdateCheckSlot(
     requestedSelection,
@@ -1580,6 +1603,12 @@ function hasUploadedReleaseAsset(
 }
 
 function hasPlatformUpdateAssets(release: GitHubRelease): boolean {
+  if (packagedLinux()) {
+    const format = linuxFormat();
+    if (!format || !release.tag_name) return false;
+    return linuxUpdateAssets(process.arch, format, release.tag_name)
+      .every((asset) => hasUploadedReleaseAsset(release, (name) => name === asset));
+  }
   if (process.platform === "win32") {
     const hasChannelFile = hasUploadedReleaseAsset(
       release,
@@ -2328,9 +2357,15 @@ export function initAppUpdater(selectionResolver: SelectionResolver): void {
     return;
   }
 
+  const manual = portableUpdateNotice();
+  if (manual) {
+    setUpdateStatus(manual);
+    return;
+  }
   autoUpdater().logger = log as unknown as Console;
   autoUpdater().autoDownload = true;
-  autoUpdater().autoInstallOnAppQuit = true;
+  // Polkit authorization requires an explicit Restart, never ordinary quit.
+  autoUpdater().autoInstallOnAppQuit = !packagedLinux();
   configureAutoUpdaterChannel();
   const pendingInstallFailed = reconcilePendingInstallAttemptOnBoot();
   reconcileAppUpdateSelection();

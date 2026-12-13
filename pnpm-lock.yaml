@@ -180,7 +180,7 @@ overrides:
   tar: 8.0.4
   undici@7: 7.30.1
 
-pnpmfileChecksum: sha256-0yn1Uqytqut/elypYRfsWuDPVsWZj1YJ00R31+hde1o=
+pnpmfileChecksum: sha256-b3gPXfU4Ep8WxtbYKQ3Ixk0aiLtxltTx30J4aNSIFeQ=
 
 untrackedPnpmfileReadPackageHook: false
 
@@ -1066,7 +1066,7 @@ packages:
     resolution: {integrity: sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==}
     engines: {node: '>=20.9.0'}
     cpu: [any]
-    os: [linux]
+    os: [any]
 
   '@img/sharp-webcontainers-wasm32@0.35.5':
     resolution: {integrity: sha512-hfhF/FmoQyTUkA0bIKFOtw536BQSeBMe6BF6QyWlrPxT754+TFLaZ7sKKTfvvM0yJgKgaYTwnFCIZ/GuDw5SUA==}

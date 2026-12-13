@@ -23,8 +23,7 @@
  * files. The screen-snapshot helper owns pagefile-backed selector snapshots.
  * The macOS-only Swift/.appex targets are skipped on Windows.
  *
- * Linux — no native helpers; the build is a no-op so unit tests + Linux
- * CI keep working.
+ * Linux builds only the host Rust MCP transport. Capture uses host services.
  */
 
 import { spawnSync, execFileSync } from "node:child_process";

@@ -117,9 +117,10 @@ on macOS and Linux CI. **That determinism is load-bearing** — if you change
 update `SHIPPED_PLATFORM_PACKAGES` to match and re-check that macOS and Linux
 still produce identical output.
 
-There is deliberately no Linux slice in that list. Linux is a build gate only
-(the "Validate Linux desktop build" job); there is no `linux:` block in
-`electron-builder.yml`, so nothing Linux-native is distributed.
+Linux ships `@img/sharp-wasm32`, `@emnapi/runtime` and `tslib`. The
+pnpm hook makes the wasm tree available to every notice generator. Its
+replaceable WebAssembly module includes LGPL libvips. Linux uses the
+distribution's FFmpeg CLI, outside the bundled FFmpeg source offer.
 
 Resolution walks `node_modules` upward from each slice's **own parent**, which
 is how Node itself resolves a dependency and how pnpm's virtual store is laid

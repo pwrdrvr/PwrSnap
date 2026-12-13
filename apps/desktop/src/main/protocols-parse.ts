@@ -7,6 +7,12 @@
 // in the path component instead of the host (Chromium lowercases the
 // authority for any standard scheme; nanoid ids are mixed-case).
 
+import {
+  isValidLinuxPathIdentifier,
+  isValidSimpleBundleIdentifier,
+  isValidWindowsExeIdentifier
+} from "./app-icons/app-icon-paths";
+
 export const SCHEMES = {
   capture: "pwrsnap-capture",
   cache: "pwrsnap-cache",
@@ -236,10 +242,11 @@ export function captureSrcUrl(captureId: string): string {
 
 /**
  * Parse `pwrsnap-app-icon://r/<identifier>` → the platform app identifier.
- * macOS bundle ids remain unescaped and use `A-Za-z0-9._-`. Windows absolute
- * executable paths are encodeURIComponent-encoded by the renderer and are
- * accepted only when they round-trip canonically and contain no traversal,
- * device/UNC prefix, or illegal Windows path characters.
+ * macOS bundle ids and Linux desktop ids remain unescaped (`A-Za-z0-9._-`).
+ * Windows absolute executable paths and Linux POSIX executable paths are
+ * encodeURIComponent-encoded by the renderer and are accepted only when they
+ * round-trip canonically and contain no traversal, device/UNC prefix, or
+ * illegal path characters.
  */
 export function parseAppIconBundleId(url: string): string | null {
   const prefix = `${SCHEMES.appIcon}://r/`;
@@ -247,7 +254,7 @@ export function parseAppIconBundleId(url: string): string | null {
   const noQuery = url.split(/[?#]/, 1)[0]!;
   const rest = noQuery.slice(prefix.length).replace(/\/+$/, "");
   if (rest.length === 0 || rest.length > 6144) return null;
-  if (rest.length <= 256 && /^[A-Za-z0-9._-]+$/.test(rest)) return rest;
+  if (isValidSimpleBundleIdentifier(rest)) return rest;
 
   let decoded: string;
   try {
@@ -256,8 +263,8 @@ export function parseAppIconBundleId(url: string): string | null {
     return null;
   }
   if (encodeURIComponent(decoded) !== rest) return null;
-  if (decoded.length === 0 || decoded.length > 2048) return null;
-  if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]+\.exe$/i.test(decoded)) return null;
-  if (/(?:^|\\)\.\.(?:\\|$)/.test(decoded)) return null;
-  return decoded;
+  if (isValidWindowsExeIdentifier(decoded) || isValidLinuxPathIdentifier(decoded)) {
+    return decoded;
+  }
+  return null;
 }

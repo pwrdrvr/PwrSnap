@@ -245,4 +245,89 @@ describe("getAppIconPath", () => {
     expect(() => statSync(join(mocks.iconsRoot, `${bundleId}.json.tmp-${process.pid}`)))
       .toThrow();
   });
+
+  test("Linux POSIX executable identifiers extract into a linux-hashed cache filename", async () => {
+    const identifier = "/opt/1Password/1password";
+    const iconSource = join(tmpRoot, "1password.png");
+    const desktopSource = join(tmpRoot, "1password.desktop");
+    writeFileSync(iconSource, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(desktopSource, "[Desktop Entry]\nIcon=1password\n", "utf8");
+
+    mocks.extractAppIcon.mockImplementation(async (_identifier, outPath) => {
+      writeFileSync(outPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      return { ok: true, appPath: iconSource, outputPath: outPath, watchedPaths: [desktopSource] };
+    });
+
+    const { getAppIconPath } = await freshModule();
+    const first = await getAppIconPath(identifier);
+    const second = await getAppIconPath(identifier);
+
+    expect(first).toMatch(/[\\/]linux-[a-f0-9]{64}\.png$/);
+    expect(second).toBe(first);
+    expect(mocks.extractAppIcon).toHaveBeenCalledTimes(1);
+
+    // Updating the watched .desktop file invalidates the cache even when the icon PNG mtime stays put.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require("node:fs");
+    const newer = new Date(Date.now() + 60_000);
+    fs.utimesSync(desktopSource, newer, newer);
+
+    await getAppIconPath(identifier);
+    expect(mocks.extractAppIcon).toHaveBeenCalledTimes(2);
+  });
+
+  test("caches non-PNG (.svg) icons and removes stale .svg when re-extraction produces .png", async () => {
+    const identifier = "org.example.vectorapp";
+    const svgSource = join(tmpRoot, "vector.svg");
+    const pngSource = join(tmpRoot, "vector.png");
+    const manifestSource = join(tmpRoot, "vector.desktop");
+    writeFileSync(svgSource, "<svg/>", "utf8");
+    writeFileSync(pngSource, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(manifestSource, "[Desktop Entry]\nIcon=vector\n", "utf8");
+
+    let servePng = false;
+    mocks.extractAppIcon.mockImplementation(async (_identifier, defaultPngOut) => {
+      if (!servePng) {
+        const svgOut = (defaultPngOut as string).replace(/\.png$/, ".svg");
+        writeFileSync(svgOut, "<svg/>", "utf8");
+        return { ok: true, appPath: svgSource, outputPath: svgOut, watchedPaths: [manifestSource] };
+      }
+      writeFileSync(defaultPngOut, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      return {
+        ok: true,
+        appPath: pngSource,
+        outputPath: defaultPngOut,
+        watchedPaths: [manifestSource]
+      };
+    });
+
+    const { getAppIconPath } = await freshModule();
+    const first = await getAppIconPath(identifier);
+    expect(first).toBe(join(mocks.iconsRoot, `${identifier}.svg`));
+    // Cache hit returns the .svg directly without re-extracting
+    expect(await getAppIconPath(identifier)).toBe(first);
+    expect(mocks.extractAppIcon).toHaveBeenCalledTimes(1);
+
+    // Bump watched manifest mtime and switch to PNG -> stale .svg must be cleaned up
+    servePng = true;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require("node:fs");
+    const newer = new Date(Date.now() + 60_000);
+    fs.utimesSync(manifestSource, newer, newer);
+
+    const updated = await getAppIconPath(identifier);
+    expect(updated).toBe(join(mocks.iconsRoot, `${identifier}.png`));
+    expect(mocks.extractAppIcon).toHaveBeenCalledTimes(2);
+    expect(() => statSync(join(mocks.iconsRoot, `${identifier}.svg`))).toThrow();
+  });
+
+  test("rejects unsafe Linux POSIX identifiers and dot segments without hitting the helper", async () => {
+    const { getAppIconPath } = await freshModule();
+    expect(await getAppIconPath(".")).toBeNull();
+    expect(await getAppIconPath("..")).toBeNull();
+    expect(await getAppIconPath("/usr/bin/../etc/passwd")).toBeNull();
+    expect(await getAppIconPath("//server/share/app")).toBeNull();
+    expect(await getAppIconPath("/usr/bin/")).toBeNull();
+    expect(mocks.extractAppIcon).not.toHaveBeenCalled();
+  });
 });

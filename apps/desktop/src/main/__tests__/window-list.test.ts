@@ -6,10 +6,16 @@
 // `parseHelperOutput` is shared by both producers, so it's covered for
 // the macOS envelope, the Windows envelope, and the legacy bare-array.
 
-import { describe, expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { encodeRgbaPng, isPngBuffer } from "../app-icons/icon-formats";
 import {
   boundsApproxEqual,
+  extractAppIcon,
   findWindowAt,
+  helperSupportsAppIconExtraction,
   parseHelperOutput,
   type WindowInfo
 } from "../capture/window-list";
@@ -304,4 +310,57 @@ describe("parseHelperOutput", () => {
     expect(result.frontmostPid).toBeNull();
     expect(result.frontmostBundleId).toBeNull();
   });
+});
+
+describe("helperSupportsAppIconExtraction", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  test.each(["darwin", "win32", "linux"] as const)(
+    "supports app-icon extraction on %s",
+    (platform) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      expect(helperSupportsAppIconExtraction()).toBe(true);
+    }
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "extractAppIcon dispatches Linux identifiers to pure-Node XDG .desktop + hicolor resolution",
+    async () => {
+      const tempDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pwrsnap-wl-linux-icon-")));
+      try {
+        const xdgData = path.join(tempDir, "share");
+        const appsDir = path.join(xdgData, "applications");
+        const iconDir = path.join(xdgData, "icons", "hicolor", "128x128", "apps");
+        mkdirSync(appsDir, { recursive: true });
+        mkdirSync(iconDir, { recursive: true });
+
+        const desktopPath = path.join(appsDir, "org.example.wltest.desktop");
+        const iconPath = path.join(iconDir, "wltest.png");
+        writeFileSync(
+          desktopPath,
+          "[Desktop Entry]\nType=Application\nExec=/usr/bin/wltest\nIcon=wltest\n"
+        );
+        const rgba = Buffer.alloc(16 * 16 * 4, 255);
+        writeFileSync(iconPath, encodeRgbaPng(16, 16, rgba));
+
+        vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+        vi.stubEnv("XDG_DATA_HOME", xdgData);
+        vi.stubEnv("XDG_DATA_DIRS", xdgData);
+
+        const outPath = path.join(tempDir, "out.png");
+        const result = await extractAppIcon("org.example.wltest", outPath, 128);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.appPath).toBe(iconPath);
+          expect(result.watchedPaths).toContain(desktopPath);
+          expect(isPngBuffer(readFileSync(outPath))).toBe(true);
+        }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
+  );
 });

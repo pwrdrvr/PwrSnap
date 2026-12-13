@@ -14,15 +14,23 @@ import {
 } from "../AppIcons";
 
 describe("native app-icon identifiers", () => {
-  test("accepts macOS bundle ids and Windows executable paths", () => {
+  test("accepts macOS bundle ids, Linux POSIX paths, and Windows executable paths", () => {
     expect(isResolvableAppIdentifier("com.apple.Terminal")).toBe(true);
+    expect(isResolvableAppIdentifier("org.mozilla.firefox")).toBe(true);
+    expect(isResolvableAppIdentifier("/usr/bin/firefox")).toBe(true);
+    expect(isResolvableAppIdentifier("/opt/1Password/1password")).toBe(true);
     expect(isResolvableAppIdentifier("C:\\Windows\\System32\\Taskmgr.exe")).toBe(true);
     expect(
       isResolvableAppIdentifier("C:\\Program Files\\Microsoft VS Code\\Code.exe")
     ).toBe(true);
   });
 
-  test("rejects Windows traversal, device paths, and non-executables", () => {
+  test("rejects traversal, device paths, dot segments, and non-executables", () => {
+    expect(isResolvableAppIdentifier(".")).toBe(false);
+    expect(isResolvableAppIdentifier("..")).toBe(false);
+    expect(isResolvableAppIdentifier("/usr/bin/../etc/passwd")).toBe(false);
+    expect(isResolvableAppIdentifier("//server/share/app")).toBe(false);
+    expect(isResolvableAppIdentifier("/usr/bin/")).toBe(false);
     expect(isResolvableAppIdentifier("C:\\Apps\\..\\secret.exe")).toBe(false);
     expect(isResolvableAppIdentifier("\\\\server\\share\\app.exe")).toBe(false);
     expect(isResolvableAppIdentifier("C:\\Windows\\System32\\notepad.dll")).toBe(false);

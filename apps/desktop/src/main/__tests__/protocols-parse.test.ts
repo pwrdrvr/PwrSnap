@@ -257,6 +257,31 @@ describe("parseAppIconBundleId", () => {
     ).toBe("C:\\Windows\\System32\\Taskmgr.exe");
   });
 
+  test("decodes canonical Linux POSIX executable identifiers and rejects unsafe paths", () => {
+    expect(
+      parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("/usr/bin/firefox")}`
+      )
+    ).toBe("/usr/bin/firefox");
+    expect(
+      parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("/opt/1Password/1password")}`
+      )
+    ).toBe("/opt/1Password/1password");
+    expect(
+      parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("/usr/bin/../etc/passwd")}`
+      )
+    ).toBeNull();
+    expect(
+      parseAppIconBundleId(
+        `pwrsnap-app-icon://r/${encodeURIComponent("//server/share/app")}`
+      )
+    ).toBeNull();
+    expect(parseAppIconBundleId("pwrsnap-app-icon://r/..")).toBeNull();
+    expect(parseAppIconBundleId("pwrsnap-app-icon://r/.")).toBeNull();
+  });
+
   test("tolerates a trailing slash", () => {
     expect(parseAppIconBundleId("pwrsnap-app-icon://r/com.apple.finder/"))
       .toBe("com.apple.finder");

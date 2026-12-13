@@ -1,35 +1,45 @@
-// Native app-icon cache: per-platform-identifier PNG extracted from the
-// installed macOS bundle or Windows executable, addressed by the
-// `pwrsnap-app-icon://` protocol.
+// Native app-icon cache: per-platform-identifier icon extracted from the
+// installed macOS bundle, Windows executable / MSIX manifest, or Linux
+// `.desktop` / XDG icon theme, addressed by the `pwrsnap-app-icon://` protocol.
 //
 // Layout (under `getAppIconsRoot()`):
 //
-//   <cacheKey>.png      — the icon PNG (`EXTRACT_SIZE_PX` × scale,
-//                          typically 256×256 on Retina)
-//   <cacheKey>.json     — sidecar: { identifier, sourcePath,
-//                                     sourceMtimeMs, extractedAt, version }
+//   <cacheKey>.<ext>    — the icon image (`.png` by default; Linux SVG icons
+//                          may cache as `.svg` after script-tag validation)
+//   <cacheKey>.json     — sidecar: { identifier, sourcePath, sourceMtimeMs,
+//                                    extractedAt, version, ext?,
+//                                    watchedSources? }
 //
-// Reverse-DNS bundle ids are already filename-safe and remain readable as
-// cache keys. Windows executable paths are SHA-256 keyed so drive separators
-// can never become filesystem structure under the cache root.
+// Reverse-DNS bundle / desktop ids are already filename-safe and remain
+// readable as cache keys. Windows and Linux executable paths are SHA-256 keyed
+// (`win-<hex>` / `linux-<hex>`) so path separators can never become filesystem
+// structure under the cache root.
 //
-// Validity rule: a cached PNG is fresh when the sidecar's
-// `sourceMtimeMs` matches the live `Info.plist` (macOS) or executable
-// (Windows) mtime at the recorded path. App updates rewrite that source;
-// moves and missing sources force re-resolution and extraction.
+// Validity rule: a cached icon is fresh when the sidecar's `sourceMtimeMs`
+// matches the live `Info.plist` (macOS `.app`), executable / logo asset
+// (Windows), or resolved icon asset (Linux), AND every recorded secondary
+// watched source (`.desktop` file, `AppxManifest.xml`, executable) matches its
+// recorded mtime. App updates rewrite those sources; moves and missing sources
+// force re-resolution and extraction.
 //
 // In-flight dedup: two parallel `pwrsnap-app-icon://` requests for
-// the same bundle id share one extraction. Negative results
+// the same identifier share one extraction. Negative results
 // (uninstalled apps, blocklisted bundle ids) are cached in-memory
-// with a TTL so we don't shell out to the helper repeatedly while
+// with a TTL so we don't re-run extraction repeatedly while
 // the sidebar repaints.
 
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { extractAppIcon } from "../capture/window-list";
 import { getMainLogger } from "../log";
 import { getAppIconsRoot } from "../persistence/paths";
+import {
+  isValidAppIconIdentifier,
+  isValidLinuxPathIdentifier,
+  isValidSimpleBundleIdentifier
+} from "./app-icon-paths";
+import type { CachedIconExt } from "./icon-formats";
 
 const log = getMainLogger("pwrsnap:app-icons");
 
@@ -41,13 +51,35 @@ type LegacySidecar = {
   extractedAt: number;
 };
 
+type WatchedSource = {
+  path: string;
+  mtimeMs: number;
+};
+
 type Sidecar = {
   version: 2;
   identifier: string;
   sourcePath: string;
   sourceMtimeMs: number;
   extractedAt: number;
+  ext?: CachedIconExt;
+  watchedSources?: WatchedSource[];
 };
+
+const VALID_CACHED_EXTS: ReadonlySet<string> = new Set([".png", ".svg", ".jpg", ".webp"]);
+
+function parseCachedExt(raw: unknown): CachedIconExt | null {
+  if (raw === undefined) return ".png";
+  if (typeof raw === "string" && VALID_CACHED_EXTS.has(raw)) {
+    return raw as CachedIconExt;
+  }
+  return null;
+}
+
+function cachedExtFromPath(filePath: string): CachedIconExt {
+  const ext = extname(filePath).toLowerCase();
+  return VALID_CACHED_EXTS.has(ext) ? (ext as CachedIconExt) : ".png";
+}
 
 type AnySidecar = LegacySidecar | Sidecar;
 
@@ -101,12 +133,13 @@ async function ensureRoot(): Promise<void> {
 }
 
 function cacheKeyFor(identifier: string): string {
-  if (/^[A-Za-z0-9._-]+$/.test(identifier)) return identifier;
-  return `win-${createHash("sha256").update(identifier).digest("hex")}`;
+  if (isValidSimpleBundleIdentifier(identifier)) return identifier;
+  const prefix = isValidLinuxPathIdentifier(identifier) ? "linux" : "win";
+  return `${prefix}-${createHash("sha256").update(identifier).digest("hex")}`;
 }
 
-function pngPathFor(identifier: string): string {
-  return join(getAppIconsRoot(), `${cacheKeyFor(identifier)}.png`);
+function iconPathFor(identifier: string, ext: CachedIconExt = ".png"): string {
+  return join(getAppIconsRoot(), `${cacheKeyFor(identifier)}${ext}`);
 }
 
 function sidecarPathFor(identifier: string): string {
@@ -124,6 +157,24 @@ async function readSidecar(identifier: string): Promise<AnySidecar | null> {
         (parsed as { version?: unknown }).version !== 2)
     ) {
       return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    if (record.version === 2) {
+      if (parseCachedExt(record.ext) === null) return null;
+      if (record.watchedSources !== undefined) {
+        if (
+          !Array.isArray(record.watchedSources) ||
+          !record.watchedSources.every(
+            (entry) =>
+              typeof entry === "object" &&
+              entry !== null &&
+              typeof (entry as { path?: unknown }).path === "string" &&
+              typeof (entry as { mtimeMs?: unknown }).mtimeMs === "number"
+          )
+        ) {
+          return null;
+        }
+      }
     }
     return parsed as AnySidecar;
   } catch {
@@ -148,9 +199,9 @@ async function writeSidecar(sidecar: Sidecar): Promise<void> {
 
 async function sourceMtime(sourcePath: string): Promise<number | null> {
   try {
-    const statPath = sourcePath.toLowerCase().endsWith(".exe")
-      ? sourcePath
-      : join(sourcePath, "Contents", "Info.plist");
+    const statPath = sourcePath.toLowerCase().endsWith(".app")
+      ? join(sourcePath, "Contents", "Info.plist")
+      : sourcePath;
     const st = await stat(statPath);
     return st.mtimeMs;
   } catch {
@@ -158,25 +209,20 @@ async function sourceMtime(sourcePath: string): Promise<number | null> {
   }
 }
 
-async function pngExists(identifier: string): Promise<boolean> {
+async function fileExists(filePath: string): Promise<boolean> {
   try {
-    await stat(pngPathFor(identifier));
+    await stat(filePath);
     return true;
   } catch {
     return false;
   }
 }
 
-/** Defence-in-depth for protocol input. Windows paths are never used as cache
- *  filenames (see cacheKeyFor), and traversal/device/UNC forms are rejected
- *  before the native shell sees them. */
+/** Defence-in-depth for protocol input. Executable paths are never used as
+ *  cache filenames (see cacheKeyFor), and traversal/device/UNC forms are
+ *  rejected before any filesystem or shell API sees them. */
 function isValidIdentifier(identifier: string): boolean {
-  if (identifier.length <= 256 && /^[A-Za-z0-9._-]+$/.test(identifier)) {
-    return true;
-  }
-  if (identifier.length > 2048) return false;
-  if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]+\.exe$/i.test(identifier)) return false;
-  return !/(?:^|\\)\.\.(?:\\|$)/.test(identifier);
+  return isValidAppIconIdentifier(identifier);
 }
 
 /**
@@ -213,42 +259,71 @@ export async function getAppIconPath(identifier: string): Promise<string | null>
       await ensureRoot();
 
       const sidecar = await readSidecar(identifier);
-      if (sidecar !== null && (await pngExists(identifier))) {
-        const sidecarIdentifier = sidecar.version === 1
-          ? sidecar.bundleId
-          : sidecar.identifier;
-        const sourcePath = sidecar.version === 1
-          ? sidecar.appPath
-          : sidecar.sourcePath;
-        const recordedMtime = sidecar.version === 1
-          ? sidecar.infoPlistMtimeMs
-          : sidecar.sourceMtimeMs;
-        const liveMtime = await sourceMtime(sourcePath);
-        if (
-          sidecarIdentifier === identifier &&
-          liveMtime !== null &&
-          liveMtime === recordedMtime
-        ) {
-          return pngPathFor(identifier);
+      const previousExt: CachedIconExt | undefined =
+        sidecar === null ? undefined : sidecar.version === 2 ? (sidecar.ext ?? ".png") : ".png";
+      if (sidecar !== null && previousExt !== undefined) {
+        const cachedPath = iconPathFor(identifier, previousExt);
+        if (await fileExists(cachedPath)) {
+          const sidecarIdentifier =
+            sidecar.version === 1 ? sidecar.bundleId : sidecar.identifier;
+          const sourcePath = sidecar.version === 1 ? sidecar.appPath : sidecar.sourcePath;
+          const recordedMtime =
+            sidecar.version === 1 ? sidecar.infoPlistMtimeMs : sidecar.sourceMtimeMs;
+          const liveMtime = await sourceMtime(sourcePath);
+          let allFresh =
+            sidecarIdentifier === identifier &&
+            liveMtime !== null &&
+            liveMtime === recordedMtime;
+
+          if (allFresh && sidecar.version === 2 && sidecar.watchedSources !== undefined) {
+            for (const watched of sidecar.watchedSources) {
+              const watchedLiveMtime = await sourceMtime(watched.path);
+              if (watchedLiveMtime === null || watchedLiveMtime !== watched.mtimeMs) {
+                allFresh = false;
+                break;
+              }
+            }
+          }
+
+          if (allFresh) {
+            return cachedPath;
+          }
         }
       }
 
-      const outPath = pngPathFor(identifier);
-      const result = await extractAppIcon(identifier, outPath, EXTRACT_SIZE_PX);
+      const defaultOutPath = iconPathFor(identifier, ".png");
+      const result = await extractAppIcon(identifier, defaultOutPath, EXTRACT_SIZE_PX);
       if (!result.ok) {
         log.info("app-icon extract miss", { identifier, message: result.message });
         negativeCache.set(identifier, Date.now() + NEGATIVE_TTL_MS);
         return null;
       }
+      const finalOutPath = result.outputPath ?? defaultOutPath;
+      const finalExt = cachedExtFromPath(finalOutPath);
+      if (previousExt !== undefined && previousExt !== finalExt) {
+        await unlink(iconPathFor(identifier, previousExt)).catch(() => undefined);
+      }
+
       const liveMtime = await sourceMtime(result.appPath);
+      const watchedSources: WatchedSource[] = [];
+      const seenWatched = new Set<string>([result.appPath]);
+      for (const watchedPath of result.watchedPaths ?? []) {
+        if (seenWatched.has(watchedPath)) continue;
+        seenWatched.add(watchedPath);
+        const watchedMtime = await sourceMtime(watchedPath);
+        watchedSources.push({ path: watchedPath, mtimeMs: watchedMtime ?? 0 });
+      }
+
       await writeSidecar({
         version: 2,
         identifier,
         sourcePath: result.appPath,
         sourceMtimeMs: liveMtime ?? 0,
-        extractedAt: Date.now()
+        extractedAt: Date.now(),
+        ...(finalExt !== ".png" ? { ext: finalExt } : {}),
+        ...(watchedSources.length > 0 ? { watchedSources } : {})
       });
-      return outPath;
+      return finalOutPath;
     } catch (cause) {
       log.warn("app-icon resolve threw", {
         identifier,

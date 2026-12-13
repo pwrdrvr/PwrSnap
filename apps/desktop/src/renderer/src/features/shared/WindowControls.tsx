@@ -18,6 +18,13 @@ const glyph = {
   strokeLinejoin: "round"
 } as const;
 
+export type WindowControlsProps = {
+  /** Pass `false` on windows constructed with `minimizable: false`. */
+  minimizable?: boolean;
+  /** Pass `false` on fixed-size windows constructed with `maximizable: false`. */
+  maximizable?: boolean;
+};
+
 /**
  * Linux caption buttons, painted into our own title bar.
  *
@@ -34,7 +41,10 @@ const glyph = {
  * Callers gate on platform — this renders buttons that do nothing anywhere
  * else.
  */
-export function WindowControls(): ReactElement {
+export function WindowControls({
+  minimizable = true,
+  maximizable = true
+}: WindowControlsProps = {}): ReactElement {
   const maximized = useSyncExternalStore(
     subscribeWindowFrame,
     isWindowMaximized,
@@ -55,35 +65,39 @@ export function WindowControls(): ReactElement {
 
   return (
     <div className="ps-wincontrols">
-      <button
-        type="button"
-        className="ps-wincontrols__btn"
-        aria-label="Minimize"
-        data-tip="Minimize"
-        onClick={() => run("minimize")}
-      >
-        <svg {...glyph} aria-hidden="true">
-          <path d="M4 8h8" />
-        </svg>
-      </button>
-      <button
-        type="button"
-        className="ps-wincontrols__btn"
-        aria-label={maximized ? "Restore" : "Maximize"}
-        data-tip={maximized ? "Restore" : "Maximize"}
-        onClick={() => run("toggle-maximize")}
-      >
-        <svg {...glyph} aria-hidden="true">
-          {maximized ? (
-            <>
-              <rect x="3.5" y="6" width="6.5" height="6.5" rx="1.2" />
-              <path d="M6 3.5h4.5A2 2 0 0 1 12.5 6v4.5" />
-            </>
-          ) : (
-            <rect x="4" y="4" width="8" height="8" rx="1.4" />
-          )}
-        </svg>
-      </button>
+      {minimizable ? (
+        <button
+          type="button"
+          className="ps-wincontrols__btn"
+          aria-label="Minimize"
+          data-tip="Minimize"
+          onClick={() => run("minimize")}
+        >
+          <svg {...glyph} aria-hidden="true">
+            <path d="M4 8h8" />
+          </svg>
+        </button>
+      ) : null}
+      {maximizable ? (
+        <button
+          type="button"
+          className="ps-wincontrols__btn"
+          aria-label={maximized ? "Restore" : "Maximize"}
+          data-tip={maximized ? "Restore" : "Maximize"}
+          onClick={() => run("toggle-maximize")}
+        >
+          <svg {...glyph} aria-hidden="true">
+            {maximized ? (
+              <>
+                <rect x="3.5" y="6" width="6.5" height="6.5" rx="1.2" />
+                <path d="M6 3.5h4.5A2 2 0 0 1 12.5 6v4.5" />
+              </>
+            ) : (
+              <rect x="4" y="4" width="8" height="8" rx="1.4" />
+            )}
+          </svg>
+        </button>
+      ) : null}
       <button
         type="button"
         className="ps-wincontrols__btn ps-wincontrols__btn--close"

@@ -44,13 +44,16 @@ export function startWindowFrameSync(
   apply(false);
   const api = window.pwrsnapApi;
   if (api === undefined) return;
-  void api.readWindowFrameState().then((state) => {
-    // Dropped if the window has already told us something newer: a Super+Up
-    // during the round trip would otherwise be undone by this stale answer,
-    // leaving a Maximize glyph and a painted edge on a maximized window until
-    // the next WM event.
-    if (state !== null && !pushed) apply(state.maximized);
-  });
+  void api
+    .readWindowFrameState()
+    .then((state) => {
+      // Dropped if the window has already told us something newer: a Super+Up
+      // during the round trip would otherwise be undone by this stale answer,
+      // leaving a Maximize glyph and a painted edge on a maximized window until
+      // the next WM event.
+      if (state !== null && !pushed) apply(state.maximized);
+    })
+    .catch(() => undefined);
   api.on(EVENT_CHANNELS.windowFrameState, (payload) => {
     const state = payload as WindowFrameState | null;
     if (state !== null && typeof state === "object") {

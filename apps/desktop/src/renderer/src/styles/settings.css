@@ -26,6 +26,9 @@
   color: var(--text-primary);
   position: relative;
 }
+:root[data-platform="linux"] .pss {
+  border-radius: 0;
+}
 
 /* Title bar — matches the main library window's `.psl__topbar` chrome so the
  * two surfaces read as the same app, including its platform reservations: the
@@ -62,6 +65,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
+  white-space: nowrap;
   font: 700 17px/1 var(--font-display);
   letter-spacing: -0.01em;
 }
@@ -75,11 +80,14 @@
   align-items: center;
   gap: 8px;
   margin-left: 24px;
+  min-width: 0;
+  white-space: nowrap;
   font: 600 11px/1 var(--font-sans);
   color: var(--text-muted);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+.pss__title-crumb > :not(.here) { flex: 0 0 auto; }
 .pss__title-crumb .sep { opacity: 0.5; }
 /* Strip text centres by its cap height (Pwr-family strip): flex centres a
    text element's line box, and Geist's ascent/descent put the capitals off
@@ -132,6 +140,13 @@
   text-transform: none;
   letter-spacing: 0;
   font: 600 13px/1 var(--font-sans);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Restore block box so `text-box: trim-both cap alphabetic` does not clip
+     descenders under `overflow: hidden`. */
+  padding-block: 4px;
 }
 
 .pss__title-r {

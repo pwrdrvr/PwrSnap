@@ -36,6 +36,7 @@ import { createCaptureInvocation, type QuickCaptureAction } from "@pwrsnap/share
 
 const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
+  selectorBusy: false,
   pickWaylandScreenshot: vi.fn(),
   warning: vi.fn(),
   confirmWaylandScreenshot: vi.fn(),
@@ -93,12 +94,16 @@ vi.mock("../../log", () => ({
   })
 }));
 
-vi.mock("../../capture/region-selector", () => ({
-  pickRegion: mocks.pickRegion,
-  getLastWindowListSnapshot: () => [],
-  isSelectorInvocationCurrent: () => true,
-  hideSelector: () => undefined
-}));
+vi.mock("../../capture/region-selector", async (importOriginal) => {
+  const selector = await importOriginal<typeof import("../../capture/region-selector")>();
+  return {
+    tryAcquireWindowPicker: () => mocks.selectorBusy ? null : selector.tryAcquireWindowPicker(),
+    pickRegion: mocks.pickRegion,
+    getLastWindowListSnapshot: () => [],
+    isSelectorInvocationCurrent: () => true,
+    hideSelector: () => undefined
+  };
+});
 
 vi.mock("../../capture/screencapture", () => ({
   captureRegion: mocks.captureRegion,
@@ -396,7 +401,30 @@ test("the system picker saves exactly the accepted selections and releases the d
   expect(mocks.pickRegion).not.toHaveBeenCalled();
 });
 
+test.each(["ipc", "rpc"] as const)("X11 window enumeration failure explains the limitation to %s", async (principal) => {
+  setSession("linux", { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" });
+  mocks.pickRegion.mockResolvedValueOnce({ ok: false, reason: "window_unavailable" });
+  const result = await interactive("window", principal);
+  expect(result).toMatchObject({ ok: false, error: { code: "window_unavailable", message: expect.stringMatching(/Wnck/i) } });
+  expect(mocks.warning).toHaveBeenCalledTimes(principal === "ipc" ? 1 : 0);
+  expect(mocks.persist).not.toHaveBeenCalled();
+});
+
 describe("Wayland window picker", () => {
+  test("the portal cannot open over another entry point's selector", async () => {
+    setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+    mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);
+    mocks.selectorBusy = true;
+    try {
+      const result = await interactive("window");
+      expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ ok: false, error: { code: "cancelled" } });
+      expect(mocks.warning).not.toHaveBeenCalled();
+    } finally {
+      mocks.selectorBusy = false;
+    }
+  });
+
   test.each([1, 2])("only a verified window reaches the library on %i displays", async (count) => {
     setSession("linux", { WAYLAND_DISPLAY: "wayland-0" });
     mocks.getAllDisplays.mockReturnValue(Array.from({ length: count }, (_, id) => ({ id })));

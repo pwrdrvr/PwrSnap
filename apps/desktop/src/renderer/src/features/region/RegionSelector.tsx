@@ -1948,6 +1948,9 @@ export function RegionSelector() {
     // A promoted whole-display pick rides a `window` snap target but has
     // no window behind it (negative id): no tag, no full-window path.
     const fromWindowSnap = snap.kind === "window" && snap.entry.windowId >= 0;
+    // An empty display or a window list still in transit is never a
+    // window target. Peer picks and local pick sets were handled above.
+    if (modeRef.current === "window" && !fromWindowSnap && window.pwrsnapApi?.platform === "linux") return;
     // `screencapture -l` captures the window's own backing buffer and
     // NEVER reads `rect`, so opting into it is only honest while the
     // rect still IS the window. Once the user has nudged or resized it

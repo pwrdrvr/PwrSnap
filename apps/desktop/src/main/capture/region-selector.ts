@@ -177,6 +177,20 @@ let nextSelectorInvocationId = 0;
 let selectorLifetime = 0;
 let pausedForUpdateClose = false;
 
+// Native window selection and the fullscreen selector share the screen,
+// including while a selector is preparing or waiting for its caller to hide
+// it. The hotkey gate alone cannot coordinate tray, Library and video entry.
+let releaseWindowPicker: (() => void) | null = null;
+
+export function tryAcquireWindowPicker(): (() => void) | null {
+  if (activeInvocation !== null || releaseWindowPicker !== null) return null;
+  const release = (): void => {
+    if (releaseWindowPicker === release) releaseWindowPicker = null;
+  };
+  releaseWindowPicker = release;
+  return release;
+}
+
 function ownsSelector(invocation: SelectorInvocation): boolean {
   return activeInvocation === invocation && invocation.phase !== "settled";
 }
@@ -776,7 +790,7 @@ type SelectorOutcome =
     }
   | {
       ok: false;
-      reason: "cancelled" | "destroyed";
+      reason: "cancelled" | "destroyed" | "window_unavailable";
       /** Same semantics as the OK branch — the caller activates this
        *  pid after Esc / cancel-cleanup so the user lands back where
        *  they were. Null when the listWindows snapshot hadn't
@@ -1434,6 +1448,13 @@ type SelectorOptions = {
 };
 
 export function pickRegion(opts: SelectorOptions = {}): Promise<SelectorResult> {
+  if (releaseWindowPicker !== null) {
+    // This request never owns the overlay, so its cancellation cannot
+    // restore chrome or focus over the portal.
+    return Promise.resolve({
+      ok: false, reason: "cancelled", selectorInvocationId: ++nextSelectorInvocationId
+    });
+  }
   const requestStartedAt = Date.now();
   const previous = activeInvocation;
   opts.latencyTrace?.mark("shared_session", {
@@ -1702,7 +1723,8 @@ async function prepareRegion(
     }
     surface.window.webContents.send(SELECTOR_WINDOW_LIST_CHANNEL, surface.windowListPayload);
   };
-  void listWindowsSnapshot()
+  const requireWindow = process.platform === "linux" && mode === "window";
+  const enumeration = listWindowsSnapshot()
     .then((snapshot) => {
       if (!acceptingWindowList || !ownsSelector(invocation)) return;
       log.info("completed fetching window layout info", {
@@ -1718,15 +1740,15 @@ async function prepareRegion(
         process.platform,
         (rect) => screen.screenToDipRect(null, rect)
       );
-      const prepared = prepareWindowListPayload({
+      const layout = {
         rawSnapshot: normalizedWindows,
-        targetDisplay,
-        displayCursor,
         ourPids,
         excludeWindowBounds,
-        selectorWindow: win,
         frontmostPid: snapshot.frontmostPid,
         frontmostBundleId: snapshot.frontmostBundleId
+      };
+      const prepared = prepareWindowListPayload({
+        ...layout, targetDisplay, displayCursor, selectorWindow: win
       });
       lastSnapshot = prepared.snapshot;
       invocation.windowListSnapshot = prepared.snapshot;
@@ -1750,6 +1772,18 @@ async function prepareRegion(
           candidateCount: prepared.payload.windows.length
         });
       }
+      if (!requireWindow || prepared.payload.windows.length > 0) return true;
+      // A window on another display is pickable too. Apply the same
+      // exclusions, area and intersection checks to the one native list.
+      return invocation.multi !== null && normalizedWindows.length > 0 &&
+        screen.getAllDisplays().some((display) => {
+          if (display.id === targetDisplay.id) return false;
+          const secondary = selectorWindows.get(display.id);
+          if (!secondary || secondary.isDestroyed()) return false;
+          return prepareWindowListPayload({
+            ...layout, targetDisplay: display, displayCursor: null, selectorWindow: secondary
+          }).payload.windows.length > 0;
+        });
     })
     .catch((err) => {
       if (!ownsSelector(invocation)) return;
@@ -1763,6 +1797,14 @@ async function prepareRegion(
         message: err instanceof Error ? err.message : String(err)
       });
     });
+
+  // Only explicit Linux window capture depends on enumeration. Quick
+  // Capture can still draw a region, so keep its two operations parallel.
+  if (requireWindow) {
+    const available = await enumeration;
+    if (!ownsSelector(invocation)) return;
+    if (!available) return { ok: false, reason: "window_unavailable", previousAppPid: invocation.previousAppPid };
+  }
 
   const screenSnapshotRequestedAt = Date.now();
   const screenFrameStage = latencyTrace?.begin("screen_frame_acquisition");

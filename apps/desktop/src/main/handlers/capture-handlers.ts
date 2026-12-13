@@ -42,6 +42,7 @@ import type {
 import { bus, type CommandContext, type CommandHandler } from "../command-bus";
 import {
   pickRegion,
+  tryAcquireWindowPicker,
   getLastWindowListSnapshot,
   hideSelector,
   type SelectorResult
@@ -555,7 +556,16 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       trace.finish(selection.reason === "destroyed" ? "destroy" : "cancel", {
         reason: selection.reason
       });
-      await finishSelectorCancellation(selection);
+      const retired = await finishSelectorCancellation(selection);
+      if (selection.reason === "window_unavailable") {
+        const message = "No selectable windows were found. X11 window capture requires GJS, GTK 3 and Wnck 3 bindings and matching display scales. Use Quick Capture to select an area instead.";
+        if (retired && ctx.principal === "ipc") {
+          await dialog.showMessageBox({
+            type: "warning", message: "Couldn’t capture a window", detail: message, buttons: ["OK"]
+          });
+        }
+        return err({ kind: "capture", code: selection.reason, message });
+      }
       return err({
         kind: "capture",
         code: selection.reason,
@@ -2322,15 +2332,11 @@ function enqueueScreenGrab<T>(grab: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// Multiple tray clicks during a permission prompt must not queue more
-// prompts after the user has dismissed the first one.
-let windowPickerOpen = false;
-
 async function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> {
-  if (windowPickerOpen) {
-    return err({ kind: "capture", code: "cancelled", message: "Window picker already open" });
+  const release = tryAcquireWindowPicker();
+  if (release === null) {
+    return err({ kind: "capture", code: "cancelled", message: "A capture picker is already open" });
   }
-  windowPickerOpen = true;
   try {
     const result = await captureWithSystemPicker("window");
     if (result.ok) return ok({ kind: "snap", record: result.value });
@@ -2343,7 +2349,7 @@ async function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome,
     }
     return result;
   } finally {
-    windowPickerOpen = false;
+    release();
   }
 }
 

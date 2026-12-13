@@ -1473,6 +1473,22 @@ describe("U5 — multi-window pick set", () => {
     expect(payload.snappedWindowId).toBe(WIN.windowId);
   });
 
+  test("Linux window mode never submits the desktop while waiting for a window target", async () => {
+    await mount();
+    (window.pwrsnapApi as { platform: string }).platform = "linux";
+    await emitMode({ mode: "window" });
+    const displayBounds = { width: window.innerWidth, height: window.innerHeight };
+    for (const windows of [[], [WIN]]) {
+      await emitSnapshot({ windows, displayBounds });
+      await mouseMove(1, 1);
+      await keyDown("Enter");
+      expect(submitRegion).not.toHaveBeenCalled();
+    }
+    await clickWindow(WIN);
+    await keyDown("Enter");
+    expect(submitRegion.mock.calls[0]?.[0].snappedWindowId).toBe(WIN.windowId);
+  });
+
   test("window mode: an un-nudged pick still takes the full-window path", async () => {
     await mountScene({ mode: "window" });
     await clickWindow(WIN);

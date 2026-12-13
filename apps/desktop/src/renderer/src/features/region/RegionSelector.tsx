@@ -1315,23 +1315,20 @@ export function RegionSelector() {
   // definition, used by every commit route and the multi-display pick
   // report — this is the most bug-prone arithmetic in the file and a
   // second copy could be fixed while the first stayed wrong.
-  // The far edge is ROUNDED, not derived as `round(x) + round(w)` —
-  // the same rule `toPhysical` follows in extent-mask.ts, for the
-  // same reason: at a fractional factor the two differ whenever the
-  // fractions carry.
-  //
-  // Measured, this changes nothing for EXTENTS: they come only from
-  // the window list, which main sends as integer logical px and this
-  // renderer scales by `cssToLogicalRef`, so multiplying by its exact
-  // reciprocal here recovers the original integers under either rule
-  // (0 divergences across 12040 sampled geometries at four scale
-  // factors). It differs only for a FREE-DRAWN rect, whose CSS
-  // coordinates are arbitrary — and there the far edge is where the
-  // user released the button, which is what this computes. Kept
-  // because one rounding rule across the two layers is worth more
-  // than the ≤1px it moves.
-  function toLogicalRect(r: Rect): Rect {
+  // X11 window edges can lie between logical pixels. Preserve them until
+  // main converts to physical pixels. For a drawn region, round each edge
+  // independently so the far edge matches where the user released.
+  function toLogicalRect(r: Rect, preserveEdges = false): Rect {
     const inv = cssToLogicalRef.current > 0 ? 1 / cssToLogicalRef.current : 1;
+    if (preserveEdges) {
+      // Undo CSS scaling noise on integral window bounds (e.g. 500.00000000000006).
+      const logical = (value: number): number => {
+        const scaled = value * inv;
+        const nearest = Math.round(scaled);
+        return Math.abs(scaled - nearest) < 1e-9 ? nearest : scaled;
+      };
+      return { x: logical(r.x), y: logical(r.y), w: logical(r.w), h: logical(r.h) };
+    }
     const x = Math.round(r.x * inv);
     const y = Math.round(r.y * inv);
     return {
@@ -1340,6 +1337,10 @@ export function RegionSelector() {
       w: Math.max(1, Math.round((r.x + r.w) * inv) - x),
       h: Math.max(1, Math.round((r.y + r.h) * inv) - y)
     };
+  }
+
+  function logicalPick(pick: WindowSnapEntry): Rect {
+    return toLogicalRect(pick.rawRect, pick.windowId >= 0);
   }
 
   /**
@@ -1355,7 +1356,7 @@ export function RegionSelector() {
     if (!multiDisplayRef.current || screen === null) return;
     window.pwrsnapApi?.reportSelectorPicks?.({
       screenUrl: screen,
-      picks: current.map((p) => ({ id: p.windowId, rect: toLogicalRect(p.rawRect) })),
+      picks: current.map((p) => ({ id: p.windowId, rect: logicalPick(p) })),
       outputMode: outputModeRef.current,
       ...extra
     });
@@ -1838,8 +1839,6 @@ export function RegionSelector() {
       });
       return;
     }
-    // CSS px → display-logical px; see `toLogicalRect`.
-    const toLogical = toLogicalRect;
     // Multi-window pick wins over the single-target path when the user
     // has one. Its rect is the union box, so everything downstream in
     // main — validation, source-app resolution, cursor placement —
@@ -1859,9 +1858,9 @@ export function RegionSelector() {
       submittedRef.current = true;
       submitSelection({
         ok: true,
-        rect: toLogical(union),
+        rect: toLogicalRect(union, true),
         displayId,
-        extents: activePicks.map((p) => toLogical(p.rawRect)),
+        extents: activePicks.map(logicalPick),
         extentIds: activePicks.map((p) => p.windowId),
         outputMode: outputModeRef.current,
         mergePeers: true
@@ -1891,7 +1890,7 @@ export function RegionSelector() {
         submittedRef.current = true;
         submitSelection({
           ok: true,
-          rect: toLogical(only.rawRect),
+          rect: logicalPick(only),
           displayId,
           ...(isWindow ? { snappedWindowId: only.windowId } : {}),
           ...(action === "record" || isBurst ? { action } : {}),
@@ -1914,9 +1913,9 @@ export function RegionSelector() {
       submittedRef.current = true;
       submitSelection({
         ok: true,
-        rect: toLogical(union),
+        rect: toLogicalRect(union, true),
         displayId,
-        extents: activePicks.map((p) => toLogical(p.rawRect)),
+        extents: activePicks.map(logicalPick),
         outputMode: outputModeRef.current,
         // The first pick names the capture's source app. Without it a
         // multi-window union's centre often lands on empty desktop and
@@ -1967,7 +1966,7 @@ export function RegionSelector() {
     submittedRef.current = true;
     submitSelection({
       ok: true,
-      rect: toLogical(r),
+      rect: toLogicalRect(r, fromWindowSnap),
       displayId,
       // snappedWindowId tags the commit when the user clicked
       // straight from a window snap. Used by main for source-app

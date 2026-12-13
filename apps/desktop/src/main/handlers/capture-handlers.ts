@@ -52,7 +52,8 @@ import {
   WAYLAND_SELECTOR_ERROR_CODE,
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
-import { showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
+import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
+import { confirmWaylandScreenshot, showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
 import {
   captureRegion,
   captureScreen,
@@ -87,6 +88,8 @@ import {
 } from "../capture/screen-snapshot";
 import { listWindows, type WindowInfo } from "../capture/window-list";
 import {
+  findWindowById,
+  indexWindowSnapshot,
   resolveSelectedWindowTitle,
   resolveSelectionSourceApp,
   resolveSourceAppByRect
@@ -315,7 +318,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       // — the Library button, the tray tiles, the global hotkeys, the
       // native tray menu. An agent over `mcp`/`rpc` gets the Result and no
       // dialog: nobody is sitting in front of it to dismiss one.
-      if (ctx.principal === "ipc") showWaylandRefusalNotice();
+      if (ctx.principal === "ipc") showWaylandRefusalNotice(captureWithSystemPicker);
       return err({
         kind: "capture",
         code: WAYLAND_SELECTOR_ERROR_CODE,
@@ -472,6 +475,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     const recordingSources = recordingBackendCapabilities().sources;
     const burstOffered = recordingBackendCapabilities().outputs.burst;
     const selection = await pickRegion({
+      userInitiated: ctx.principal === "ipc",
       mode: selectorMode,
       keepPwrSnapChrome,
       protectWindowIds,
@@ -704,17 +708,20 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       // enumeration alongside pixel capture so its ~30-50ms cost does not
       // lengthen the normal path. A free region has no source-window title
       // and therefore performs no extra lookup.
-      const liveWindowsPromise =
-        selection.snappedWindowId === undefined ? null : listWindows();
       const fullWindowCapture =
         selection.fullWindow === true &&
         selection.snappedWindowId !== undefined &&
         !maskToExtents;
+      // On X11 the full-window path reads live pixels by a reusable XID.
+      // Check ownership after obtaining the frame, not before it.
+      const checkLiveOwner = fullWindowCapture && process.platform === "linux";
+      const liveWindowsPromise =
+        selection.snappedWindowId === undefined || checkLiveOwner ? null : listWindows();
       // Fourth path: the selection reaches onto other displays (a window
       // straddling two monitors, picks on several, whole displays). Same
       // crop and mask, drawn from every display's frozen snapshot.
       const crossDisplay = !fullWindowCapture && extraSnapshots.length > 0;
-      const captureResult: CropResult = fullWindowCapture
+      let captureResult: CropResult = fullWindowCapture
         ? await captureWindow(selection.snappedWindowId!)
         : crossDisplay
           ? await cropAcrossDisplaySnapshots(
@@ -752,6 +759,21 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         snapshot
       );
 
+      const liveWindows = !captureResult.ok
+        ? null
+        : checkLiveOwner ? await listWindows() : await liveWindowsPromise;
+      if (checkLiveOwner && captureResult.ok && liveWindows !== null) {
+        const id = selection.snappedWindowId!;
+        const current = findWindowById(liveWindows, id);
+        // A rect-center fallback cannot establish the owner of this id.
+        if (sourceApp?.windowId === id && current && sourceApp.pid !== current.pid) {
+          await unlinkTempPaths([captureResult.tempPath]);
+          captureResult = {
+            ok: false, reason: "validation",
+            message: "The selected window changed owners. Select the window again."
+          };
+        }
+      }
       if (!captureResult.ok) {
         // Crop/window grab failed before we even tried to save. Mirror the
         // cancel choreography: park the pre-shown idle toast, flush, then
@@ -767,13 +789,9 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       }
 
       const sourceWindowTitle =
-        liveWindowsPromise === null
+        liveWindows === null
           ? null
-          : resolveSelectedWindowTitle(
-              selection.snappedWindowId,
-              snapshot,
-              await liveWindowsPromise
-            );
+          : resolveSelectedWindowTitle(selection.snappedWindowId, snapshot, liveWindows);
 
       // We have the pixels. Tear the selector down NOW — BEFORE the save —
       // so the file write (and any Documents TCC prompt it triggers) runs
@@ -953,7 +971,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
   // panel — so there's nothing to recover. If a future change makes
   // this path activate PwrSnap (e.g. a confirmation HUD), re-introduce
   // both calls here in lockstep with capture-handlers.ts:254-262.
-  bus.register("capture:fullScreen", oneScreenGrabAtATime(releasingFloatOverDock<"capture:fullScreen">(async (req) => {
+  bus.register("capture:fullScreen", oneScreenGrabAtATime(releasingFloatOverDock<"capture:fullScreen">(async (req, ctx) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -976,7 +994,10 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // display, and on a portal session the portal's picker — which the
     // Wayland refusal notice sends users to — chose the source. See
     // `GrabDisplayMatch` in screencapture.ts.
-    const captureResult = await captureScreen(displayId, undefined, { displayMatch: "report" });
+    const captureResult = await captureScreen(displayId, undefined, {
+      displayMatch: "report",
+      userInitiated: ctx.principal === "ipc"
+    });
     if (!captureResult.ok) {
       return err({
         kind: "capture",
@@ -1007,7 +1028,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     return persisted;
   })));
 
-  bus.register("capture:allScreens", oneScreenGrabAtATime(releasingFloatOverDock<"capture:allScreens">(async (req) => {
+  bus.register("capture:allScreens", oneScreenGrabAtATime(releasingFloatOverDock<"capture:allScreens">(async (req, ctx) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -1037,6 +1058,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // everywhere else. No selector on this path, so no crosshair race.
     const cursorSamplePromise = startCursorSampleIfEnabled();
 
+    const grabOptions = { userInitiated: ctx.principal === "ipc", allScreens: { displays } };
     if (req.mode === "split") {
       // One capture record per display, saved as a capture SET (a Library
       // group) when there is more than one display — the same shape the
@@ -1073,7 +1095,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       );
       const setId = ordered.length >= 2 ? nanoid(16) : null;
       for (const [setIndex, d] of ordered.entries()) {
-        const captureResult = await captureScreen(d.id);
+        const captureResult = await captureScreen(d.id, undefined, grabOptions);
         if (!captureResult.ok) {
           await rollback(captureResult.reason);
           return err({
@@ -1118,7 +1140,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // workspace".
     const parts: Array<{ tempPath: string; display: Electron.Display }> = [];
     for (const d of displays) {
-      const captureResult = await captureScreen(d.id);
+      const captureResult = await captureScreen(d.id, undefined, grabOptions);
       if (!captureResult.ok) {
         // Clean up any per-display PNGs already on disk before
         // bailing — the stitched path owns the temps from
@@ -1713,7 +1735,8 @@ async function captureSelectionAsSet(args: {
 
   // Pixels are in hand: drop the selector before any file write.
   await args.tearDownSelector();
-  const liveWindows = liveWindowsPromise === null ? null : await liveWindowsPromise;
+  const selectedWindows = indexWindowSnapshot(selection.windowListSnapshot);
+  const liveWindows = liveWindowsPromise === null ? null : indexWindowSnapshot(await liveWindowsPromise);
   const setId = cropped.length >= 2 ? nanoid(16) : null;
   const records: CaptureRecord[] = [];
   for (let i = 0; i < cropped.length; i += 1) {
@@ -1734,18 +1757,14 @@ async function captureSelectionAsSet(args: {
     const snappedWindowId = item.windowId ?? undefined;
     const persisted = await persistAndBroadcast(
       tempPath,
-      resolveSelectionSourceApp(item.rect, snappedWindowId, selection.windowListSnapshot),
+      resolveSelectionSourceApp(item.rect, snappedWindowId, selectedWindows),
       {
         devicePixelRatio: scaleFactor,
         cursorLayer,
         sourceWindowTitle:
           liveWindows === null || snappedWindowId === undefined
             ? null
-            : resolveSelectedWindowTitle(
-                snappedWindowId,
-                selection.windowListSnapshot,
-                liveWindows
-              ),
+            : resolveSelectedWindowTitle(snappedWindowId, selectedWindows, liveWindows),
         ...(setId === null ? {} : { set: { setId, setIndex: i } })
       }
     );
@@ -2284,11 +2303,46 @@ let screenGrabQueue: Promise<unknown> = Promise.resolve();
 function oneScreenGrabAtATime<C extends ScreenGrabCommand>(
   handler: CommandHandler<C>
 ): CommandHandler<C> {
-  return (req, ctx) => {
-    const run = screenGrabQueue.then(() => handler(req, ctx));
-    screenGrabQueue = run.catch(() => undefined);
-    return run;
-  };
+  return (req, ctx) => enqueueScreenGrab(() => handler(req, ctx));
+}
+
+function enqueueScreenGrab<T>(grab: () => Promise<T>): Promise<T> {
+  const run = screenGrabQueue.then(grab);
+  screenGrabQueue = run.catch(() => undefined);
+  return run;
+}
+
+// A separate choice made in the native notice, never an automatic retry.
+// The portal owns the selection, so no display or cursor is inferred from
+// Electron's unavailable global pointer. Use the returned image density.
+function captureWithSystemPicker(): Promise<Result<CaptureRecord, PwrSnapError>> {
+  return enqueueScreenGrab(async () => {
+    try {
+      const blocked = await guardScreenCapture() ?? await ensureCapturesDirReady();
+      if (blocked) return blocked;
+      await hidePwrSnapChromeAndSettle();
+      const image = await pickWaylandScreenshot();
+      if (image === null || !(await confirmWaylandScreenshot(image))) {
+        return err({ kind: "capture", code: "cancelled", message: "Screenshot cancelled" });
+      }
+      const { tempPath, devicePixelRatio } = await ingestImageBufferToTempPng(image, async () => {
+        const dir = await mkdtemp(join(tmpdir(), "pwrsnap-screen-"));
+        return join(dir, "selection.png");
+      });
+      const result = await persistAndBroadcast(tempPath, null, { devicePixelRatio });
+      if (result.ok) {
+        setFloatOverState({ kind: "show-loaded", captureId: result.value.id, record: result.value });
+      }
+      return result;
+    } catch {
+      return err({
+        kind: "capture", code: "system_picker_failed",
+        message: "PwrSnap couldn’t import the system screenshot. Try Capture Full Screen."
+      });
+    } finally {
+      releaseFloatOverDock();
+    }
+  });
 }
 
 /**

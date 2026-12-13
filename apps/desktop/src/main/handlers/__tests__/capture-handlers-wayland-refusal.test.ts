@@ -36,6 +36,12 @@ import { createCaptureInvocation, type QuickCaptureAction } from "@pwrsnap/share
 
 const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
+  pickWaylandScreenshot: vi.fn(),
+  confirmWaylandScreenshot: vi.fn(),
+  ingest: vi.fn(),
+  persist: vi.fn(),
+  float: vi.fn(),
+  release: vi.fn(),
   captureRegion: vi.fn(),
   startRecordingFromSelection: vi.fn(),
   readDesktopSettings: vi.fn(),
@@ -102,7 +108,14 @@ vi.mock("../../capture/screen-permission-gate", () => ({
   guardScreenCapture: async () => null
 }));
 
+vi.mock("../../capture/wayland-screenshot", () => ({
+  pickWaylandScreenshot: mocks.pickWaylandScreenshot
+}));
+vi.mock("../../clipboard-image-buffer", () => ({ ingestImageBufferToTempPng: mocks.ingest }));
+vi.mock("../../capture/persist-still-capture", () => ({ persistStillCapture: mocks.persist }));
+
 vi.mock("../../capture/wayland-refusal-notice", () => ({
+  confirmWaylandScreenshot: mocks.confirmWaylandScreenshot,
   showWaylandRefusalNotice: mocks.showWaylandRefusalNotice
 }));
 
@@ -153,8 +166,8 @@ vi.mock("../../capture/window-list", () => ({
 
 vi.mock("../../events", () => ({ broadcastCapturesChanged: () => undefined }));
 vi.mock("../../float-over", () => ({
-  releaseFloatOverDock: () => undefined,
-  setFloatOverState: () => undefined
+  releaseFloatOverDock: mocks.release,
+  setFloatOverState: mocks.float
 }));
 vi.mock("../../tray", () => ({
   hideTrayPopoverIfVisible: () => undefined,
@@ -260,6 +273,16 @@ describe("capture:interactive on a Wayland session", () => {
     if (!result.ok) expect(result.error.code).toBe("cancelled");
   });
 
+  test.each(["ipc", "rpc"] as const)("only a local trigger can request direct capture (%s)", async (principal) => {
+    setSession("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" });
+    mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);
+    mocks.pickRegion.mockResolvedValue({ ok: false, reason: "cancelled" });
+    await interactive("auto", principal);
+    expect(mocks.pickRegion).toHaveBeenCalledWith(expect.objectContaining({
+      userInitiated: principal === "ipc"
+    }));
+  });
+
   test("refuses a multi-display Wayland session without showing a selector", async () => {
     setSession("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" });
     const result = await interactive();
@@ -335,4 +358,38 @@ describe("capture:interactive on a Wayland session", () => {
     await interactive();
     expect(mocks.pickRegion).toHaveBeenCalledTimes(1);
   });
+});
+
+test("the system picker saves exactly the accepted selections and releases the dock after every outcome", async () => {
+  setSession("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" });
+  const bytes = Buffer.from("selected region");
+  mocks.pickWaylandScreenshot
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error("desktop unavailable"))
+    .mockResolvedValueOnce(Buffer.from("unrequested whole desktop"))
+    .mockResolvedValueOnce(bytes);
+  mocks.confirmWaylandScreenshot.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  mocks.ingest.mockResolvedValue({ tempPath: "/tmp/owned.png", devicePixelRatio: 1 });
+  mocks.persist.mockResolvedValue({ ok: true, value: { id: "picked" } });
+  for (const outcome of ["cancelled", "system_picker_failed", "cancelled", "success"]) {
+    await interactive();
+    const choose = mocks.showWaylandRefusalNotice.mock.calls.at(-1)![0];
+    expect(mocks.pickWaylandScreenshot).toHaveBeenCalledTimes(mocks.release.mock.calls.length);
+    const result = await choose();
+    if (outcome === "success") {
+      expect(result).toMatchObject({ ok: true, value: { id: "picked" } });
+    } else {
+      expect(result).toMatchObject({ ok: false, error: { code: outcome } });
+      expect(mocks.ingest).not.toHaveBeenCalled();
+      expect(mocks.persist).not.toHaveBeenCalled();
+    }
+  }
+  expect(mocks.release).toHaveBeenCalledTimes(4);
+  expect(mocks.confirmWaylandScreenshot.mock.calls).toEqual([
+    [Buffer.from("unrequested whole desktop")], [bytes]
+  ]);
+  expect(mocks.ingest).toHaveBeenCalledExactlyOnceWith(bytes, expect.any(Function));
+  expect(mocks.persist).toHaveBeenCalledExactlyOnceWith("/tmp/owned.png", null, { devicePixelRatio: 1 });
+  expect(mocks.float).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "show-loaded", captureId: "picked" }));
+  expect(mocks.pickRegion).not.toHaveBeenCalled();
 });

@@ -107,7 +107,7 @@ describe("screen snapshot registry Windows transport", () => {
         fullScreenPngEncodeCount: 1
       }
     });
-    expect(captureMocks.captureScreen).toHaveBeenCalledWith(7, undefined);
+    expect(captureMocks.captureScreen).toHaveBeenCalledWith(7, undefined, { userInitiated: false });
   });
 
   test("paint and crop lease the retained buffer without invoking a mapping helper", async () => {

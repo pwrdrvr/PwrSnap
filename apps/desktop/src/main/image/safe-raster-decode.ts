@@ -212,6 +212,17 @@ export async function inspectSafeRaster(
   }
 }
 
+/** In-memory confirmation thumbnail. Probe the same limits as import
+ * before decoding, and only hand the small re-encoded PNG to Electron. */
+export async function previewSafeRaster(inputBytes: Buffer) {
+  const metadata = await inspectSafeRaster(inputBytes);
+  const preview = await sharp(inputBytes, SHARP_INPUT_OPTIONS)
+    .resize({ width: 320, height: 200, fit: "inside", withoutEnlargement: true })
+    .png()
+    .toBuffer();
+  return { preview, metadata };
+}
+
 async function readBoundedPngOutput(
   pipeline: Sharp,
   maxOutputBytes: number

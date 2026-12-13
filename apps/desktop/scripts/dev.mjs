@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { nodeVersionSatisfies, readPinnedNodeVersion } from "../../../scripts/check-node-version.mjs";
 import { runCli as checkLinuxSandbox } from "../../../scripts/linux-sandbox.mjs";
@@ -409,19 +409,59 @@ export function configureDevFfmpeg(env, provision = ensureWindowsDevFfmpeg, logg
   }
 }
 
+// GNOME resolves the shortcut portal caller by its desktop file. Dev has
+// no installer. Publish a hidden, per-user entry only while supervising
+// Electron, including across its keyring restart. Never replace an entry.
+async function devPortalIdentity(env) {
+  if (env.PWRSNAP_E2E === "1") return;
+  const { linuxSessionType } = await import("../src/main/capture/linux-session.ts");
+  if (linuxSessionType(env, "linux") !== "wayland") return;
+  const data = env.XDG_DATA_HOME || (env.HOME && resolve(env.HOME, ".local/share"));
+  if (!data || !isAbsolute(data)) return;
+  const dir = resolve(data, "applications");
+  const file = resolve(dir, "com.pwrdrvr.pwrsnap.dev.desktop");
+  // Desktop Exec has its own escaping and field codes. Only emit simple
+  // absolute paths, quoted for spaces. No shell or user arguments.
+  const args = [process.execPath, __filename];
+  if (args.some((path) => /[\r\n"\\$`%]/.test(path))) return;
+  const entry = [
+    "[Desktop Entry]", "Type=Application", "Name=PwrSnap (Development)",
+    "NoDisplay=true", 'Exec="' + args.join('" "') + '"', ""
+  ].join("\n");
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, entry, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error.code !== "EEXIST") console.warn("[dev] Could not register shortcut identity", error.code);
+    return;
+  }
+  return () => {
+    try {
+      if (readFileSync(file, "utf8") === entry) unlinkSync(file);
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("[dev] Could not retire shortcut identity", error.code);
+    }
+  };
+}
+
 export async function runElectronViteDev(command, args, env, options = {}) {
   const platform = options.platform ?? process.platform;
   const runDev = options.run ?? runLongLived;
   if (platform !== "linux") return runDev(command, args, env);
 
-  // electron-vite forwards its Electron child's exit status. Restart the
-  // whole pair once so the replacement renderer receives a live Vite URL.
-  const status = await runDev(command, args, {
-    ...env,
-    [LINUX_PASSWORD_STORE_RESTART_ENV]: String(LINUX_PASSWORD_STORE_RESTART_CODE)
-  });
-  if (status !== LINUX_PASSWORD_STORE_RESTART_CODE) return status;
-  return runDev(command, args, env);
+  const retireIdentity = await devPortalIdentity(env);
+  try {
+    // electron-vite forwards its Electron child's exit status. Restart the
+    // whole pair once so the replacement renderer receives a live Vite URL.
+    const status = await runDev(command, args, {
+      ...env,
+      [LINUX_PASSWORD_STORE_RESTART_ENV]: String(LINUX_PASSWORD_STORE_RESTART_CODE)
+    });
+    if (status !== LINUX_PASSWORD_STORE_RESTART_CODE) return status;
+    return await runDev(command, args, env);
+  } finally {
+    retireIdentity?.();
+  }
 }
 
 export async function main(argv = process.argv.slice(2), inputEnv = process.env) {

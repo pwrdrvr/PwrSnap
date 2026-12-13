@@ -9,15 +9,21 @@
 // "use Full Screen instead" and then makes the user go find Full Screen is
 // the same dead end wearing a hat.
 
+import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   showMessageBox: vi.fn(),
+  createFromBuffer: vi.fn(),
   dispatch: vi.fn(),
   warn: vi.fn()
 }));
 
-vi.mock("electron", () => ({ dialog: { showMessageBox: mocks.showMessageBox } }));
+vi.mock("../wayland-screenshot", () => ({ hasWaylandScreenshotPicker: async () => true }));
+vi.mock("electron", () => ({
+  dialog: { showMessageBox: mocks.showMessageBox },
+  nativeImage: { createFromBuffer: mocks.createFromBuffer }
+}));
 vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../log", () => ({
   getMainLogger: () => ({
@@ -28,7 +34,7 @@ vi.mock("../../log", () => ({
   })
 }));
 
-const { showWaylandRefusalNotice } = await import("../wayland-refusal-notice");
+const { confirmWaylandScreenshot, showWaylandRefusalNotice } = await import("../wayland-refusal-notice");
 
 /** The notice is fire-and-forget by design, so tests have to wait out its
  *  own promise chain — including the compositor settle before the grab. */
@@ -135,4 +141,48 @@ describe("Wayland refusal notice", () => {
     showWaylandRefusalNotice();
     expect(mocks.showMessageBox).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("Wayland system picker", () => {
+  test.each(["picked", "cancelled", "failed"] as const)(
+    "one explicit system picker choice never starts a second capture (%s)",
+    async (outcome) => {
+      const picker = vi.fn(async () => outcome === "picked"
+        ? { ok: true as const, value: {} }
+        : { ok: false as const, error: { kind: "capture" as const, code: outcome, message: "Picker failed" } });
+      mocks.showMessageBox.mockResolvedValueOnce({ response: 2 }).mockResolvedValue({ response: 1 });
+      showWaylandRefusalNotice(picker);
+      showWaylandRefusalNotice(picker);
+      await settle();
+      const [options] = mocks.showMessageBox.mock.calls[0] as [Electron.MessageBoxOptions];
+      expect(options.buttons?.[2]).toBe("Use System Picker");
+      expect(picker).toHaveBeenCalledTimes(1);
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      expect(mocks.showMessageBox).toHaveBeenCalledTimes(outcome === "failed" ? 2 : 1);
+    }
+  );
+});
+
+test("only explicit Save accepts the preview of the returned image", async () => {
+  const image = await sharp({
+    create: { width: 1600, height: 600, channels: 3, background: "orange" }
+  }).png().toBuffer();
+  const icon = { isEmpty: () => false };
+  mocks.createFromBuffer.mockReturnValue(icon);
+  for (const response of [0, -1, 1]) {
+    mocks.showMessageBox.mockResolvedValueOnce({ response });
+    expect(await confirmWaylandScreenshot(image)).toBe(response === 1);
+    expect(mocks.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({
+      icon, detail: expect.stringMatching(/1600 × 600.*entire desktop/),
+      buttons: ["Cancel", "Save Screenshot"], defaultId: 0, cancelId: 0
+    }));
+  }
+  expect(await sharp(mocks.createFromBuffer.mock.calls[0]![0]).metadata())
+    .toMatchObject({ width: 320, height: 120, format: "png" });
+});
+
+test("invalid system images never reach the confirmation dialog", async () => {
+  await expect(confirmWaylandScreenshot(Buffer.from("invalid"))).rejects.toThrow();
+  expect(mocks.createFromBuffer).not.toHaveBeenCalled();
+  expect(mocks.showMessageBox).not.toHaveBeenCalled();
 });

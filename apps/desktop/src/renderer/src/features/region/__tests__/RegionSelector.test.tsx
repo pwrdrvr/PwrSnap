@@ -10,6 +10,7 @@
 // body[data-mode]) rather than computed styles. Geometry is read from
 // inline styles, which the component writes directly.
 
+import { planExtentMask } from "../../../../../main/capture/extent-mask";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -635,6 +636,28 @@ async function pickWindowSnap(): Promise<void> {
   await mouseDown(cx, cy);
   await mouseUp(cx, cy);
 }
+
+test.each([1.25, 1.5, 2])("window picks recover every physical frame edge at %sx", async (scaleFactor) => {
+  await mount();
+  const frame = { left: 101, top: 103, width: 801, height: 501 };
+  const rect = {
+    x: frame.left / scaleFactor, y: frame.top / scaleFactor,
+    w: frame.width / scaleFactor, h: frame.height / scaleFactor
+  };
+  await emitSnapshot({
+    windows: [{ ...WIN, rect, rawRect: rect }],
+    displayBounds: { width: window.innerWidth, height: window.innerHeight }
+  });
+  await mouseMove(200, 200);
+  await mouseDown(200, 200);
+  await mouseUp(200, 200);
+  const pick = await commitAndRead();
+  expect(pick.snappedWindowId).toBe(WIN.windowId);
+  expect(planExtentMask({
+    rect: pick.rect, extents: [pick.rect], displayOrigin: { x: 0, y: 0 },
+    snapshot: { width: 1920, height: 1080 }, scaleFactor
+  })?.box).toEqual(frame);
+});
 
 // The keyboard legend was a full-width line above the HUD on every show.
 // It is folded behind a "?" now, and stays in the DOM so its copy is still
@@ -3662,6 +3685,23 @@ describe("multi-display session", () => {
     });
     await clickWindow(WIN);
     expect(lastPicksReport().picks).toEqual([]);
+  });
+
+  test("a fractional window reported to peers commits with identical edges", async () => {
+    const rect = { x: 50.5, y: 51.5, w: 400.5, h: 250.5 };
+    const target = { ...WIN, rect, rawRect: rect };
+    await mount();
+    await emitMode({ mode: "auto", screenUrl: MULTI_URL, multiDisplay: true });
+    await emitSnapshot({
+      windows: [target],
+      displayBounds: { width: window.innerWidth, height: window.innerHeight }
+    });
+    await clickWindow(target);
+    expect(lastPicksReport().picks).toEqual([{ id: WIN.windowId, rect }]);
+    await emitPeerPicks({
+      picks: [{ id: 99, rect: PEER_RECT }], union: PEER_RECT, total: 2, outputMode: "windows"
+    });
+    expect(await commitAndRead()).toMatchObject({ mergePeers: true, extents: [rect] });
   });
 
   test("with picks on another display, ↵ asks main to merge them with this one's", async () => {

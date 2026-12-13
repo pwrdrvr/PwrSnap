@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   scheduleDockReclaim: vi.fn(),
   listWindows: vi.fn(),
   captureWindow: vi.fn(),
+  unlink: vi.fn(async () => undefined),
   releaseSnapshot: vi.fn(async () => undefined),
   guardScreenCapture: vi.fn(async () => null),
   ensureCapturesDirReady: vi.fn(async () => null),
@@ -58,7 +59,7 @@ vi.mock("node:fs/promises", () => ({
   copyFile: async () => undefined,
   mkdtemp: async () => "/tmp/pwrsnap-window-title-test",
   readFile: async () => Buffer.alloc(0),
-  unlink: async () => undefined,
+  unlink: mocks.unlink,
   writeFile: async () => undefined
 }));
 
@@ -290,6 +291,35 @@ describe("capture:interactive selected-window title", () => {
     expect(persistArgs?.sourceWindowTitle).toBe(liveTitle);
     // Persistence prepares bytes before invoking this root-lock/fallback guard.
     expect(mocks.persistCaptureFromTempV2.mock.calls[0]?.[1]).toBe(mocks.runWithCapturesDirFallback);
+  });
+
+  test("X11 full-window capture discards pixels if a different app reused the selected id", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    vi.stubEnv("XDG_SESSION_TYPE", "x11");
+    try {
+      // The XID changes hands while Electron is obtaining the live pixels.
+      let owner = snapshotWindow;
+      mocks.listWindows.mockImplementation(async () => [owner]);
+      mocks.captureWindow.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        owner = { ...snapshotWindow, pid: 9999, title: "Other document" };
+        return { ok: true, tempPath: "/tmp/captured-window.png", displayId: 1 };
+      });
+      const result = await bus.dispatch(
+        "capture:interactive",
+        { mode: "window", invocation: createCaptureInvocation({
+          id: "reused-window", origin: "global_hotkey.quick_capture", monotonicNow: () => 0
+        }) },
+        { principal: "ipc" }
+      );
+      expect(result).toMatchObject({ ok: false, error: { code: "validation" } });
+      expect(mocks.persistCaptureFromTempV2).not.toHaveBeenCalled();
+      expect(mocks.unlink).toHaveBeenCalledWith("/tmp/captured-window.png");
+      expect(mocks.hideSelector).toHaveBeenCalledExactlyOnceWith(23);
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   test("passes null when the selected id vanished before the live lookup", async () => {

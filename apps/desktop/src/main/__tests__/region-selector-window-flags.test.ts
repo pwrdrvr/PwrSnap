@@ -33,6 +33,7 @@ type WindowSpy = {
   setTitle: ReturnType<typeof vi.fn>;
   setAlwaysOnTop: ReturnType<typeof vi.fn>;
   setVisibleOnAllWorkspaces: ReturnType<typeof vi.fn>;
+  setFullScreen: ReturnType<typeof vi.fn>;
   setSimpleFullScreen: ReturnType<typeof vi.fn>;
   isSimpleFullScreen: ReturnType<typeof vi.fn>;
   setContentBounds: ReturnType<typeof vi.fn>;
@@ -105,6 +106,7 @@ function makeWindowSpy(options: Record<string, unknown>): WindowSpy {
     setTitle: vi.fn(),
     setAlwaysOnTop: vi.fn(),
     setVisibleOnAllWorkspaces: vi.fn(),
+    setFullScreen: vi.fn(),
     setSimpleFullScreen: vi.fn(),
     isSimpleFullScreen: vi.fn().mockReturnValue(false),
     setContentBounds: vi.fn(),
@@ -448,6 +450,29 @@ describe("createSelectorWindow — Splashtop Space-shift guard (bug iii)", () =>
 
     emitSelectorResult({ ok: false });
     await expect(pick).resolves.toMatchObject({ ok: false, reason: "cancelled" });
+  });
+
+  test("Wayland keeps transient keys local but a physical Escape still probes liveness", async () => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+    try {
+      const { pickRegion } = await import("../capture/region-selector");
+      const pick = pickRegion({ userInitiated: true });
+      await vi.waitFor(() => expect(activeSelectorWindow()?.show).toHaveBeenCalled());
+      expect(selectorShortcutMocks.register).not.toHaveBeenCalled();
+      const { webContents } = activeSelectorWindow();
+      const listener = webContents.on.mock.calls.find(([event]) => event === "before-input-event")![1];
+      const before = webContents.send.mock.calls.length;
+      listener({}, { type: "keyDown", key: "Enter" });
+      listener({}, { type: "keyUp", key: "Escape" });
+      expect(webContents.send).toHaveBeenCalledTimes(before);
+      listener({}, { type: "keyDown", key: "Escape" });
+      expect(webContents.send).toHaveBeenCalledWith("region-selector:liveness-ping", expect.anything());
+      emitSelectorResult({ ok: false });
+      await expect(pick).resolves.toMatchObject({ ok: false, reason: "cancelled" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("the Settings recorder lease releases and restores selector Escape and Return ownership", async () => {
@@ -934,7 +959,7 @@ describe("region-selector — authenticated post-show presentation trace", () =>
         })
       );
     });
-    expect(screenSnapshotMocks.captureAndRegister).toHaveBeenCalledWith(1, trace);
+    expect(screenSnapshotMocks.captureAndRegister).toHaveBeenCalledWith(1, trace, undefined);
     const requestIndex = spy.webContents.send.mock.calls.findIndex(
       ([channel]) => channel === "region-selector:presentation-request"
     );

@@ -20,6 +20,7 @@ import { desktopCapturer, nativeImage, screen, type Display, type NativeImage } 
 import sharp from "sharp";
 import { getMainLogger } from "../log";
 import type { CaptureLatencyTrace } from "./capture-latency-trace";
+import { tryGnomeScreenGrab } from "./linux-screen-grab";
 import { checkGrabMatchesDisplay } from "./grab-geometry";
 import { classifyCaptureError } from "./permissions";
 import type { ElectronBitmapPixelFormat } from "./windows-shared-snapshot";
@@ -347,7 +348,7 @@ function validateRect(rect: Rect, displayId: number): { valid: boolean; message:
  * generously-sized one so we don't accidentally downscale a
  * Retina window).
  *
- * Fallback: if desktopCapturer doesn't surface the window
+ * macOS fallback: if desktopCapturer doesn't surface the window
  * (uncommon — usually means the window has gone away between
  * pickRegion and capture), fall back to `screencapture -l <id>`.
  * Won't ignore occlusion but at least produces SOMETHING.
@@ -389,15 +390,15 @@ export async function captureWindow(
       const match = /^window:(\d+):/.exec(s.id);
       return match !== null && Number(match[1]) === windowId;
     });
+    const thumbnailEmpty = source?.thumbnail.isEmpty() ?? null;
     log.info("desktopCapturer attempt", {
       windowId,
       sourceCount: sources.length,
       matchedSourceId: source?.id ?? null,
       thumbnailSize: source?.thumbnail.getSize() ?? null,
-      thumbnailEmpty: source?.thumbnail.isEmpty() ?? null,
-      sourceIds: sources.slice(0, 10).map((s) => ({ id: s.id, name: s.name }))
+      thumbnailEmpty
     });
-    if (source !== undefined) {
+    if (source !== undefined && !thumbnailEmpty) {
       const png = source.thumbnail.toPNG();
       if (png.length > 0) {
         await writeFile(tempPath, png);
@@ -409,14 +410,17 @@ export async function captureWindow(
         return { ok: true, tempPath, displayId: 0 };
       }
     }
-    log.warn("desktopCapturer didn't surface the requested window — falling back", {
-      windowId
-    });
-  } catch (cause) {
-    log.warn("desktopCapturer threw — falling back", {
-      windowId,
-      message: cause instanceof Error ? cause.message : String(cause)
-    });
+    log.warn("No image for the requested window", { windowId });
+  } catch {
+    log.warn("Window capture failed", { windowId });
+  }
+
+  if (process.platform !== "darwin") {
+    return {
+      ok: false,
+      reason: "error",
+      message: "Couldn’t capture this window. Make sure it is visible and try again."
+    };
   }
 
   // Fallback: `screencapture -l <id>`. Captures the screen rect
@@ -464,7 +468,12 @@ export async function captureWindow(
 export async function captureScreen(
   displayId: number,
   latencyTrace?: CaptureLatencyTrace,
-  options: { displayMatch?: GrabDisplayMatch } = {}
+  options: {
+    displayMatch?: GrabDisplayMatch;
+    userInitiated?: boolean;
+    /** Shared by the serial tile grabs of one split or stitched capture. */
+    allScreens?: { displays: readonly Display[]; backend?: "mutter" | "electron" };
+  } = {}
 ): Promise<CaptureRegionResult> {
   const display = screen.getAllDisplays().find((d) => d.id === displayId);
   if (display === undefined) {
@@ -472,7 +481,7 @@ export async function captureScreen(
   }
   const { bounds } = display;
 
-  // Non-macOS: grab the whole display via desktopCapturer (no screencapture CLI).
+  // Prefer a one-frame compositor grab for local GNOME users.
   if (process.platform !== "darwin") {
     const tempStage = latencyTrace?.begin("screen_temp_allocation");
     let dir: string;
@@ -489,7 +498,19 @@ export async function captureScreen(
     }
     const tempPath = join(dir, `${Date.now()}.png`);
     try {
-      const png = await captureDisplayPng(display, latencyTrace, options.displayMatch);
+      const batch = options.allScreens;
+      const nativePng = options.userInitiated && batch?.backend !== "electron"
+        ? await tryGnomeScreenGrab(display, batch?.displays)
+        : null;
+      if (batch) {
+        // A picker cannot identify a missing tile among same-shaped monitors.
+        // The first tile chooses for the batch. A later failure rolls it back.
+        batch.backend ??= nativePng ? "mutter" : "electron";
+        if (batch.backend === "mutter" && !nativePng) {
+          throw new Error("GNOME could not capture every display. Try All Screens again.");
+        }
+      }
+      const png = nativePng ?? await captureDisplayPng(display, latencyTrace, options.displayMatch);
       const writeStage = latencyTrace?.begin("screen_file_write");
       try {
         await writeFile(tempPath, png);

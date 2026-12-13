@@ -13,6 +13,19 @@
 import type { Rect } from "@pwrsnap/shared";
 import { findWindowAt, type WindowInfo } from "./window-list";
 
+// A Separate capture looks up many picks in the same two stacks. Keep
+// the original z-order for rect fallback and the first match for each id.
+type WindowSnapshot = readonly WindowInfo[] | ReturnType<typeof indexWindowSnapshot>;
+
+export function indexWindowSnapshot(windows: readonly WindowInfo[]) {
+  const byId = new Map<number, WindowInfo>();
+  for (const window of windows) {
+    const id = window.windowId;
+    if (!byId.has(id)) byId.set(id, window);
+  }
+  return { windows, byId };
+}
+
 /**
  * Resolve the source app by hit-testing the rect's center against the
  * window-list snapshot. Returns the topmost window under the center
@@ -33,9 +46,10 @@ export function resolveSourceAppByRect(
  * name) for the source.
  */
 export function findWindowById(
-  windows: readonly WindowInfo[],
+  windows: WindowSnapshot,
   windowId: number
 ): WindowInfo | null {
+  if ("byId" in windows) return windows.byId.get(windowId) ?? null;
   return windows.find((w) => w.windowId === windowId) ?? null;
 }
 
@@ -55,12 +69,10 @@ export function findWindowById(
 export function resolveSelectionSourceApp(
   rect: Rect,
   snappedWindowId: number | undefined,
-  windows: readonly WindowInfo[]
+  windows: WindowSnapshot
 ): WindowInfo | null {
-  if (snappedWindowId !== undefined) {
-    return findWindowById(windows, snappedWindowId) ?? resolveSourceAppByRect(rect, windows);
-  }
-  return resolveSourceAppByRect(rect, windows);
+  const snapped = snappedWindowId === undefined ? null : findWindowById(windows, snappedWindowId);
+  return snapped ?? resolveSourceAppByRect(rect, "byId" in windows ? windows.windows : windows);
 }
 
 /**
@@ -80,8 +92,8 @@ export function resolveSelectionSourceApp(
  */
 export function resolveSelectedWindowTitle(
   snappedWindowId: number | undefined,
-  selectionSnapshot: readonly WindowInfo[],
-  liveWindows: readonly WindowInfo[]
+  selectionSnapshot: WindowSnapshot,
+  liveWindows: WindowSnapshot
 ): string | null {
   if (snappedWindowId === undefined) return null;
   const selected = findWindowById(selectionSnapshot, snappedWindowId);

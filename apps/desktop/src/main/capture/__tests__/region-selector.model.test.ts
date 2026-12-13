@@ -203,7 +203,8 @@ function checkOracle() {
   expect(visible.map((win) => win.mode?.owner.ordinal)).toEqual(h.current?.visible ? [h.current.ordinal] : []);
   expect(h.protected).toBe(h.current !== null && !h.current.outcome && !h.current.frameDelivered);
   const selecting = h.current !== null && !h.current.outcome && h.current.frameDelivered && !h.current.frameFailed;
-  expect([...h.shortcuts].sort()).toEqual(selecting ? ["Escape", "Return"] : []);
+  const localKeys = process.platform === "linux" && process.env.XDG_SESSION_TYPE === "wayland";
+  expect([...h.shortcuts].sort()).toEqual(selecting && !localKeys ? ["Escape", "Return"] : []);
 }
 
 async function exercise(scheduler: fc.Scheduler, actions: readonly Action[]) {
@@ -297,7 +298,10 @@ const action = fc.record({
   target: fc.nat(20), authentic: fc.boolean(), commit: fc.boolean()
 });
 const platform = process.platform;
-afterEach(() => { Object.defineProperty(process, "platform", { value: platform, configurable: true }); });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
+});
 
 test("a second admission settles the previous request before either native capture returns", async () => {
   Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
@@ -305,7 +309,12 @@ test("a second admission settles the previous request before either native captu
   await exercise(fc.schedulerFor([1, 2, 3, 4]), [start, start]);
 });
 
-test.each(["darwin", "win32", "linux"])("generated selector sessions conserve ownership under scheduled completions (%s)", async (targetPlatform) => {
-  Object.defineProperty(process, "platform", { value: targetPlatform, configurable: true });
+test.each(["darwin", "win32", "x11", "wayland"])("generated selector sessions conserve ownership under scheduled completions (%s)", async (targetPlatform) => {
+  const linux = targetPlatform === "x11" || targetPlatform === "wayland";
+  Object.defineProperty(process, "platform", { value: linux ? "linux" : targetPlatform, configurable: true });
+  if (linux) {
+    vi.stubEnv("XDG_SESSION_TYPE", targetPlatform);
+    vi.stubEnv("DISPLAY", ":0");
+  }
   await fc.assert(fc.asyncProperty(fc.scheduler(), fc.array(action, { minLength: 1, maxLength: 35 }), exercise), { numRuns: 100 });
 });

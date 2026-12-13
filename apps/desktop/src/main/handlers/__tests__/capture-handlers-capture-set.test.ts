@@ -4,7 +4,8 @@
 // planner and source-app resolver decide what crosses the
 // `persistCaptureFromTempV2` boundary and in what order.
 
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CaptureRecord } from "@pwrsnap/shared";
 import { createCaptureInvocation } from "@pwrsnap/shared";
 import type { WindowInfo } from "../../capture/window-list";
@@ -351,7 +352,13 @@ function dispatchQuickCapture() {
   );
 }
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+  // The fixture has two displays and a working selector. A Wayland host
+  // would refuse before reaching any of the set operations under test.
+  vi.stubEnv("XDG_SESSION_TYPE", "x11");
+  vi.stubEnv("DISPLAY", ":0");
   vi.clearAllMocks();
   mocks.crops.length = 0;
   mocks.composites.length = 0;
@@ -556,4 +563,72 @@ describe("capture:interactive — Separate (capture set)", () => {
       expect.objectContaining({ width: 6520, height: 2160 })
     ]);
   });
+});
+
+type LiveChange = "rename" | "close" | "reuse" | "keep";
+
+// A cold Separate commit. Pick the rear windows first, then allow the
+// window manager to close, rename or replace them before the live check.
+// Count id reads on both snapshots, independently of the fake pixel I/O.
+async function replaySet(windowCount: number, changes: LiveChange[]) {
+  let reads = 0;
+  const selected: WindowInfo[] = [];
+  const live: WindowInfo[] = [];
+  const expected = [];
+  const extents = [];
+  const ids = [];
+  const instrument = (w: WindowInfo): WindowInfo => ({
+    ...w, get windowId() { reads++; return w.windowId; }
+  });
+  for (let i = 0; i < windowCount; i++) {
+    const id = 1000 + i;
+    const x = (i % 16) * 88;
+    const y = Math.floor(i / 16) * 100;
+    const win = {
+      ...editorWindow, windowId: id, pid: 5000 + i, appName: "App " + i,
+      title: "Document " + i, bounds: { x, y, width: 84, height: 96 }
+    };
+    selected.push(instrument(win));
+    const change = changes[i];
+    if (change !== "close") {
+      live.push(instrument({
+        ...win, pid: change === "reuse" ? 9000 + i : win.pid,
+        title: change === "rename" ? "New " + i : win.title
+      }));
+    }
+    if (change === undefined) continue;
+    ids.push(id);
+    extents.push({ x, y, w: 84, h: 96 });
+    expected.push({
+      sourceApp: { appName: win.appName },
+      sourceWindowTitle: change === "rename" ? "New " + i : change === "keep" ? win.title : null
+    });
+  }
+  mocks.listWindows.mockClear().mockResolvedValue(live.reverse());
+  mocks.persistCaptureFromTempV2.mockClear();
+  mocks.crops.length = 0;
+  mocks.pickRegion.mockResolvedValue({
+    ...setSelection, extraSnapshots: [], windowListSnapshot: selected.reverse(),
+    rect: { x: 0, y: 0, w: Math.min(ids.length, 16) * 88 - 4, h: Math.ceil(ids.length / 16) * 100 - 4 },
+    snappedWindowId: ids[0], extentWindowIds: ids, extents
+  });
+  expect((await dispatchQuickCapture()).ok).toBe(true);
+  expect(mocks.listWindows).toHaveBeenCalledTimes(1);
+  expect(mocks.crops).toHaveLength(ids.length);
+  expect(mocks.persistCaptureFromTempV2.mock.calls.map(([args]) => args)).toMatchObject(expected);
+  return reads;
+}
+
+test("two rear window picks share one pass over each stack", async () => {
+  expect(await replaySet(16, ["keep", "keep"])).toBeLessThanOrEqual(32);
+});
+
+test("Separate keeps selection order and verified live titles within one pass per stack", async () => {
+  await fc.assert(fc.asyncProperty(
+    fc.integer({ min: 16, max: 128 }),
+    fc.array(fc.constantFrom<LiveChange>("keep", "rename", "close", "reuse"), { minLength: 2, maxLength: 16 }),
+    async (size, changes) => {
+      expect(await replaySet(size, changes)).toBeLessThanOrEqual(2 * size);
+    }
+  ));
 });

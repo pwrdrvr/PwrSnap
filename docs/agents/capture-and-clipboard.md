@@ -112,7 +112,26 @@ Pinned by their unit tests plus the two production-wiring tests —
 and [capture-handlers-wayland-refusal.test.ts](../../apps/desktop/src/main/handlers/__tests__/capture-handlers-wayland-refusal.test.ts).
 
 macOS is exempt by construction: `screencapture -R <bounds>` is TOLD the
-rect. Everywhere else the grab comes from `getSources`, which returns a
+rect. GNOME Wayland has a second targeted path. For local IPC triggers,
+[linux-screen-grab.ts](../../apps/desktop/src/main/capture/linux-screen-grab.ts)
+can request a specific Mutter connector. It matches logical positions and
+scales across the whole layout, checks the layout again after capture and
+requires a native-size PNG. Keep this opt-in at the handler. Never infer a
+local trigger from request fields or use this path for headless grabs.
+The host needs `/usr/bin/gjs`, GStreamer introspection and the PipeWire and
+PNG plugins. Missing support falls back to Electron. On multiple monitors
+only All Screens specifies the entire layout. Its first tile chooses the
+backend for the entire operation. If a later Mutter grab fails, abort the
+set or stitch. The picker cannot identify the missing monitor. Full Screen
+still needs the portal chooser and the selector still cannot route the pointer.
+
+Wayland global shortcuts use the desktop portal. Keep Escape and Return
+local to the selector. Main observes Escape before the renderer handles
+it to start the liveness probe. The development launcher provides a hidden
+`com.pwrdrvr.pwrsnap.dev.desktop` entry for the lifetime of the dev process
+so GNOME can identify the app when binding the actual capture hotkeys.
+
+On the Electron path the grab comes from `getSources`, which returns a
 LIST, and the only authoritative key — `display_id` — is documented as
 "an empty string if not available".
 
@@ -207,7 +226,7 @@ LIST, and the only authoritative key — `display_id` — is documented as
   decision, which display `pickRegion` opens on. With one display there is
   nothing to get wrong (the opening crosshair starts in the corner and
   corrects on the first mouse move); with two it reliably picks the wrong
-  one. The portal still charges a permission prompt and a source picker per
+  one. The portal fallback charges a permission prompt and a source picker per
   capture (~3s), which is a cost, not a defect. `capture:interactive`
   refuses ahead of `guardScreenCapture` so a refused capture never raises
   that prompt. Do not lift the refusal by fixing only the pointer: with two
@@ -220,13 +239,15 @@ LIST, and the only authoritative key — `display_id` — is documented as
   finds no selector windows, resolves `destroyed`, and the Record button
   does nothing, silently. Pinned by
   [selector-overlay-fullscreen.test.ts](../../apps/desktop/src/main/capture/__tests__/selector-overlay-fullscreen.test.ts).
-- **⇧-snap-to-window and source-app metadata do not work on Linux at all,
-  X11 included.** `build-native.mjs` builds the `window-list` helper for
-  darwin (Swift) and win32 (C++) only, so `listWindowsSnapshot()` returns
-  an empty list behind one `warn`. That is why no hover highlight follows
-  the pointer over windows there. It is a missing native helper, not a
-  Wayland limitation — though a Wayland-native session has no protocol to
-  enumerate other apps' windows, so any Linux helper would be X11-only.
+- **Window snapping and source-app metadata require a complete stack.**
+  Native X11 sessions can enumerate frames through the host's GJS, GTK 3
+  and Wnck 3 bindings. [x11-window-list.gjs](../../apps/desktop/src/main/capture/x11-window-list.gjs)
+  checks monitor geometry against Electron and converts root pixels to
+  logical coordinates only for a consistent scale. Preserve fractional
+  logical edges through selector commits and peer reports until the crop
+  converts them back to physical pixels. Unknown owners supply no window
+  title. Never use the partial XWayland stack in a Wayland
+  session. It cannot account for native surfaces covering an X11 window.
 - **The refusal must SHOW itself, and the notice hangs off the refusal —
   not off the trigger.** A refusal only the log can see is a dead button,
   which is strictly worse than the broken selector it replaced. The
@@ -238,7 +259,13 @@ LIST, and the only authoritative key — `display_id` — is documented as
   ([wayland-refusal-notice.ts](../../apps/desktop/src/main/capture/wayland-refusal-notice.ts))
   is now raised from the handler, for `principal === "ipc"` only — every
   human entry point is `ipc`, and an agent has nobody to dismiss a modal.
-  It offers **Capture Full Screen** rather than only naming it: the
+  When GJS and the interactive XDG Screenshot portal are available, the
+  notice also offers **Use System Picker**. This is a separate user choice.
+  Even a version 2 portal can ignore the interactive hint. Preview the
+  returned image and require explicit confirmation before import. The
+  portal owns the original file. Import a bounded copy, never move or
+  delete that file, and never turn cancellation into a second screenshot.
+  The notice offers **Capture Full Screen** rather than only naming it: the
   message already says that is the way to capture here, and making the
   user dismiss an alert and go find a different button is the same dead
   end wearing a hat.

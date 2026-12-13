@@ -158,7 +158,8 @@ function snapshotFromEntry(id: string, entry: Entry): ScreenSnapshot {
 /** Capture and register one immutable generation in main-owned memory on Windows. */
 export async function captureAndRegister(
   displayId: number,
-  latencyTrace?: CaptureLatencyTrace
+  latencyTrace?: CaptureLatencyTrace,
+  userInitiated = false
 ): Promise<ScreenSnapshot> {
   const id = nanoid();
   if (process.platform === "win32") {
@@ -231,7 +232,7 @@ export async function captureAndRegister(
     }
   }
 
-  const result = await captureScreen(displayId, latencyTrace);
+  const result = await captureScreen(displayId, latencyTrace, { userInitiated });
   if (!result.ok) {
     throw new Error(`screen snapshot failed: ${result.reason}: ${result.message}`);
   }

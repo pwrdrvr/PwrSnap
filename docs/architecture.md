@@ -33,7 +33,26 @@ The shortest goal it is measured against is unchanged: **⌘⇧C → screenshot 
 clipboard → paste into Slack.** Everything else is layered on top of that
 path staying instant.
 
-**The selector covers every display.** With more than one display, a
+**On GNOME Wayland, local still captures can use Mutter directly.** Quick
+Capture and Full Screen on one display, and each tile of All Screens, ask
+the compositor for one frame through PipeWire. The system's GJS process
+encodes it with GStreamer and closes the session. No stream stays open
+between captures. All Screens uses one backend throughout. If Mutter fails
+after the first tile, the operation stops because a portal pick cannot
+identify the missing display. The selector and crop share the same PNG.
+Programmatic callers keep the Electron permission flow. Full Screen on multiple displays
+keeps the portal picker. On multi-display Wayland, PwrSnap offers the
+desktop's own interactive Screenshot portal when available. That lets
+the compositor handle selection without relying on global pointer
+coordinates or placing PwrSnap's selector over the wrong display. PwrSnap
+asks the user to confirm the returned screenshot before importing it
+because the portal may capture the entire desktop.
+
+On X11 the desktop window manager can provide the visible window stack
+for snapping and attribution. PwrSnap skips this on Wayland, where
+enumerating XWayland clients alone would miss native windows.
+
+**The selector covers every display on supported desktops.** With more than one display, a
 still's selector freezes and shows all of them at once — the display under
 the cursor first, so its time-to-first-paint does not grow with the number
 of monitors. A pick is any window on any display, a window straddling two,

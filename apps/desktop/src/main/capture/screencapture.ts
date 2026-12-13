@@ -20,6 +20,7 @@ import { desktopCapturer, nativeImage, screen, type Display, type NativeImage } 
 import sharp from "sharp";
 import { getMainLogger } from "../log";
 import type { CaptureLatencyTrace } from "./capture-latency-trace";
+import { tryGnomeScreenGrab } from "./linux-screen-grab";
 import { checkGrabMatchesDisplay } from "./grab-geometry";
 import { classifyCaptureError } from "./permissions";
 import type { ElectronBitmapPixelFormat } from "./windows-shared-snapshot";
@@ -464,7 +465,11 @@ export async function captureWindow(
 export async function captureScreen(
   displayId: number,
   latencyTrace?: CaptureLatencyTrace,
-  options: { displayMatch?: GrabDisplayMatch } = {}
+  options: {
+    displayMatch?: GrabDisplayMatch;
+    userInitiated?: boolean;
+    allScreens?: readonly Display[];
+  } = {}
 ): Promise<CaptureRegionResult> {
   const display = screen.getAllDisplays().find((d) => d.id === displayId);
   if (display === undefined) {
@@ -472,7 +477,7 @@ export async function captureScreen(
   }
   const { bounds } = display;
 
-  // Non-macOS: grab the whole display via desktopCapturer (no screencapture CLI).
+  // Prefer a one-frame compositor grab for local GNOME users.
   if (process.platform !== "darwin") {
     const tempStage = latencyTrace?.begin("screen_temp_allocation");
     let dir: string;
@@ -489,7 +494,8 @@ export async function captureScreen(
     }
     const tempPath = join(dir, `${Date.now()}.png`);
     try {
-      const png = await captureDisplayPng(display, latencyTrace, options.displayMatch);
+      const nativePng = options.userInitiated ? await tryGnomeScreenGrab(display, options.allScreens) : null;
+      const png = nativePng ?? await captureDisplayPng(display, latencyTrace, options.displayMatch);
       const writeStage = latencyTrace?.begin("screen_file_write");
       try {
         await writeFile(tempPath, png);

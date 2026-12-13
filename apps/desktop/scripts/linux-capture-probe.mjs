@@ -1015,7 +1015,7 @@ app.whenReady().then(async () => {
   say(`build   ${describeCheckout()}`);
 
   const { waylandSession } = await reportEnvironment();
-  const { primary, cursor } = reportDisplays();
+  const { displays, primary, cursor } = reportDisplays();
   const target =
     cursor === null ? primary : screen.getDisplayNearestPoint(cursor);
 

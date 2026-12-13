@@ -557,3 +557,27 @@ writeFileSync(join(__dirname, "dist", "Electron.app", "Contents", "MacOS", "Elec
     });
   });
 });
+
+describe.runIf(process.platform === "linux")("Wayland shortcut portal identity", () => {
+  it.each([0, 75])("matches the Electron identity through exit %i and removes only its own entry", async (status) => {
+    const data = tempElectronRoot();
+    const env = { XDG_DATA_HOME: data, XDG_SESSION_TYPE: "wayland" };
+    const { desktopName } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
+    expect(desktopName).toBe("com.pwrdrvr.pwrsnap.dev.desktop");
+    const file = join(data, "applications", desktopName);
+    const run = vi.fn(async () => {
+      await Promise.resolve();
+      const text = readFileSync(file, "utf8");
+      expect(text).toContain("Name=PwrSnap");
+      expect(text).toContain("NoDisplay=true");
+      expect(text).toContain("Exec=");
+      return status;
+    });
+    await runElectronViteDev("node", [], env, { platform: "linux", run });
+    expect(run).toHaveBeenCalledTimes(status === 75 ? 2 : 1);
+    expect(() => readFileSync(file)).toThrow(/ENOENT/);
+    writeFileSync(file, "existing entry");
+    await runElectronViteDev("node", [], env, { platform: "linux", run: async () => 0 });
+    expect(readFileSync(file, "utf8")).toBe("existing entry");
+  });
+});

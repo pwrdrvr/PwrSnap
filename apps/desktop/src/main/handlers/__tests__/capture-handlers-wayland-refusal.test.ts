@@ -260,6 +260,16 @@ describe("capture:interactive on a Wayland session", () => {
     if (!result.ok) expect(result.error.code).toBe("cancelled");
   });
 
+  test.each(["ipc", "rpc"] as const)("only a local trigger can request direct capture (%s)", async (principal) => {
+    setSession("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" });
+    mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);
+    mocks.pickRegion.mockResolvedValue({ ok: false, reason: "cancelled" });
+    await interactive("auto", principal);
+    expect(mocks.pickRegion).toHaveBeenCalledWith(expect.objectContaining({
+      userInitiated: principal === "ipc"
+    }));
+  });
+
   test("refuses a multi-display Wayland session without showing a selector", async () => {
     setSession("linux", { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" });
     const result = await interactive();

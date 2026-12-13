@@ -472,6 +472,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     const recordingSources = recordingBackendCapabilities().sources;
     const burstOffered = recordingBackendCapabilities().outputs.burst;
     const selection = await pickRegion({
+      userInitiated: ctx.principal === "ipc",
       mode: selectorMode,
       keepPwrSnapChrome,
       protectWindowIds,
@@ -953,7 +954,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
   // panel — so there's nothing to recover. If a future change makes
   // this path activate PwrSnap (e.g. a confirmation HUD), re-introduce
   // both calls here in lockstep with capture-handlers.ts:254-262.
-  bus.register("capture:fullScreen", oneScreenGrabAtATime(releasingFloatOverDock<"capture:fullScreen">(async (req) => {
+  bus.register("capture:fullScreen", oneScreenGrabAtATime(releasingFloatOverDock<"capture:fullScreen">(async (req, ctx) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -976,7 +977,10 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // display, and on a portal session the portal's picker — which the
     // Wayland refusal notice sends users to — chose the source. See
     // `GrabDisplayMatch` in screencapture.ts.
-    const captureResult = await captureScreen(displayId, undefined, { displayMatch: "report" });
+    const captureResult = await captureScreen(displayId, undefined, {
+      displayMatch: "report",
+      userInitiated: ctx.principal === "ipc"
+    });
     if (!captureResult.ok) {
       return err({
         kind: "capture",
@@ -1007,7 +1011,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     return persisted;
   })));
 
-  bus.register("capture:allScreens", oneScreenGrabAtATime(releasingFloatOverDock<"capture:allScreens">(async (req) => {
+  bus.register("capture:allScreens", oneScreenGrabAtATime(releasingFloatOverDock<"capture:allScreens">(async (req, ctx) => {
     const blocked = await guardScreenCapture();
     if (blocked) return blocked;
     const storageBlocked = await ensureCapturesDirReady();
@@ -1037,6 +1041,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // everywhere else. No selector on this path, so no crosshair race.
     const cursorSamplePromise = startCursorSampleIfEnabled();
 
+    const grabOptions = { userInitiated: ctx.principal === "ipc", allScreens: displays };
     if (req.mode === "split") {
       // One capture record per display, saved as a capture SET (a Library
       // group) when there is more than one display — the same shape the
@@ -1073,7 +1078,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       );
       const setId = ordered.length >= 2 ? nanoid(16) : null;
       for (const [setIndex, d] of ordered.entries()) {
-        const captureResult = await captureScreen(d.id);
+        const captureResult = await captureScreen(d.id, undefined, grabOptions);
         if (!captureResult.ok) {
           await rollback(captureResult.reason);
           return err({
@@ -1118,7 +1123,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     // workspace".
     const parts: Array<{ tempPath: string; display: Electron.Display }> = [];
     for (const d of displays) {
-      const captureResult = await captureScreen(d.id);
+      const captureResult = await captureScreen(d.id, undefined, grabOptions);
       if (!captureResult.ok) {
         // Clean up any per-display PNGs already on disk before
         // bailing — the stitched path owns the temps from

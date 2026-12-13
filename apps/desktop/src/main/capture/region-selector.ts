@@ -37,6 +37,7 @@ import type {
 import { linuxSquareCorners } from "../linux-window-corners";
 import { getMainLogger } from "../log";
 import { getPreloadPath } from "../window";
+import { linuxSessionType } from "./linux-session";
 import {
   boundsApproxEqual,
   listWindowsSnapshot,
@@ -1368,6 +1369,7 @@ export function preWarmRegionSelector(reason: SelectorPrewarmReason = "startup")
  * against.
  */
 type SelectorOptions = {
+  userInitiated?: boolean;
   mode?: SelectorMode;
   keepPwrSnapChrome?: boolean;
   /** BrowserWindow ids to exclude from the frozen snapshot via
@@ -1769,7 +1771,7 @@ async function prepareRegion(
     durationFromUserRequestMs: elapsedFromRequest()
   });
   try {
-    const screenSnapshot = await captureAndRegister(targetDisplay.id, latencyTrace);
+    const screenSnapshot = await captureAndRegister(targetDisplay.id, latencyTrace, opts.userInitiated);
     if (!ownsSelector(invocation)) {
       await releaseSnapshot(screenSnapshot.id);
       return;
@@ -1838,7 +1840,7 @@ async function prepareRegion(
   }
   if (!ownsSelector(invocation)) return;
 
-  // Arm Esc + Enter via globalShortcut for the duration of the
+  // Except on Wayland, arm Esc + Enter via globalShortcut for the duration of the
   // selector. macOS sometimes withholds keyboard events from a
   // newly-shown window until the user clicks to "engage" it — the
   // renderer's keydown listener exists but the event never reaches
@@ -2838,6 +2840,9 @@ function releaseOwnedSelectorGlobalShortcuts(): void {
 }
 
 function armSelectorGlobalShortcuts(): void {
+  // Wayland portal bindings persist and can require user confirmation.
+  // Never register transient Escape/Return as desktop-wide shortcuts.
+  if (linuxSessionType() === "wayland") return;
   if (selectorShortcutsSuspended || selectorShortcutWindow === null) return;
 
   for (const accelerator of SELECTOR_GLOBAL_KEYS) {
@@ -3222,6 +3227,16 @@ function createSelectorWindow(
   });
   window.setTitle(SELECTOR_WINDOW_TITLE);
   const selectorSenderId = window.webContents.id;
+  if (linuxSessionType() === "wayland") {
+    // Leave local key delivery to the renderer. Main still needs to
+    // detect a dead renderer when the user tries to leave the selector.
+    window.webContents.on("before-input-event", (_event, input) => {
+      if (input.type === "keyDown" && input.key === "Escape" && !input.isAutoRepeat &&
+          selectorShortcutWindow === window && !selectorShortcutsSuspended) {
+        probeSessionAfterEscape();
+      }
+    });
+  }
   window.on("closed", () => {
     finishPendingPresentation(
       "destroy",

@@ -4,7 +4,7 @@
 // planner and source-app resolver decide what crosses the
 // `persistCaptureFromTempV2` boundary and in what order.
 
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CaptureRecord } from "@pwrsnap/shared";
 import { createCaptureInvocation } from "@pwrsnap/shared";
 import type { WindowInfo } from "../../capture/window-list";
@@ -351,7 +351,13 @@ function dispatchQuickCapture() {
   );
 }
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+  // The fixture has two displays and a working selector. A Wayland host
+  // would refuse before reaching any of the set operations under test.
+  vi.stubEnv("XDG_SESSION_TYPE", "x11");
+  vi.stubEnv("DISPLAY", ":0");
   vi.clearAllMocks();
   mocks.crops.length = 0;
   mocks.composites.length = 0;

@@ -112,7 +112,24 @@ Pinned by their unit tests plus the two production-wiring tests —
 and [capture-handlers-wayland-refusal.test.ts](../../apps/desktop/src/main/handlers/__tests__/capture-handlers-wayland-refusal.test.ts).
 
 macOS is exempt by construction: `screencapture -R <bounds>` is TOLD the
-rect. Everywhere else the grab comes from `getSources`, which returns a
+rect. GNOME Wayland has a second targeted path. For local IPC triggers,
+[linux-screen-grab.ts](../../apps/desktop/src/main/capture/linux-screen-grab.ts)
+can request a specific Mutter connector. It matches logical positions and
+scales across the whole layout, checks the layout again after capture and
+requires a native-size PNG. Keep this opt-in at the handler. Never infer a
+local trigger from request fields or use this path for headless grabs.
+The host needs `/usr/bin/gjs`, GStreamer introspection and the PipeWire and
+PNG plugins. Missing support falls back to Electron. On multiple monitors
+only All Screens specifies the entire layout. Full Screen still needs the
+portal chooser and the selector still cannot route the pointer.
+
+Wayland global shortcuts use the desktop portal. Keep Escape and Return
+local to the selector. Main observes Escape before the renderer handles
+it to start the liveness probe. The development launcher provides a hidden
+`com.pwrdrvr.pwrsnap.dev.desktop` entry for the lifetime of the dev process
+so GNOME can identify the app when binding the actual capture hotkeys.
+
+On the Electron path the grab comes from `getSources`, which returns a
 LIST, and the only authoritative key — `display_id` — is documented as
 "an empty string if not available".
 
@@ -207,7 +224,7 @@ LIST, and the only authoritative key — `display_id` — is documented as
   decision, which display `pickRegion` opens on. With one display there is
   nothing to get wrong (the opening crosshair starts in the corner and
   corrects on the first mouse move); with two it reliably picks the wrong
-  one. The portal still charges a permission prompt and a source picker per
+  one. The portal fallback charges a permission prompt and a source picker per
   capture (~3s), which is a cost, not a defect. `capture:interactive`
   refuses ahead of `guardScreenCapture` so a refused capture never raises
   that prompt. Do not lift the refusal by fixing only the pointer: with two

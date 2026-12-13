@@ -30,8 +30,10 @@
 //      for why the Linux selector must also be resizable (X11 mutter drops a
 //      fullscreen request from a window that is not).
 //
-// And the grab itself changes hands. Chromium routes screen capture on a
-// Wayland session through xdg-desktop-portal / PipeWire — it decides this
+// Local still grabs can use Mutter directly (linux-screen-grab.ts). The
+// following describes Electron's fallback and multi-monitor Full Screen.
+// Chromium routes Wayland screen capture through xdg-desktop-portal /
+// PipeWire. It decides this
 // from the same environment variables read below, so the routing applies
 // whether Electron is running on the Wayland ozone backend or as an
 // XWayland X11 client. The portal shows the user a permission prompt and
@@ -43,8 +45,8 @@
 //
 // Measured cost of that round trip: ~3 SECONDS per capture, a permission
 // prompt and a picker — all before the selector appears, because the
-// snapshot is taken first. That is a cost, not a defect, and on a single
-// display it is paid: the grab measured pixel-exact against the display.
+// snapshot is taken first. On a single display the portal grab measured
+// pixel-exact against the display.
 //
 // `capture:fullScreen` and `capture:allScreens` remain usable on Wayland —
 // they have no overlay and no rect arithmetic, so the portal's own picker

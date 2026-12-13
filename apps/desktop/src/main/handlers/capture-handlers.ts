@@ -52,6 +52,7 @@ import {
   WAYLAND_SELECTOR_ERROR_CODE,
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
+import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
 import { showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
 import {
   captureRegion,
@@ -315,7 +316,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       // — the Library button, the tray tiles, the global hotkeys, the
       // native tray menu. An agent over `mcp`/`rpc` gets the Result and no
       // dialog: nobody is sitting in front of it to dismiss one.
-      if (ctx.principal === "ipc") showWaylandRefusalNotice();
+      if (ctx.principal === "ipc") showWaylandRefusalNotice(captureWithSystemPicker);
       return err({
         kind: "capture",
         code: WAYLAND_SELECTOR_ERROR_CODE,
@@ -2289,11 +2290,46 @@ let screenGrabQueue: Promise<unknown> = Promise.resolve();
 function oneScreenGrabAtATime<C extends ScreenGrabCommand>(
   handler: CommandHandler<C>
 ): CommandHandler<C> {
-  return (req, ctx) => {
-    const run = screenGrabQueue.then(() => handler(req, ctx));
-    screenGrabQueue = run.catch(() => undefined);
-    return run;
-  };
+  return (req, ctx) => enqueueScreenGrab(() => handler(req, ctx));
+}
+
+function enqueueScreenGrab<T>(grab: () => Promise<T>): Promise<T> {
+  const run = screenGrabQueue.then(grab);
+  screenGrabQueue = run.catch(() => undefined);
+  return run;
+}
+
+// A separate choice made in the native notice, never an automatic retry.
+// The portal owns the selection, so no display or cursor is inferred from
+// Electron's unavailable global pointer. Use the returned image density.
+function captureWithSystemPicker(): Promise<Result<CaptureRecord, PwrSnapError>> {
+  return enqueueScreenGrab(async () => {
+    try {
+      const blocked = await guardScreenCapture() ?? await ensureCapturesDirReady();
+      if (blocked) return blocked;
+      await hidePwrSnapChromeAndSettle();
+      const image = await pickWaylandScreenshot();
+      if (image === null) {
+        return err({ kind: "capture", code: "cancelled", message: "Screenshot cancelled" });
+      }
+      const { tempPath, devicePixelRatio } = await ingestImageBufferToTempPng(image, async () => {
+        const dir = await mkdtemp(join(tmpdir(), "pwrsnap-screen-"));
+        return join(dir, "selection.png");
+      });
+      const result = await persistAndBroadcast(tempPath, null, { devicePixelRatio });
+      if (result.ok) {
+        setFloatOverState({ kind: "show-loaded", captureId: result.value.id, record: result.value });
+      }
+      return result;
+    } catch {
+      return err({
+        kind: "capture", code: "system_picker_failed",
+        message: "PwrSnap couldn’t import the system screenshot. Try Capture Full Screen."
+      });
+    } finally {
+      releaseFloatOverDock();
+    }
+  });
 }
 
 /**

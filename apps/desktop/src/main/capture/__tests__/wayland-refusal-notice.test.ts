@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   warn: vi.fn()
 }));
 
+vi.mock("../wayland-screenshot", () => ({ hasWaylandScreenshotPicker: async () => true }));
 vi.mock("electron", () => ({ dialog: { showMessageBox: mocks.showMessageBox } }));
 vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../log", () => ({
@@ -135,4 +136,24 @@ describe("Wayland refusal notice", () => {
     showWaylandRefusalNotice();
     expect(mocks.showMessageBox).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("Wayland system picker", () => {
+  test.each(["picked", "cancelled", "failed"] as const)(
+    "one explicit system picker choice never starts a second capture (%s)",
+    async (outcome) => {
+      const picker = vi.fn(async () => outcome === "picked"
+        ? { ok: true as const, value: {} }
+        : { ok: false as const, error: { kind: "capture" as const, code: outcome, message: "Picker failed" } });
+      mocks.showMessageBox.mockResolvedValueOnce({ response: 2 }).mockResolvedValue({ response: 1 });
+      showWaylandRefusalNotice(picker);
+      showWaylandRefusalNotice(picker);
+      await settle();
+      const [options] = mocks.showMessageBox.mock.calls[0] as [Electron.MessageBoxOptions];
+      expect(options.buttons?.[2]).toBe("Use System Picker");
+      expect(picker).toHaveBeenCalledTimes(1);
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      expect(mocks.showMessageBox).toHaveBeenCalledTimes(outcome === "failed" ? 2 : 1);
+    }
+  );
 });

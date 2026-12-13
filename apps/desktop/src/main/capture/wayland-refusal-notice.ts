@@ -16,13 +16,13 @@
 // notice, raised where the refusal is decided, is the only shape a new
 // button cannot silently opt out of.
 //
-// It is also not a dead end. The message names Full Screen as the way to
-// capture here, so the dialog may as well run it: on Wayland the editor's
-// crop tool IS the region selection, and making the user dismiss an alert
-// and then go find a different button is a worse version of the same
-// answer.
+// The desktop can offer its own screenshot UI even when our selector
+// cannot be placed. Full Screen and the editor crop tool remain available
+// on hosts with no interactive portal.
 
 import { dialog } from "electron";
+import type { Result, PwrSnapError } from "@pwrsnap/shared";
+import { hasWaylandScreenshotPicker } from "./wayland-screenshot";
 import { bus } from "../command-bus";
 import { getMainLogger } from "../log";
 import { WAYLAND_SELECTOR_MESSAGE } from "./linux-session";
@@ -37,6 +37,8 @@ import { WAYLAND_SELECTOR_MESSAGE } from "./linux-session";
  */
 const DIALOG_TEARDOWN_SETTLE_MS = 50;
 
+type SystemPicker = () => Promise<Result<unknown, PwrSnapError>>;
+
 let noticeOpen = false;
 
 /**
@@ -44,51 +46,46 @@ let noticeOpen = false;
  * work here. Fire-and-forget: the caller returns its `Result` immediately
  * rather than holding the dispatch open behind a modal.
  */
-export function showWaylandRefusalNotice(): void {
-  // A held-down or re-pressed hotkey must not stack alerts behind each
-  // other — the user would have to dismiss one per press.
+export function showWaylandRefusalNotice(systemPicker?: SystemPicker): void {
   if (noticeOpen) return;
   noticeOpen = true;
-  const log = getMainLogger("pwrsnap:capture");
-  void dialog
-    .showMessageBox({
-      type: "info",
-      message: "Drag-to-select isn't available with more than one display on Wayland",
-      detail: WAYLAND_SELECTOR_MESSAGE,
-      buttons: ["Capture Full Screen", "Cancel"],
-      defaultId: 0,
-      cancelId: 1
-    })
-    .then(async ({ response }) => {
-      if (response !== 0) return;
-      await new Promise((resolve) => setTimeout(resolve, DIALOG_TEARDOWN_SETTLE_MS));
-      const result = await bus.dispatch("capture:fullScreen", {}, { principal: "ipc" });
-      if (!result.ok && result.error.code !== "cancelled") {
-        log.warn("full-screen capture from the Wayland refusal notice failed", {
-          code: result.error.code,
-          message: result.error.message
-        });
-        // Say so on screen, not only in the log. This is the escape the
-        // refusal itself recommends, so a silent failure here (a denied
-        // portal prompt, a write error) is the same dead button the notice
-        // exists to replace. Picking a differently shaped monitor in the
-        // portal is NOT one of those failures: `capture:fullScreen` grabs
-        // with `displayMatch: "report"`, so the portal's choice is kept
-        // rather than refused by `checkGrabMatchesDisplay`.
-        await dialog.showMessageBox({
-          type: "warning",
-          message: "Full Screen capture failed",
-          detail: result.error.message,
-          buttons: ["OK"]
-        });
-      }
-    })
-    .catch((cause: unknown) => {
-      log.warn("refusal notice failed to show", {
-        message: cause instanceof Error ? cause.message : String(cause)
-      });
-    })
-    .finally(() => {
-      noticeOpen = false;
+  void offerCapture(systemPicker).catch(() => {
+    getMainLogger("pwrsnap:capture").warn("Wayland capture notice failed");
+  }).finally(() => {
+    noticeOpen = false;
+  });
+}
+
+async function offerCapture(systemPicker?: SystemPicker): Promise<void> {
+  const offerPicker = systemPicker !== undefined && await hasWaylandScreenshotPicker();
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    message: "PwrSnap’s selector can’t open on Wayland with more than one display",
+    detail: offerPicker
+      ? "Use the system screenshot picker to choose what to capture. Available choices depend on your desktop. " +
+        "You can also capture a full screen and crop it in PwrSnap."
+      : WAYLAND_SELECTOR_MESSAGE,
+    buttons: offerPicker
+      ? ["Capture Full Screen", "Cancel", "Use System Picker"]
+      : ["Capture Full Screen", "Cancel"],
+    defaultId: offerPicker ? 2 : 0,
+    cancelId: 1
+  });
+  const pick = offerPicker && response === 2 ? systemPicker : undefined;
+  if (response !== 0 && !pick) return;
+  await new Promise((resolve) => setTimeout(resolve, DIALOG_TEARDOWN_SETTLE_MS));
+  const result = pick
+    ? await pick()
+    : await bus.dispatch("capture:fullScreen", {}, { principal: "ipc" });
+  if (!result.ok && result.error.code !== "cancelled") {
+    getMainLogger("pwrsnap:capture").warn("Wayland capture from notice failed", {
+      code: result.error.code
     });
+    await dialog.showMessageBox({
+      type: "warning",
+      message: pick ? "System screenshot failed" : "Full Screen capture failed",
+      detail: result.error.message,
+      buttons: ["OK"]
+    });
+  }
 }

@@ -255,7 +255,12 @@ LIST, and the only authoritative key — `display_id` — is documented as
   ([wayland-refusal-notice.ts](../../apps/desktop/src/main/capture/wayland-refusal-notice.ts))
   is now raised from the handler, for `principal === "ipc"` only — every
   human entry point is `ipc`, and an agent has nobody to dismiss a modal.
-  It offers **Capture Full Screen** rather than only naming it: the
+  When GJS and the interactive XDG Screenshot portal are available, the
+  notice also offers **Use System Picker**. This is a separate user choice.
+  The portal owns the selection and the original file. Import a bounded
+  copy, never move or delete that file, and never turn cancellation into
+  a second screenshot. The portal decides which selection modes it offers.
+  The notice offers **Capture Full Screen** rather than only naming it: the
   message already says that is the way to capture here, and making the
   user dismiss an alert and go find a different button is the same dead
   end wearing a hat.

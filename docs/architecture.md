@@ -39,8 +39,10 @@ the compositor for one frame through PipeWire. The system's GJS process
 encodes it with GStreamer and closes the session. No stream stays open
 between captures. The selector and crop share the same PNG. Programmatic
 callers keep the Electron permission flow. Full Screen on multiple displays
-keeps the portal picker, and the interactive selector remains unavailable
-on multi-display Wayland.
+keeps the portal picker. On multi-display Wayland, PwrSnap offers the
+desktop's own interactive Screenshot portal when available. That lets
+the compositor handle selection without relying on global pointer
+coordinates or placing PwrSnap's selector over the wrong display.
 
 **The selector covers every display on supported desktops.** With more than one display, a
 still's selector freezes and shows all of them at once — the display under

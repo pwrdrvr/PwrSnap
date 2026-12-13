@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
-import { fileResponse } from "../protocol-file-response";
+import { fileResponse, mimeForPath } from "../protocol-file-response";
 
 let dir = "";
 let filePath = "";
@@ -307,5 +307,10 @@ describe("conditional requests", () => {
       req({ range: "bytes=0-3", "if-range": new Date("2026-08-01T12:00:00Z").toUTCString() })
     );
     expect(res.status).toBe(206);
+  });
+
+  test("serves cached .svg app icons with image/svg+xml Content-Type", () => {
+    expect(mimeForPath("/cache/app-icons/org.example.app.svg")).toBe("image/svg+xml");
+    expect(mimeForPath("/cache/app-icons/org.example.app.png")).toBe("image/png");
   });
 });

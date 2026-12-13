@@ -38,6 +38,16 @@ import { app, screen } from "electron";
 import { linuxSessionType } from "./linux-session";
 import x11WindowList from "./x11-window-list.gjs?raw";
 import { getMainLogger } from "../log";
+import {
+  isValidLinuxPathIdentifier,
+  isValidSimpleBundleIdentifier,
+  isValidWindowsExeIdentifier
+} from "../app-icons/app-icon-paths";
+import { extractLinuxAppIconToFile } from "../app-icons/linux-app-icons";
+import {
+  extractWindowsAppIconToFile,
+  type NativeWindowsIconExtractor
+} from "../app-icons/windows-app-icons";
 
 const execFileAsync = promisify(execFile);
 const log = getMainLogger("pwrsnap:window-list");
@@ -85,22 +95,31 @@ function helperSupportsMacSubcommands(): boolean {
   return process.platform === "darwin";
 }
 
-/** Both native helpers implement app-icon extraction: NSWorkspace on macOS,
- *  IShellItemImageFactory + WIC on Windows. */
-function helperSupportsAppIconExtraction(): boolean {
-  return process.platform === "darwin" || process.platform === "win32";
+/** App-icon extraction is available across all three desktop platforms:
+ *  NSWorkspace on macOS, MSIX/PE/parent-app + IShellItemImageFactory on
+ *  Windows, and pure-Node XDG `.desktop` / hicolor / pixmaps on Linux. */
+export function helperSupportsAppIconExtraction(): boolean {
+  return (
+    process.platform === "darwin" ||
+    process.platform === "win32" ||
+    process.platform === "linux"
+  );
 }
 
 function isValidAppIconIdentifier(identifier: string): boolean {
   if (process.platform === "win32") {
     // QueryFullProcessImageNameW returns a drive-absolute executable path.
     // Reject UNC/device paths and traversal before passing renderer-originated
-    // protocol input to the shell helper.
-    if (identifier.length > 2048) return false;
-    if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]+\.exe$/i.test(identifier)) return false;
-    return !/(?:^|\\)\.\.(?:\\|$)/.test(identifier);
+    // protocol input to the shell helper or filesystem fallbacks.
+    return isValidWindowsExeIdentifier(identifier);
   }
-  return identifier.length <= 256 && /^[A-Za-z0-9._-]+$/.test(identifier);
+  if (process.platform === "linux") {
+    return (
+      isValidSimpleBundleIdentifier(identifier) ||
+      isValidLinuxPathIdentifier(identifier)
+    );
+  }
+  return isValidSimpleBundleIdentifier(identifier);
 }
 
 /** Resolve the window-list helper binary's path (production
@@ -195,17 +214,29 @@ export async function captureWindowImage(
   }
 }
 
+export type ExtractAppIconResult =
+  | {
+      ok: true;
+      appPath: string;
+      /** Actual file path written when the icon format is non-PNG (e.g. Linux `.svg`). */
+      outputPath?: string;
+      /** Additional source paths (`.desktop`, `AppxManifest.xml`, executable)
+       *  whose mtime also invalidates the cached icon. */
+      watchedPaths?: string[];
+    }
+  | { ok: false; message: string };
+
 /**
- * Resolve a platform app identifier and write its native icon to a PNG.
- * macOS identifiers are CFBundleIdentifiers resolved through NSWorkspace;
- * Windows identifiers are absolute executable paths resolved through the
- * shell. Returns the resolved app/executable path so the cache can invalidate
- * when the installed app updates.
+ * Resolve a platform app identifier and write its icon to disk.
+ *   - macOS: CFBundleIdentifier resolved through NSWorkspace (Swift helper).
+ *   - Windows: drive-absolute `.exe` path resolved via MSIX `AppxManifest.xml`
+ *     MRT logos, helper-binary parent-app `.ico`/GUI `.exe` fallback, native
+ *     `IShellItemImageFactory`, and bounded PE `.rsrc` extraction.
+ *   - Linux: desktop id / WM_CLASS / POSIX executable path resolved via
+ *     XDG `.desktop`, `hicolor` / `pixmaps`, and app-directory icon assets.
  *
- * Returns `{ ok: false }` on:
- *   - native helper missing (Linux or dev pre-build)
- *   - app identifier not installed locally (exit 3)
- *   - icon render / encode failure (exit 4)
+ * Returns the resolved source path (plus any secondary watched paths) so the
+ * cache can invalidate when the installed app or desktop metadata updates.
  *
  * Callers should treat all failures uniformly — emit no icon and let
  * the renderer fall back to procedural initials.
@@ -214,34 +245,55 @@ export async function extractAppIcon(
   identifier: string,
   outputPath: string,
   size: number
-): Promise<{ ok: true; appPath: string } | { ok: false; message: string }> {
-  const helper = resolveHelperPath();
-  if (helper === null || !helperSupportsAppIconExtraction()) {
-    return { ok: false, message: "native helper not available" };
+): Promise<ExtractAppIconResult> {
+  if (!helperSupportsAppIconExtraction()) {
+    return { ok: false, message: "app icon extraction not supported on this platform" };
   }
   if (!isValidAppIconIdentifier(identifier)) {
     return { ok: false, message: "invalid app icon identifier" };
   }
-  try {
-    const { stdout } = await execFileAsync(
-      helper,
-      ["--extract-app-icon", identifier, outputPath, String(size)],
-      { timeout: 5_000, maxBuffer: 4 * 1024 }
-    );
-    const appPath = stdout.toString().trim();
-    if (appPath.length === 0) {
-      return { ok: false, message: "helper returned empty app path" };
-    }
-    return { ok: true, appPath };
-  } catch (cause) {
-    const stderr = (cause as { stderr?: Buffer | string }).stderr;
-    const stderrStr =
-      typeof stderr === "string" ? stderr : stderr?.toString() ?? "";
-    return {
-      ok: false,
-      message: stderrStr || (cause instanceof Error ? cause.message : String(cause))
-    };
+  if (process.platform === "linux") {
+    return await extractLinuxAppIconToFile(identifier, outputPath, size);
   }
+
+  const helper = resolveHelperPath();
+  const runNativeHelper: NativeWindowsIconExtractor = async (
+    targetIdentifier,
+    targetOutputPath,
+    targetSize
+  ) => {
+    if (helper === null) {
+      return { ok: false, message: "native helper not available" };
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        helper,
+        ["--extract-app-icon", targetIdentifier, targetOutputPath, String(targetSize)],
+        { timeout: 5_000, maxBuffer: 4 * 1024 }
+      );
+      const appPath = stdout.toString().trim();
+      if (appPath.length === 0) {
+        return { ok: false, message: "helper returned empty app path" };
+      }
+      return { ok: true, appPath };
+    } catch (cause) {
+      const stderr = (cause as { stderr?: Buffer | string }).stderr;
+      const stderrStr =
+        typeof stderr === "string" ? stderr : stderr?.toString() ?? "";
+      return {
+        ok: false,
+        message: stderrStr || (cause instanceof Error ? cause.message : String(cause))
+      };
+    }
+  };
+
+  if (process.platform === "win32") {
+    return await extractWindowsAppIconToFile(identifier, outputPath, size, {
+      ...(helper !== null ? { extractWithNativeHelper: runNativeHelper } : {})
+    });
+  }
+
+  return await runNativeHelper(identifier, outputPath, size);
 }
 
 /**

@@ -152,18 +152,31 @@ function ProceduralIcon({ size, label }: { size: number; label: string }): React
   );
 }
 
-/** Accept the identifiers emitted by our native window helpers: reverse-DNS
- *  bundle ids on macOS and drive-absolute `.exe` paths on Windows. */
+/** Accept the identifiers emitted by our platform window/icon helpers:
+ *  reverse-DNS / desktop ids (macOS/Linux), drive-absolute `.exe` paths
+ *  (Windows), and canonical POSIX executable paths (Linux). */
 export function isResolvableAppIdentifier(
   identifier: string | undefined
 ): identifier is string {
   if (identifier === undefined || identifier.length === 0) return false;
+  if (identifier === "." || identifier === "..") return false;
   if (identifier.length <= 256 && /^[A-Za-z0-9._-]+$/.test(identifier)) {
     return true;
   }
   if (identifier.length > 2048) return false;
-  if (!/^[A-Za-z]:\\[^<>:"|?*\r\n]+\.exe$/i.test(identifier)) return false;
-  return !/(?:^|\\)\.\.(?:\\|$)/.test(identifier);
+  if (/^[A-Za-z]:\\[^<>:"|?*/\0\r\n]+\.exe$/i.test(identifier)) {
+    return !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(identifier);
+  }
+  if (
+    identifier.startsWith("/") &&
+    !identifier.startsWith("//") &&
+    !identifier.endsWith("/") &&
+    !identifier.includes("//") &&
+    !/[\0\r\n]/.test(identifier)
+  ) {
+    return !/(?:^|\/)\.\.?(?:\/|$)/.test(identifier);
+  }
+  return false;
 }
 
 export function appIconUrl(identifier: string): string {

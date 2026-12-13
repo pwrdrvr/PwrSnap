@@ -41,6 +41,7 @@ import type { Stats } from "node:fs";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
+  ".svg": "image/svg+xml",
   ".webp": "image/webp",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",

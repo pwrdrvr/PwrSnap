@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.4.14 - 2026-12-13
+
+- Linux - Added desktop packages for x64 and ARM64, plus update support for
+  installed packages.
+- Linux Capture - Added GNOME Wayland display capture and Wayland window
+  capture through the system picker. An optional GNOME Shell companion
+  enables PwrSnap's window picker, and X11 captures now snap to windows.
+- Desktop Polish - Improved Linux window chrome and added app icon
+  extraction for Linux desktop apps and Windows MSIX apps.
+
 ## v1.4.13 - 2026-12-11
 
 - Library - Improved export protection for the live Library database and

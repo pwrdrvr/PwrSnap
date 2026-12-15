@@ -305,7 +305,27 @@ describe("installTray on Linux", () => {
         vi.stubEnv("XDG_CURRENT_DESKTOP", desktop);
         vi.stubEnv("DISPLAY", ":0");
         const labels = labelsOf(buildTrayContextMenuTemplate(undefined, "linux"));
-        expect(labels.includes("GNOME Window Picker…")).toBe(visible);
+        expect(labels.includes("GNOME Window Picker Setup…")).toBe(visible);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("each picker setup click raises the same Settings section without starting capture", () => {
+    vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+    vi.stubEnv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME");
+    try {
+      const items = buildTrayContextMenuTemplate(undefined, "linux");
+      const row = items.find(item => item.label?.includes("GNOME Window Picker"));
+      const click = row?.click as (() => void) | undefined;
+      expect(click).toBeDefined();
+      for (let i = 1; i <= 2; i++) {
+        click!();
+        expect(mocks.dispatch).toHaveBeenCalledTimes(i);
+        expect(mocks.dispatch).toHaveBeenLastCalledWith(
+          "settings:open", { page: "hotkeys", sub: "gnome-picker" }, { principal: "ipc" }
+        );
       }
     } finally {
       vi.unstubAllEnvs();

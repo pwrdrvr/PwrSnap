@@ -1,80 +1,88 @@
 // Embed the companion with the app. No downloads or shell startup hooks.
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { dialog } from "electron";
+import { screen } from "electron";
+import type { GnomePickerAction, GnomePickerStatus } from "@pwrsnap/shared";
 import extension from "../../../gnome-shell/extension.js?raw";
 import metadata from "../../../gnome-shell/metadata.json?raw";
-import { hasGnomeCompanion } from "./gnome-companion";
+import { getMainLogger } from "../log";
+import { gnomeWayland, gnomeWindowList } from "./gnome-companion";
 
 const uuid = "pwrsnap@pwrdrvr.com";
-let open = false;
+const run = promisify(execFile);
+let pending: Promise<GnomePickerStatus> | undefined;
 
-async function extensions(...args: string[]): Promise<void> {
-  await promisify(execFile)("/usr/bin/gnome-extensions", args, { timeout: 5000, maxBuffer: 32768 });
+async function extensions(...args: string[]): Promise<string[]> {
+  const { stdout } = await run("/usr/bin/gnome-extensions", args, { timeout: 5000, maxBuffer: 32768 });
+  return stdout.trim().split(/\r?\n/);
 }
 
-export async function setupGnomeCompanion(): Promise<void> {
-  if (open) return;
-  open = true;
+async function install(): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "pwrsnap-extension-"));
   try {
-    // The running Shell can differ from the installed binary after an upgrade.
-    const { stdout } = await promisify(execFile)("/usr/bin/gdbus", [
-      "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell",
-      "--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Shell", "ShellVersion"
-    ], { timeout: 3000, maxBuffer: 32768 });
-    if (!/^\(<'50(?:\.[^']+)?'>,\)$/.test(stdout.trim())) {
-      await dialog.showMessageBox({
-        message: "The PwrSnap window picker extension supports GNOME 50.",
-        detail: "Capture Window will keep using the system picker."
-      });
-      return;
-    }
-    const active = await hasGnomeCompanion();
-    const { response } = await dialog.showMessageBox({
-      message: active ? "PwrSnap Window Picker is enabled" : "Enable window snapping on GNOME?",
-      detail: "On one display, Quick Capture and Capture Window can use PwrSnap’s picker. " +
-        "The extension shares window positions, app identities and pointer location with local programs running as you. " +
-        "It shares no images or window titles. You can disable it in GNOME Extensions.",
-      buttons: active ? ["Done", "Disable Extension"] : ["Cancel", "Enable Extension"],
-      defaultId: 0, cancelId: 0
-    });
-    if (response !== 1) return;
-    if (active) {
-      await extensions("disable", uuid);
-      return;
-    }
-    // Enable a previously installed copy first. Never overwrite another
-    // installation or edit GNOME's entire enabled-extension list.
-    try {
-      await extensions("enable", uuid);
-    } catch {
-      const dir = await mkdtemp(join(tmpdir(), "pwrsnap-extension-"));
-      try {
-        await writeFile(join(dir, "extension.js"), extension);
-        await writeFile(join(dir, "metadata.json"), metadata);
-        await extensions("pack", "--out-dir", dir, dir);
-        await extensions("install", join(dir, uuid + ".shell-extension.zip"));
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-      // A running Shell can defer discovery until the next login.
-      await extensions("enable", uuid).catch(() => undefined);
-    }
-    const ready = await hasGnomeCompanion();
-    await dialog.showMessageBox({
-      message: ready ? "PwrSnap Window Picker is ready" : "Finish enabling PwrSnap Window Picker",
-      detail: ready ? "Try Quick Capture over a window." :
-        "Sign out of GNOME and back in, then enable PwrSnap Window Picker in Extensions. The system picker stays available until then."
-    });
-  } catch {
-    await dialog.showMessageBox({
-      type: "warning", message: "Couldn’t configure PwrSnap Window Picker",
-      detail: "Check GNOME Extensions and the gnome-extensions command. Capture Window still works with the system picker."
-    });
+    await writeFile(join(dir, "extension.js"), extension);
+    await writeFile(join(dir, "metadata.json"), metadata);
+    await extensions("pack", "--out-dir", dir, dir);
+    await extensions("install", join(dir, uuid + ".shell-extension.zip"));
   } finally {
-    open = false;
+    await rm(dir, { recursive: true, force: true });
   }
+}
+
+async function inspect(): Promise<GnomePickerStatus> {
+  if (!(await extensions("list")).includes(uuid)) {
+    // GNOME 50 may not discover a locally installed zip until the next
+    // login. A second install would fail and must never overwrite it.
+    const home = process.env.XDG_DATA_HOME;
+    const root = home && isAbsolute(home) ? home : join(homedir(), ".local", "share");
+    try {
+      await lstat(join(root, "gnome-shell", "extensions", uuid));
+      return "pending-login";
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+      throw error;
+    }
+  }
+  if (!(await extensions("list", "--enabled")).includes(uuid)) return "disabled";
+  const displays = screen.getAllDisplays();
+  if (displays.length !== 1) return "multiple-displays";
+  // A stale socket or a globally disabled extension cannot supply a layout.
+  return await gnomeWindowList(displays[0]!.id) ? "ready" : "unavailable";
+}
+
+async function configure(action: GnomePickerAction): Promise<GnomePickerStatus> {
+  if (!gnomeWayland()) return "hidden";
+  // The running Shell can differ from the installed binary after an upgrade.
+  const { stdout } = await run("/usr/bin/gdbus", [
+    "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell",
+    "--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Shell", "ShellVersion"
+  ], { timeout: 3000, maxBuffer: 32768 });
+  if (!/^\(<'50(?:\.[^']+)?'>,\)$/.test(stdout.trim())) return "unsupported";
+
+  const state = await inspect();
+  if (action === "install" && state === "missing") {
+    await install();
+  } else if (action === "enable" && state === "disabled") {
+    await extensions("enable", uuid);
+  } else if (action === "disable" &&
+             (state === "ready" || state === "multiple-displays" || state === "unavailable")) {
+    await extensions("disable", uuid);
+  } else {
+    return state;
+  }
+  const result = await inspect();
+  return result === state ? "error" : result;
+}
+
+// A reopened Settings page joins the running operation. Never replay a
+// click against a different state or apply a second action implicitly.
+export function setupGnomeCompanion(action: GnomePickerAction): Promise<GnomePickerStatus> {
+  pending ??= configure(action).catch((): GnomePickerStatus => {
+    getMainLogger("pwrsnap:gnome-picker").warn("GNOME picker setup failed", { action });
+    return "error";
+  }).finally(() => { pending = undefined; });
+  return pending;
 }

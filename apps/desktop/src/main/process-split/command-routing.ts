@@ -35,6 +35,7 @@ const EXACT_OWNERS: Readonly<Record<string, CommandOwner>> = {
   // these from the agent is precisely what spawns the library process
   // on demand.
   "settings:open": "library",
+  "settings:gnomePicker": "library",
   "settings:setHotkeyRecorderInputScope": "library",
   "app:openDocumentWindow": "library",
   "logs:openWindow": "library",

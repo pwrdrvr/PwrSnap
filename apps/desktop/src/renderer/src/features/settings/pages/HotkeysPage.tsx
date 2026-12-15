@@ -22,6 +22,7 @@ import {
 } from "../components";
 import { useSettingsContext } from "../SettingsContext";
 import { SettingsPatchError } from "../useSettings";
+import { GnomePickerCard } from "./GnomePickerCard";
 import { HotkeyRecovery } from "../components/HotkeyRecovery";
 import { TOOLS } from "../../editor/editor-tools";
 import {
@@ -79,7 +80,7 @@ type FailedEdit = {
   options: readonly string[] | undefined;
 };
 
-export function HotkeysPage(): ReactElement {
+export function HotkeysPage({ pickerRequest }: { pickerRequest?: number | undefined }): ReactElement {
   const { settings, patch } = useSettingsContext();
   const hk = settings?.hotkeys ?? null;
   const platform = shortcutPlatformFromString(window.pwrsnapApi?.platform);
@@ -449,6 +450,8 @@ export function HotkeysPage(): ReactElement {
         </div>
       </div>
 
+      {platform === "linux" && <GnomePickerCard focusRequest={pickerRequest} />}
+
       {statusError !== null ? (
         <div className="pss__hotkey-status-error" role="alert">
           Could not update global hotkey status: {statusError}
@@ -473,7 +476,7 @@ export function HotkeysPage(): ReactElement {
         <Row
           label="Quick Capture"
           sub={platform === "linux"
-            ? "Select a region or screen. Snap to windows on X11 or enable GNOME Window Picker from the tray on GNOME 50 with one display."
+            ? "Select a region or screen. Snap to windows on X11 or enable GNOME Window Picker on GNOME 50 with one display."
             : "The smart trigger. Picks region, window, or full-screen based on the cursor."}
         >
           {hotkeyControl("quickCapture", hk?.quickCapture ?? "")}

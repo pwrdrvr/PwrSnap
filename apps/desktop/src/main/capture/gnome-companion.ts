@@ -28,13 +28,17 @@ export async function hasGnomeCompanion(): Promise<boolean> {
 const rect = z.object({
   x: z.int(), y: z.int(), width: z.int().positive().max(65536), height: z.int().positive().max(65536)
 });
+// Mutter can list a new Wayland surface before its first buffer is mapped.
+// Accept only the empty pair seen during mapping. Other malformed frames
+// still invalidate the snapshot instead of exposing a covered window.
+const emptyRect = rect.extend({ width: z.literal(0), height: z.literal(0) });
 const scene = z.object({
   version: z.literal(1),
   monitor: rect,
   cursor: z.object({ x: z.number(), y: z.number() }),
   windows: z.array(z.object({
     windowId: z.int().positive(), sequence: z.int().nonnegative(), pid: z.int(),
-    bounds: rect, buffer: rect,
+    bounds: rect.or(emptyRect), buffer: rect.or(emptyRect),
     appName: z.string().max(256).nullable(), bundleId: z.string().max(256).nullable()
   })).max(1024)
 });
@@ -53,6 +57,8 @@ export function decodeGnomeScene(input: unknown, display: Target): WindowListSna
   for (const w of windows) {
     if (ids.has(w.windowId)) return null;
     ids.add(w.windowId);
+    if (w.bounds.width === 0 && w.buffer.width === 0) continue;
+    if (w.bounds.width === 0 || w.buffer.width === 0) return null;
     const { x, y, width, height } = w.bounds;
     stack.push({
       windowId: w.windowId, pid: w.pid, title: null, appName: w.appName,

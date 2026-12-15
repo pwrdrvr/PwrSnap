@@ -35,12 +35,20 @@ on Wayland.
 
 ## Optional GNOME Window Picker
 
-On **GNOME Shell 50 with Wayland and one display**, open the PwrSnap tray
-and choose **GNOME Window Picker… → Enable Extension**. PwrSnap uses the
-system `gnome-extensions` command to install its bundled extension for your
-account. If GNOME hasn't discovered it yet, sign out and back in, then enable
-**PwrSnap Window Picker** in Extensions. Disable it from the same tray item
-or GNOME Extensions. Removing the desktop app does not remove the extension.
+On **GNOME Shell 50 with Wayland and one display**, choose **GNOME Window
+Picker Setup…** in the tray or open **Settings → Hotkeys**.
+
+1. Choose **Install Extension**. PwrSnap uses `gnome-extensions` to install
+   the bundled extension for your account. Installing the app alone leaves
+   the extension off.
+2. If setup asks you to sign out, sign out of GNOME and back in so the
+   Shell can discover it. Reopening PwrSnap alone won't do this.
+3. Return to the same card and choose **Enable Extension**. **Ready** means
+   PwrSnap has received a window layout. Until then, Capture Window opens
+   the system picker. Use **Check Again** after changing GNOME settings.
+
+Disable the extension from the card or GNOME Extensions. Removing the
+desktop app does not remove the extension.
 To uninstall it, run `gnome-extensions uninstall pwrsnap@pwrdrvr.com`.
 
 - In **Quick Capture**, hover to highlight windows or drag for a region.

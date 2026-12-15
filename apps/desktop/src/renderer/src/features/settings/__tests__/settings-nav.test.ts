@@ -13,6 +13,7 @@ function route(page: PaneRoute["page"], sub: string | null = null, request = 0):
 
 describe("paneScrollForRoute", () => {
   test.each([
+    ["GNOME setup from the tray", route("general"), route("hotkeys", "gnome-picker", 1), "none"],
     ["another page", route("hotkeys"), route("general", null, 1), "top"],
     ["a provider screen from the hub", route("ai"), route("ai", "codex", 1), "top"],
     ["one provider screen to another", route("ai", "codex"), route("ai", "kimi", 1), "top"],

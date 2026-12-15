@@ -72,6 +72,7 @@ function activeStatus(
 async function renderPage(
   settings = settingsWith(),
   options: {
+    picker?: (action: unknown) => string;
     platform?: "linux" | "win32";
     hotkeyStatus?: HotkeyRegistrationStatusSnapshot;
     retryStatus?: HotkeyRegistrationStatusSnapshot;
@@ -82,6 +83,7 @@ async function renderPage(
     async (name: string, req: Record<string, unknown>) => ({
       ok: true,
       value:
+        name === "settings:gnomePicker" ? (options.picker?.(req.action) ?? "hidden") :
         name === "settings:beginHotkeyRecording"
           ? {
               sessionId: req.sessionId,
@@ -160,6 +162,40 @@ afterEach(async () => {
 });
 
 describe("HotkeysPage recorder ownership", () => {
+  test("picker setup waits for consent and shows the next step after each action", async () => {
+    const picker = vi.fn()
+      .mockReturnValueOnce("missing").mockReturnValueOnce("pending-login")
+      .mockReturnValueOnce("disabled").mockReturnValueOnce("ready").mockReturnValueOnce("disabled");
+    const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux", picker });
+    expect(picker.mock.calls).toEqual([["status"]]);
+    expect(view.textContent).toContain("pointer");
+    for (const [button, action, next] of [
+      ["Install Extension", "install", "Sign out"],
+      ["Check Again", "status", "Enable Extension"],
+      ["Enable Extension", "enable", "Disable Extension"],
+      ["Disable Extension", "disable", "Enable Extension"]
+    ]) {
+      const control = [...view.querySelectorAll("button")].find(b => b.textContent === button);
+      expect(control).toBeDefined();
+      await act(async () => control!.click());
+      expect(picker).toHaveBeenLastCalledWith(action);
+      expect(view.textContent).toContain(next);
+    }
+  });
+
+  test("reopening setup from the tray expands the card and refreshes discovery", async () => {
+    const picker = vi.fn().mockReturnValueOnce("pending-login").mockReturnValueOnce("disabled");
+    const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux", picker });
+    const header = view.querySelector<HTMLButtonElement>("#pss-section-hotkeys-gnome-picker .pss__card-hdr")!;
+    await act(async () => header.click());
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => root!.render(createElement(HotkeysPage, { pickerRequest: 1 })));
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(header);
+    expect(picker.mock.calls).toEqual([["status"], ["status"]]);
+    expect(view.textContent).toContain("Enable Extension");
+  });
+
   test("Linux points to the separate Window action on Wayland", async () => {
     const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux" });
     expect(view.textContent).toContain("Capture Window");

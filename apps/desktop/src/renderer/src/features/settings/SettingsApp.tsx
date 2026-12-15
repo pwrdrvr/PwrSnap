@@ -85,7 +85,7 @@ function SettingsShell(): ReactElement {
       page = <UpdatesPage />;
       break;
     case "hotkeys":
-      page = <HotkeysPage />;
+      page = <HotkeysPage pickerRequest={sub === "gnome-picker" ? request : undefined} />;
       break;
     case "ai":
       page = <AIProvidersPage sub={sub} />;

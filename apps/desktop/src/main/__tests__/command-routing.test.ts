@@ -41,6 +41,7 @@ describe("commandOwner", () => {
     expect(commandOwner("settings:retryHotkey")).toBe("agent");
     expect(commandOwner("settings:replaceSecret")).toBe("agent");
     expect(commandOwner("settings:open")).toBe("library");
+    expect(commandOwner("settings:gnomePicker")).toBe("library");
     expect(peerOwnsCommand("library", "settings:hotkeyStatus")).toBe(true);
     expect(peerOwnsCommand("library", "settings:retryHotkey")).toBe(true);
   });

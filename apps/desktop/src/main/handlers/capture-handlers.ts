@@ -55,7 +55,8 @@ import {
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
 import { grabGnomeWindow } from "../capture/linux-screen-grab";
-import { gnomeWindowList, hasGnomeCompanion, sameGnomeTarget } from "../capture/gnome-companion";
+import { offerWindowSnapping, type SnappingRequest } from "../capture/window-snapping-offer";
+import { gnomeWayland, gnomeWindowList, hasGnomeCompanion, sameGnomeTarget } from "../capture/gnome-companion";
 import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
 import { confirmWaylandScreenshot, showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
 import {
@@ -311,8 +312,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         return err({ kind: "capture", code: "window_picker_requires_user",
           message: "Wayland window capture requires a local user selection." });
       }
-      if (screen.getAllDisplays().length !== 1 || !(await hasGnomeCompanion())) {
-        return captureWaylandWindow();
+      if (screen.getAllDisplays().length !== 1) return captureWaylandWindow();
+      if (!(await hasGnomeCompanion())) {
+        if (!gnomeWayland()) return captureWaylandWindow();
+        const routed = await routeWindowSnapping("window");
+        if (routed) return routed;
       }
     }
     const trace = new CaptureLatencyTrace(req.invocation, mode);
@@ -381,6 +385,18 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       principal: ctx.principal,
       invocationId: req.invocation.id
     });
+
+    if (mode === "auto" && ctx.principal === "ipc" && gnomeWayland() && !isRecordingActive()) {
+      const settings = await readDesktopSettings().catch(() => null);
+      if (settings && !settings.recording.windowSnappingPrompted &&
+          screen.getAllDisplays().length === 1 && !(await hasGnomeCompanion())) {
+        const routed = await routeWindowSnapping("quick");
+        if (routed) {
+          trace.finish("cancel", { reason: "window_snapping_setup" });
+          return routed;
+        }
+      }
+    }
 
     // Timed mode = "delay 5 s, then open the normal auto picker."
     // During the countdown the user is free to stage anything that
@@ -576,7 +592,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         // The extension may have stopped between the probe and the
         // request. Only start the portal if we still own this failure.
         if (linuxSessionType() === "wayland") {
-          if (retired && ctx.principal === "ipc") return captureWaylandWindow();
+          if (retired && ctx.principal === "ipc") {
+            if (!gnomeWayland()) return captureWaylandWindow();
+            const routed = await routeWindowSnapping("empty-stack");
+            if (routed) return routed;
+          }
           return err({ kind: "capture", code: "cancelled", message: "Window selection cancelled." });
         }
         const message = "No selectable windows were found. X11 window capture requires GJS, GTK 3 and Wnck 3 bindings and matching display scales. Use Quick Capture to select an area instead.";
@@ -2401,6 +2421,23 @@ async function withSystemPicker<T>(
   } finally {
     release();
   }
+}
+
+// A null result continues into PwrSnap's own selector. Release the lease
+// before selector admission and never overlap another interactive picker.
+async function routeWindowSnapping(
+  request: SnappingRequest
+): Promise<Result<InteractiveCaptureOutcome, PwrSnapError> | null> {
+  const route = await withSystemPicker(async () => {
+    const alreadyPrompted = request !== "quick" && await readDesktopSettings().then(
+      settings => settings.recording.windowSnappingPrompted === true, () => false
+    );
+    return ok(await offerWindowSnapping(request, alreadyPrompted));
+  });
+  if (!route.ok) return route;
+  if (route.value === "portal") return captureWaylandWindow();
+  if (route.value === "cancel") return err({ kind: "capture", code: "cancelled", message: "Capture cancelled." });
+  return null;
 }
 
 function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> {

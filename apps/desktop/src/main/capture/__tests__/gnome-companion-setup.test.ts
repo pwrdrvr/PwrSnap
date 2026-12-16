@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   installed: false,
   discovered: false,
   enabled: false,
+  queueAllowed: true,
   scene: true,
   failure: "",
   displays: [{ id: 3 }]
@@ -35,6 +36,13 @@ vi.mock("node:child_process", async () => {
   const { promisify } = await import("node:util");
   const run = async (path: string, args: string[]) => {
     if (path === "/usr/bin/gdbus") return mocks.shellVersion(args);
+    if (path === "/usr/bin/gjs") {
+      if (args[2] === "activate" && mocks.queueAllowed) {
+        mocks.commands.push("queue");
+        mocks.enabled = true;
+      }
+      return { stdout: mocks.enabled ? "enabled\n" : "disabled\n" };
+    }
     const command = args[0]!;
     if (command === mocks.failure) throw new Error("failed");
     if (command === "list") {
@@ -58,7 +66,7 @@ function reset() {
   mocks.shellVersion.mockResolvedValue({ stdout: "(<'50.1'>,)\n" });
   mocks.commands.length = 0;
   mocks.files.clear();
-  Object.assign(mocks, { installed: false, discovered: false, enabled: false, scene: true,
+  Object.assign(mocks, { installed: false, discovered: false, enabled: false, queueAllowed: true, scene: true,
     failure: "", displays: [{ id: 3 }] });
 }
 beforeEach(reset);
@@ -84,10 +92,10 @@ async function replay(steps: readonly (typeof operations)[number][]) {
   for (const step of steps) {
     if (step === "login") {
       mocks.discovered = mocks.installed;
-      if (state === "pending-login") state = "disabled";
+      if (state === "enabled-next-login") state = "ready";
     } else if (step === "install" && state === "missing") {
-      state = "pending-login";
-      writes.push("pack", "install");
+      state = "enabled-next-login";
+      writes.push("pack", "install", "queue");
     } else if (step === "enable" && state === "disabled") {
       state = "ready";
       writes.push("enable");
@@ -102,7 +110,7 @@ async function replay(steps: readonly (typeof operations)[number][]) {
   }
 }
 
-test("install, retry before login, then enable the discovered copy", async () => {
+test("install, retry before login, then start without a second setup action", async () => {
   await replay(["install", "install", "enable", "login", "enable", "disable"]);
   expect([...mocks.files.values()].some(v => v.includes("export default class PwrSnapExtension"))).toBe(true);
   expect([...mocks.files.values()].some(v => v.includes("pwrsnap@pwrdrvr.com"))).toBe(true);
@@ -138,4 +146,13 @@ test("multiple displays explain fallback without losing the option to disable", 
   expect(await setupGnomeCompanion("status")).toBe("multiple-displays");
   expect(await setupGnomeCompanion("disable")).toBe("disabled");
   expect(mocks.commands).toEqual(["disable"]);
+});
+
+test("a blocked login preference leaves manual activation available without reinstalling", async () => {
+  mocks.queueAllowed = false;
+  expect(await setupGnomeCompanion("install")).toBe("pending-login");
+  expect(await setupGnomeCompanion("install")).toBe("pending-login");
+  mocks.discovered = true;
+  expect(await setupGnomeCompanion("enable")).toBe("ready");
+  expect(mocks.commands).toEqual(["pack", "install", "enable"]);
 });

@@ -54,7 +54,6 @@ import {
   type ShortcutPlatform
 } from "@pwrsnap/shared";
 import { bus } from "./command-bus";
-import { gnomeWayland } from "./capture/gnome-companion";
 import { dispatchInteractiveCapture } from "./capture/capture-trigger";
 import { getMainLogger } from "./log";
 import { logLinuxTrayHostDiagnostics } from "./linux-status-notifier-host";
@@ -1712,12 +1711,6 @@ export function buildTrayContextMenuTemplate(
       }),
       click: () => {
         void dispatchInteractiveCapture("tray.window", "window");
-      }
-    }] : []),
-    ...(menuIsPersistent && gnomeWayland() ? [{
-      label: "GNOME Window Picker Setup…",
-      click: () => {
-        void bus.dispatch("settings:open", { page: "hotkeys", sub: "gnome-picker" }, { principal: "ipc" });
       }
     }] : []),
     { type: "separator" },

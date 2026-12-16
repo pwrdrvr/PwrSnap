@@ -2687,7 +2687,6 @@ export function builtInAcpAgentDisplayName(id: string): string {
  *  renderer code. Declared after `BUILT_IN_ACP_AGENT_IDS` because it spreads
  *  it at module load. */
 export const SETTINGS_PAGE_SUBS = {
-  hotkeys: ["gnome-picker"],
   ai: ["codex", ...BUILT_IN_ACP_AGENT_IDS, APPLE_FM_SETTINGS_SUB, "openai"],
   "ai-features": ["default-agents", "enrichment", "usage", "guidance"]
 } as const satisfies Partial<Record<SettingsPage, readonly string[]>>;
@@ -3444,6 +3443,8 @@ export type Settings = {
      *  prompt — from the System Permissions page button OR the first
      *  capture attempt (see the main-side screen-permission gate). */
     screenCapturePrompted: boolean;
+    /** First-use offer only. Never grants consent to change GNOME extensions. */
+    windowSnappingPrompted?: boolean;
   };
   /** v2 editor user preferences — tool style defaults (sticky-mode
    *  memory), one-time coachmark flags, the tool bag,
@@ -4698,7 +4699,7 @@ export type LayerHistoryReplayId = { owner: string; sequence: number };
 
 export type GnomePickerAction = "status" | "install" | "enable" | "disable";
 export type GnomePickerStatus =
-  | "hidden" | "unsupported" | "missing" | "pending-login" | "disabled"
+  | "hidden" | "unsupported" | "missing" | "pending-login" | "enabled-next-login" | "disabled"
   | "ready" | "multiple-displays" | "unavailable" | "error";
 
 export type Commands = {

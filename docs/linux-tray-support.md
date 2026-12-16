@@ -35,20 +35,22 @@ on Wayland.
 
 ## Optional GNOME Window Picker
 
-On **GNOME Shell 50 with Wayland and one display**, choose **GNOME Window
-Picker Setup…** in the tray or open **Settings → Hotkeys**.
+On **GNOME Shell 50 with Wayland and one display**, the first **Quick
+Capture** offers to install the extension that lets you hover over a window
+and click to select it. **Capture Window** offers the same setup if needed.
 
-1. Choose **Install Extension**. PwrSnap uses `gnome-extensions` to install
-   the bundled extension for your account. Installing the app alone leaves
-   the extension off.
-2. If setup asks you to sign out, sign out of GNOME and back in so the
-   Shell can discover it. Reopening PwrSnap alone won't do this.
-3. Return to the same card and choose **Enable Extension**. **Ready** means
-   PwrSnap has received a window layout. Until then, Capture Window opens
-   the system picker. Use **Check Again** after changing GNOME settings.
+1. Choose **Install and Enable**. PwrSnap installs the bundled extension for
+   your account. If you choose **Continue Without It**, you can keep dragging
+   to select areas. Quick Capture remembers your choice.
+2. If asked, sign out of GNOME and back in. PwrSnap requests activation
+   at the next login. Restarting PwrSnap alone cannot refresh GNOME Shell.
+3. If GNOME could not enable the extension automatically, choose **Capture
+   Window → Enable Extension** after signing in. While snapping is unavailable,
+   **Use System Window List** opens the desktop's list of windows.
 
-Disable the extension from the card or GNOME Extensions. Removing the
-desktop app does not remove the extension.
+Check the status, retry setup or disable the extension in **Settings →
+Hotkeys → Window snapping**. **Ready** means PwrSnap has received a window
+layout. Removing the desktop app does not remove the extension.
 To uninstall it, run `gnome-extensions uninstall pwrsnap@pwrdrvr.com`.
 
 - In **Quick Capture**, hover to highlight windows or drag for a region.
@@ -57,8 +59,8 @@ To uninstall it, run `gnome-extensions uninstall pwrsnap@pwrdrvr.com`.
   covered by other windows. Adjusted areas and multi-window masks use the
   frozen desktop. A window that disappears or changes size may need a retry.
 - This requires GJS, GStreamer with PipeWire, PNG and `videocrop`, and the
-  GNOME Mutter ScreenCast service. Other desktops, multiple monitors and
-  unavailable window lists keep the system picker for Capture Window.
+  GNOME Mutter ScreenCast service. Other desktops and multiple monitors
+  keep the system picker for Capture Window.
 - The extension answers local requests from processes running as your user.
   It shares frame and buffer coordinates, window and process IDs, application
   names and IDs, stacking order and pointer position. It sends no images or

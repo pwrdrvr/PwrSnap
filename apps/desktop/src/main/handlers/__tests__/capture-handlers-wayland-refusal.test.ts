@@ -38,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
   selectorBusy: false,
   companion: vi.fn(),
+  gnome: false,
+  setup: vi.fn(),
   pickWaylandScreenshot: vi.fn(),
   warning: vi.fn(),
   confirmWaylandScreenshot: vi.fn(),
@@ -116,7 +118,8 @@ vi.mock("../../capture/screen-permission-gate", () => ({
   guardScreenCapture: async () => null
 }));
 
-vi.mock("../../capture/gnome-companion", () => ({ hasGnomeCompanion: mocks.companion }));
+vi.mock("../../capture/gnome-companion", () => ({ hasGnomeCompanion: mocks.companion, gnomeWayland: () => mocks.gnome }));
+vi.mock("../../capture/gnome-companion-setup", () => ({ setupGnomeCompanion: mocks.setup }));
 vi.mock("../../capture/wayland-screenshot", () => ({
   pickWaylandScreenshot: mocks.pickWaylandScreenshot
 }));
@@ -411,6 +414,98 @@ test.each(["ipc", "rpc"] as const)("X11 window enumeration failure explains the 
   expect(result).toMatchObject({ ok: false, error: { code: "window_unavailable", message: expect.stringMatching(/Wnck/i) } });
   expect(mocks.warning).toHaveBeenCalledTimes(principal === "ipc" ? 1 : 0);
   expect(mocks.persist).not.toHaveBeenCalled();
+});
+
+describe("single-display GNOME window snapping", () => {
+  beforeEach(() => {
+    setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+    mocks.gnome = true;
+    mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);
+    mocks.setup.mockResolvedValue("missing");
+    mocks.pickRegion.mockResolvedValue({ ok: false, reason: "cancelled" });
+    mocks.pickWaylandScreenshot.mockResolvedValue(null);
+    mocks.warning.mockResolvedValue({ response: 0 });
+    let prompted = false;
+    mocks.readDesktopSettings.mockImplementation(async () => ({
+      recording: { ...settingsWith("snap").recording, windowSnappingPrompted: prompted }
+    }));
+    bus.register("settings:write", async patch => {
+      prompted = patch.recording?.windowSnappingPrompted === true;
+      return { ok: true, value: await mocks.readDesktopSettings() };
+    });
+  });
+  afterEach(() => {
+    mocks.gnome = false;
+    bus.unregister("settings:write");
+  });
+
+  test("skip once keeps Quick Capture usable without ever opening a list", async () => {
+    mocks.warning.mockResolvedValue({ response: 1 });
+    await interactive();
+    await interactive();
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.warning.mock.calls[0]![0].detail).toMatch(/hover/i);
+    expect(mocks.setup.mock.calls).toEqual([["status"]]);
+    expect(mocks.pickRegion).toHaveBeenCalledTimes(2);
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+  });
+
+  test.each(["auto", "window"] as const)("install from %s explains the pending login", async mode => {
+    mocks.setup.mockResolvedValueOnce("missing").mockResolvedValue("enabled-next-login");
+    mocks.warning.mockResolvedValueOnce({ response: 2 }).mockResolvedValue({ response: 0 });
+    await interactive(mode);
+    expect(mocks.setup.mock.calls).toEqual([["status"], ["install"]]);
+    expect(mocks.warning.mock.calls[1]![0].detail).toMatch(/sign out/i);
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+  });
+
+  test.each(["missing", "pending-login", "enabled-next-login", "disabled", "unavailable", "error", "ready"])(
+    "%s never opens the system list without a separate choice", async state => {
+      mocks.setup.mockResolvedValue(state);
+      mocks.companion.mockResolvedValue(state === "ready");
+      mocks.pickRegion.mockResolvedValue({ ok: false, reason: "window_unavailable" });
+      await interactive("window");
+      expect(mocks.warning).toHaveBeenCalledOnce();
+      expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+      mocks.warning.mockResolvedValue({ response: 1 });
+      await interactive("window");
+      expect(mocks.pickWaylandScreenshot).toHaveBeenCalledExactlyOnceWith("window");
+    });
+
+  test("a first Window decision also dismisses the Quick Capture offer", async () => {
+    mocks.warning.mockResolvedValue({ response: 0 });
+    await interactive("window");
+    await interactive();
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.pickRegion).toHaveBeenCalledOnce();
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+  });
+
+  test("an explicit enable continues directly into window selection", async () => {
+    mocks.warning.mockResolvedValue({ response: 2 });
+    mocks.setup.mockResolvedValueOnce("disabled").mockResolvedValue("ready");
+    await interactive("window");
+    expect(mocks.setup.mock.calls).toEqual([["status"], ["enable"]]);
+    expect(mocks.pickRegion).toHaveBeenCalledWith(expect.objectContaining({ mode: "window" }));
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+  });
+
+  test("other entry points never initiate setup", async () => {
+    await interactive("auto", "rpc");
+    await interactive("region");
+    mocks.companion.mockResolvedValue(true);
+    await interactive();
+    await interactive("window");
+    expect(mocks.setup).not.toHaveBeenCalled();
+    expect(mocks.warning).not.toHaveBeenCalled();
+  });
+
+  test("concurrent Quick Capture and Window requests have only one prompt owner", async () => {
+    await Promise.all([interactive(), interactive("window")]);
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+    expect(mocks.pickRegion).not.toHaveBeenCalled();
+  });
 });
 
 describe("Wayland window picker", () => {

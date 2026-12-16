@@ -296,37 +296,13 @@ describe("installTray on Linux", () => {
     );
   });
 
-  test("only GNOME Wayland advertises the optional window picker extension", () => {
-    try {
-      for (const [session, desktop, visible] of [
-        ["wayland", "ubuntu:GNOME", true], ["x11", "GNOME", false], ["wayland", "KDE", false]
-      ] as const) {
-        vi.stubEnv("XDG_SESSION_TYPE", session);
-        vi.stubEnv("XDG_CURRENT_DESKTOP", desktop);
-        vi.stubEnv("DISPLAY", ":0");
-        const labels = labelsOf(buildTrayContextMenuTemplate(undefined, "linux"));
-        expect(labels.includes("GNOME Window Picker Setup…")).toBe(visible);
-      }
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  test("each picker setup click raises the same Settings section without starting capture", () => {
+  test("GNOME users only need the capture actions, never a second picker menu", () => {
     vi.stubEnv("XDG_SESSION_TYPE", "wayland");
     vi.stubEnv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME");
     try {
-      const items = buildTrayContextMenuTemplate(undefined, "linux");
-      const row = items.find(item => item.label?.includes("GNOME Window Picker"));
-      const click = row?.click as (() => void) | undefined;
-      expect(click).toBeDefined();
-      for (let i = 1; i <= 2; i++) {
-        click!();
-        expect(mocks.dispatch).toHaveBeenCalledTimes(i);
-        expect(mocks.dispatch).toHaveBeenLastCalledWith(
-          "settings:open", { page: "hotkeys", sub: "gnome-picker" }, { principal: "ipc" }
-        );
-      }
+      const labels = labelsOf(buildTrayContextMenuTemplate(undefined, "linux"));
+      expect(labels).toContain("Capture Window…");
+      expect(labels.join(" ")).not.toMatch(/GNOME|Window Picker/i);
     } finally {
       vi.unstubAllEnvs();
     }

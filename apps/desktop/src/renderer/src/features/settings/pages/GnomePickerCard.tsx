@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import type { GnomePickerAction, GnomePickerStatus } from "@pwrsnap/shared";
 import { dispatch } from "../../../lib/pwrsnap";
 import { Card, Row } from "../components";
-import { settingsSectionId } from "../settings-nav";
 
 const privacy = "The extension shares window positions, app identities and pointer location with local programs running as you. It shares no images or window titles.";
 
@@ -11,8 +10,13 @@ const states: Record<Exclude<GnomePickerStatus, "hidden">, {
 }> = {
   missing: {
     label: "Snap to windows in Quick Capture and Capture Window",
-    detail: "Install the bundled extension for your account. You may need to sign out and back in. " + privacy,
-    action: "install", button: "Install Extension"
+    detail: "Install and enable the extension for your account. You may need to sign out and back in. " + privacy,
+    action: "install", button: "Install and Enable"
+  },
+  "enabled-next-login": {
+    label: "Installed · Sign out to finish",
+    detail: "Sign out of your desktop and sign back in to activate window snapping. You can still drag to select an area now.",
+    action: "status", button: "Check Again"
   },
   "pending-login": {
     label: "Installed · Sign out to continue",
@@ -50,7 +54,7 @@ const states: Record<Exclude<GnomePickerStatus, "hidden">, {
   }
 };
 
-export function GnomePickerCard({ focusRequest }: { focusRequest?: number | undefined }): ReactElement | null {
+export function GnomePickerCard(): ReactElement | null {
   const [status, setStatus] = useState<GnomePickerStatus>("hidden");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
@@ -69,21 +73,20 @@ export function GnomePickerCard({ focusRequest }: { focusRequest?: number | unde
   useEffect(() => {
     void run("status");
     return () => { sequence.current++; };
-  }, [run, focusRequest]);
+  }, [run]);
 
-  if (status === "hidden" && (focusRequest === undefined || !busy)) return null;
-  const state = status === "hidden" ? undefined : states[status];
-  const action = state?.action;
+  if (status === "hidden") return null;
+  const state = states[status];
+  const action = state.action;
   return (
-    <Card eyebrow="WAYLAND" title="GNOME Window Picker" id={settingsSectionId("hotkeys", "gnome-picker")}
-      focusRequest={focusRequest}
-      headerAction={action !== "status" && state && (
+    <Card eyebrow="WAYLAND" title="Window snapping"
+      headerAction={action !== "status" && (
         <button type="button" className="pss__top-btn" disabled={busy} onClick={() => void run("status")}>
           Check Again
         </button>
       )}>
       <div className="pss__gnome-picker" role="status">
-        <Row label={busy ? "Checking GNOME…" : state?.label ?? ""} sub={state?.detail ?? ""}>
+        <Row label={busy ? "Checking GNOME…" : state.label} sub={state.detail}>
           {action && (
             <button
               key={action}

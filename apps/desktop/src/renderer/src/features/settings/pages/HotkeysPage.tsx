@@ -80,7 +80,7 @@ type FailedEdit = {
   options: readonly string[] | undefined;
 };
 
-export function HotkeysPage({ pickerRequest }: { pickerRequest?: number | undefined }): ReactElement {
+export function HotkeysPage(): ReactElement {
   const { settings, patch } = useSettingsContext();
   const hk = settings?.hotkeys ?? null;
   const platform = shortcutPlatformFromString(window.pwrsnapApi?.platform);
@@ -424,7 +424,7 @@ export function HotkeysPage({ pickerRequest }: { pickerRequest?: number | undefi
           <h1 className="pss__main-title">{settingsPageName("hotkeys")}</h1>
           <p className="pss__main-sub">
             {platform === "linux"
-              ? "On Wayland, Window opens the system picker by default."
+              ? "On Wayland, Quick Capture offers window snapping on supported desktops."
               : "Quick Capture picks a region, window, or full screen based on the cursor."}{" "}
             Click any chord below to rebind. Press Escape mid-record to cancel.
           </p>
@@ -450,7 +450,7 @@ export function HotkeysPage({ pickerRequest }: { pickerRequest?: number | undefi
         </div>
       </div>
 
-      {platform === "linux" && <GnomePickerCard focusRequest={pickerRequest} />}
+      {platform === "linux" && <GnomePickerCard />}
 
       {statusError !== null ? (
         <div className="pss__hotkey-status-error" role="alert">
@@ -476,7 +476,7 @@ export function HotkeysPage({ pickerRequest }: { pickerRequest?: number | undefi
         <Row
           label="Quick Capture"
           sub={platform === "linux"
-            ? "Select a region or screen. Snap to windows on X11 or enable GNOME Window Picker on GNOME 50 with one display."
+            ? "Drag to select an area or click a window on X11 or with window snapping enabled."
             : "The smart trigger. Picks region, window, or full-screen based on the cursor."}
         >
           {hotkeyControl("quickCapture", hk?.quickCapture ?? "")}

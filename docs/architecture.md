@@ -50,7 +50,9 @@ because the portal may capture the entire desktop.
 
 **Window Capture on Wayland** uses the optional
 [GNOME companion](linux-tray-support.md#optional-gnome-window-picker) on
-one display. It supplies logical window frames and pointer coordinates to
+one display. Quick Capture offers installation once and Capture Window
+can retry setup. Until snapping is available, users can explicitly choose
+the system window list. The companion supplies logical window frames and pointer coordinates to
 the same picker Quick Capture uses. The desktop app asks Mutter for the
 selected window by ID and checks its identity and dimensions again after
 capture. Other configurations delegate selection to the ScreenCast portal. PwrSnap accepts only one stream identified

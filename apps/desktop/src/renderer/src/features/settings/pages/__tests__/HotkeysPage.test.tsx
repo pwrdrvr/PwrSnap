@@ -170,7 +170,7 @@ describe("HotkeysPage recorder ownership", () => {
     expect(picker.mock.calls).toEqual([["status"]]);
     expect(view.textContent).toContain("pointer");
     for (const [button, action, next] of [
-      ["Install Extension", "install", "Sign out"],
+      ["Install and Enable", "install", "Sign out"],
       ["Check Again", "status", "Enable Extension"],
       ["Enable Extension", "enable", "Disable Extension"],
       ["Disable Extension", "disable", "Enable Extension"]
@@ -183,24 +183,11 @@ describe("HotkeysPage recorder ownership", () => {
     }
   });
 
-  test("reopening setup from the tray expands the card and refreshes discovery", async () => {
-    const picker = vi.fn().mockReturnValueOnce("pending-login").mockReturnValueOnce("disabled");
-    const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux", picker });
-    const header = view.querySelector<HTMLButtonElement>("#pss-section-hotkeys-gnome-picker .pss__card-hdr")!;
-    await act(async () => header.click());
-    expect(header.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => root!.render(createElement(HotkeysPage, { pickerRequest: 1 })));
-    expect(header.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(header);
-    expect(picker.mock.calls).toEqual([["status"], ["status"]]);
-    expect(view.textContent).toContain("Enable Extension");
-  });
-
   test("Linux points to the separate Window action on Wayland", async () => {
     const view = await renderPage(settingsWith(defaultHotkeysForPlatform("linux")), { platform: "linux" });
     expect(view.textContent).toContain("Capture Window");
     expect(view.textContent).toContain("Wayland");
-    for (const option of ["system picker", "GNOME Window Picker", "X11"]) {
+    for (const option of ["window snapping", "X11"]) {
       expect(view.textContent).toContain(option);
     }
     expect(view.textContent).not.toContain("Click a window. Unbound by default — Quick Capture covers it.");

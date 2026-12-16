@@ -35,8 +35,7 @@ export type SettingsNavChild = {
 
 /** Pages whose sidebar row expands into child rows. */
 export const SETTINGS_NAV_GROUPS: ReadonlySet<SettingsPage> = new Set(
-  // The GNOME picker is a tray deep link, with no global sidebar group.
-  (Object.keys(SETTINGS_PAGE_SUBS) as SettingsPage[]).filter(page => page !== "hotkeys")
+  Object.keys(SETTINGS_PAGE_SUBS) as SettingsPage[]
 );
 
 /** Sidebar label for each AI Features section. The page titles its cards
@@ -122,8 +121,6 @@ export function paneScrollForRoute(
   prev: PaneRoute,
   next: PaneRoute
 ): "top" | "none" | "travel-top" {
-  // Picker setup uses the card’s focus request on every tray invocation.
-  if (next.page === "hotkeys" && next.sub === "gnome-picker") return "none";
   const sectionPage = SETTINGS_SECTION_PAGES.has(next.page);
   if (sectionPage && next.sub !== null) return "none";
   if (sectionPage && prev.page === next.page) {

@@ -305,6 +305,7 @@ export function defaultSettings(
       burstFps: BURST_OPTIONS_DEFAULT.fps,
       burstLimitSeconds: BURST_OPTIONS_DEFAULT.limitSeconds,
       lastRoutedPermissionFingerprint: "",
+      windowSnappingPrompted: false,
       // Fresh install has never triggered the macOS Screen Recording
       // prompt, so the System Permissions page + the capture gate show
       // "Not yet requested" and fire the OS prompt on first use rather
@@ -1143,6 +1144,7 @@ function parseV1(
         recording.lastRoutedPermissionFingerprint,
         defaults.recording.lastRoutedPermissionFingerprint
       ),
+      windowSnappingPrompted: pickBoolean(recording.windowSnappingPrompted, false),
       // `screenCapturePrompted` landed with the first-run permission fix;
       // older files won't have it. Default false so existing installs
       // re-run the honest first-run prompt path once (harmless if screen

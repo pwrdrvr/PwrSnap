@@ -53,12 +53,11 @@ on that FFmpeg build. The macOS and Windows FFmpeg binaries are separate.
   and good plugins for pipewiresrc, videoconvert, pngenc and fdsink.
   Configure the portal backend for your session. Multi-display region
   selection uses the system screenshot picker with confirmation.
-- **Capture Window** on Wayland uses the system window picker by default,
-  including on multiple displays. On GNOME Shell 50 with one display, the
-  [optional GNOME Window Picker](linux-tray-support.md#optional-gnome-window-picker)
-  adds window snapping to Quick Capture and opens PwrSnap’s own selector
-  for Capture Window. It also needs `gnome-extensions` and the GStreamer
-  `videocrop` element.
+- On GNOME Shell 50 with one display, **Quick Capture** and **Capture
+  Window** offer [window snapping](linux-tray-support.md#optional-gnome-window-picker)
+  on first use. The extension needs `gnome-extensions` and the GStreamer
+  `videocrop` element. Other Wayland configurations use the system window
+  picker for Capture Window.
 - X11 window snapping uses GJS with GTK/GDK 3 and Wnck 3 introspection
   and an EWMH window manager.
 - See [tray support](linux-tray-support.md) for desktop-specific limitations.

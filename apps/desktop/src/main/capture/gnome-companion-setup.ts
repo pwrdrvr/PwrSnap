@@ -8,6 +8,7 @@ import { screen } from "electron";
 import type { GnomePickerAction, GnomePickerStatus } from "@pwrsnap/shared";
 import extension from "../../../gnome-shell/extension.js?raw";
 import metadata from "../../../gnome-shell/metadata.json?raw";
+import loginScript from "./gnome-extension-login.gjs?raw";
 import { getMainLogger } from "../log";
 import { gnomeWayland, gnomeWindowList } from "./gnome-companion";
 
@@ -32,7 +33,7 @@ async function install(): Promise<void> {
   }
 }
 
-async function inspect(): Promise<GnomePickerStatus> {
+async function inspect(freshInstall = false): Promise<GnomePickerStatus> {
   if (!(await extensions("list")).includes(uuid)) {
     // GNOME 50 may not discover a locally installed zip until the next
     // login. A second install would fail and must never overwrite it.
@@ -40,11 +41,13 @@ async function inspect(): Promise<GnomePickerStatus> {
     const root = home && isAbsolute(home) ? home : join(homedir(), ".local", "share");
     try {
       await lstat(join(root, "gnome-shell", "extensions", uuid));
-      return "pending-login";
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
       throw error;
     }
+    const login = await run("/usr/bin/gjs", ["-c", loginScript, freshInstall ? "activate" : "status"],
+      { timeout: 3000, maxBuffer: 32768 }).catch(() => null);
+    return login?.stdout.trim() === "enabled" ? "enabled-next-login" : "pending-login";
   }
   if (!(await extensions("list", "--enabled")).includes(uuid)) return "disabled";
   const displays = screen.getAllDisplays();
@@ -65,6 +68,11 @@ async function configure(action: GnomePickerAction): Promise<GnomePickerStatus> 
   const state = await inspect();
   if (action === "install" && state === "missing") {
     await install();
+    const installed = await inspect(true);
+    if (installed === "missing") return "error";
+    if (installed !== "disabled") return installed;
+    // Some Shell versions discover a local install immediately.
+    await extensions("enable", uuid);
   } else if (action === "enable" && state === "disabled") {
     await extensions("enable", uuid);
   } else if (action === "disable" &&
@@ -74,7 +82,7 @@ async function configure(action: GnomePickerAction): Promise<GnomePickerStatus> 
     return state;
   }
   const result = await inspect();
-  return result === state ? "error" : result;
+  return result === state || (action === "install" && result === "disabled") ? "error" : result;
 }
 
 // A reopened Settings page joins the running operation. Never replay a

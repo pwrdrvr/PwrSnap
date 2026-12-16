@@ -82,4 +82,13 @@ describe("activeTrayHotkeyKeys", () => {
     expect(rendered).toBe("");
     expect(rendered).not.toMatch(/Cmd|⌘/u);
   });
+
+  test("only advertises a Wayland shortcut whose desktop trigger is known", () => {
+    const hotkeys = defaultHotkeysForPlatform("linux");
+    const status = statusFor(hotkeys, "active");
+    status.quickCapture.portalTrigger = null;
+    expect(activeTrayHotkeyKeys(hotkeys, status, "quickCapture", "linux")).toEqual([]);
+    status.quickCapture.portalTrigger = "Shift+Ctrl+J";
+    expect(activeTrayHotkeyKeys(hotkeys, status, "quickCapture", "linux")).toEqual(["Shift+Ctrl+J"]);
+  });
 });

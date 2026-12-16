@@ -27,6 +27,7 @@ import { HotkeyRecovery } from "../components/HotkeyRecovery";
 import { TOOLS } from "../../editor/editor-tools";
 import {
   DEFAULT_HOTKEYS,
+  EVENT_CHANNELS,
   acceleratorToAccessibleText,
   acceleratorToDisplayText,
   acceleratorsAreEquivalent,
@@ -36,7 +37,7 @@ import {
   suggestHotkeyAlternatives,
   type HotkeyRegistrationStatusSnapshot
 } from "@pwrsnap/shared";
-import { dispatch } from "../../../lib/pwrsnap";
+import { dispatch, subscribe } from "../../../lib/pwrsnap";
 import { settingsGroupOf, settingsPageName } from "../settings-categories";
 
 /** The hotkey kinds this page edits — derived from the schema so a new
@@ -126,7 +127,13 @@ export function HotkeysPage(): ReactElement {
 
   useEffect(() => {
     void refreshRegistrationStatus();
-    return () => clearTimeout(flashTimer.current);
+    const unsubscribe = subscribe(EVENT_CHANNELS.hotkeyStatusChanged, () => {
+      void refreshRegistrationStatus();
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(flashTimer.current);
+    };
   }, [refreshRegistrationStatus]);
 
   useEffect(() => {
@@ -297,7 +304,8 @@ export function HotkeysPage(): ReactElement {
     // Never attach an old binding's failure to the newly persisted chord.
     const snapshot = registrationStatus?.[key];
     const status = snapshot?.accelerator === value ? snapshot : undefined;
-    const inactive = status?.state === "inactive";
+    const submitted = status?.state === "submitted";
+    const inactive = status?.state === "inactive" || status?.state === "rejected" || status?.state === "cancelled";
     const failure = inactive ? status.failure : null;
     const label = HOTKEY_LABELS[key];
     const edit = failedEdit?.key === key ? failedEdit : null;
@@ -308,7 +316,7 @@ export function HotkeysPage(): ReactElement {
       ? findConflict(key, value, HOTKEY_KEYS.slice(0, HOTKEY_KEYS.indexOf(key)))
       : undefined;
     const duplicateCleared = savedDuplicate && savedConflict === undefined;
-    const kind = edit?.kind ?? (inactive
+    const kind = edit?.kind ?? (submitted ? "submitted" : inactive
       ? (failure?.code === "duplicate" && !duplicateCleared ? "duplicate" : "inactive")
       : null);
     const attempted = edit?.attempted ?? value;
@@ -317,13 +325,17 @@ export function HotkeysPage(): ReactElement {
       ? findConflict(key, attempted)
       : edit === null ? savedConflict : undefined;
     const conflictLabel = conflictKey === undefined ? undefined : HOTKEY_LABELS[conflictKey];
-    const title = edit?.kind === "unsupported"
+    const title = submitted && edit === null
+      ? `${label} is awaiting desktop confirmation`
+      : edit?.kind === "unsupported"
       ? `${attemptedText} can’t be a global shortcut on ${platformName}`
       : conflictLabel !== undefined
         ? (edit === null ? `${label} isn’t active: ${conflictLabel} also uses ${attemptedText}` : `${conflictLabel} already uses ${attemptedText}`)
         : edit !== null ? `Couldn’t use ${attemptedText} for ${label}` : `${label} isn’t active`;
     const retried = lastRetry?.key === key && lastRetry.accelerator === value;
-    let detail = edit?.detail ?? failure?.message ?? "Choose another combination.";
+    let detail = edit?.detail ?? failure?.message ?? (submitted
+      ? "Approve the shortcut in the desktop dialog, or retry to start a new request."
+      : "Choose another combination.");
     if (edit === null && duplicateCleared) {
       detail = "The other shortcut has changed. Retry to activate this shortcut.";
     } else if (kind === "duplicate" && conflictLabel !== undefined) {
@@ -337,15 +349,20 @@ export function HotkeysPage(): ReactElement {
     } else if (edit === null && failure?.threw) {
       detail = `${retried ? `Tried again at ${lastRetry.time}. ` : ""}Registering ${attemptedText} failed with an error. This shortcut stays saved.`;
     }
-    const alternatives = kind === null || hk === null
+    const alternatives = kind === null || hk === null || (submitted && edit === null)
       ? []
       : edit?.options ?? suggestHotkeyAlternatives(platform, key, attempted, hk, rejected);
-    const canRetry = duplicateCleared || failure?.code === "unavailable" || failure?.code === "registration_error";
+    const canRetry = submitted || duplicateCleared || failure?.code === "unavailable" ||
+      failure?.code === "registration_error" || failure?.code === "portal_cancelled" ||
+      failure?.code === "portal_rejected";
     const showConfirmation = confirmation?.key === key &&
       status?.state === "active" && acceleratorsAreEquivalent(value, confirmation.accelerator, platform);
     return (
       <div className="pss__hotkey-control">
-        <HotkeyCapture {...recorderProps(key)} value={value} inactive={inactive} />
+        <HotkeyCapture {...recorderProps(key)} value={value} inactive={inactive || submitted} />
+        {recordingKey !== key && status?.portalTrigger ? (
+          <span className="pss__hk-confirm">Desktop shortcut · {status.portalTrigger}</span>
+        ) : null}
         {kind !== null && recordingKey !== key ? (
           <HotkeyRecovery
             kind={kind}
@@ -408,7 +425,8 @@ export function HotkeysPage(): ReactElement {
   const recorderPreparing = preparingKeys.size > 0;
   const inactiveKeys = HOTKEY_KEYS.filter((key) => {
     const status = registrationStatus?.[key];
-    return status?.state === "inactive" && status.accelerator === hk?.[key];
+    return (status?.state === "inactive" || status?.state === "cancelled" || status?.state === "rejected") &&
+      status.accelerator === hk?.[key];
   });
 
   const defaultDescription = (accelerator: string): string =>

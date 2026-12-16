@@ -114,6 +114,12 @@ describe("CI dependency cache contract", () => {
     expect(jobs[job]).toContain("run: pnpm exec node scripts/ci/run-unit-selection.mjs");
   });
 
+  test("the standalone FFmpeg job installs dependencies on package cache hits", () => {
+    const audio = jobs["recording-audio-ffmpeg"];
+    expect(audio).toContain(`uses: pwrdrvr/configure-nodejs@${actionSha}`);
+    expect(audio).not.toMatch(/^\s+(?:dependency-cache|cache-mode|lookup-only):/m);
+  });
+
   test("the reviewed action revision binds every invocation and completed cache", () => {
     expect(ci).toContain(`PWRSNAP_DEPENDENCY_CACHE_POLICY: pwrsnap-install-v1-${actionSha}`);
     for (const name of readdirSync(resolve(root, ".github/workflows"))) {
@@ -200,6 +206,7 @@ describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () =
     CODE_SELECTED: "false", LINUX_SELECTED: "false", MACOS_SELECTED: "false",
     WINDOWS_SELECTED: "false", WINDOWS_UNIT_SELECTED: "false", INSTALL_RESULT: "skipped",
     WINDOWS_INSTALL_RESULT: "skipped", LINT_RESULT: "skipped", BUILD_RESULT: "skipped", TEST_RESULT: "skipped",
+    FFMPEG_SELECTED: "false", FFMPEG_RESULT: "skipped",
     LINUX_RESULT: "skipped", MACOS_RESULT: "skipped", WINDOWS_RESULT: "skipped", WINDOWS_UNIT_RESULT: "skipped",
   };
   test("runs even when the classifier fails or selects documentation only", () => {
@@ -212,13 +219,13 @@ describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () =
     ["both Windows consumers omitted", { WINDOWS_UNIT_SELECTED: "false", WINDOWS_UNIT_RESULT: "skipped",
       WINDOWS_SELECTED: "false", WINDOWS_RESULT: "skipped", WINDOWS_INSTALL_RESULT: "skipped" }, 0],
     ["classifier failed", { CLASSIFIED: "failure" }, 1],
-    ...["LINUX", "MACOS", "WINDOWS", "WINDOWS_UNIT"].flatMap((os) =>
+    ...["FFMPEG", "LINUX", "MACOS", "WINDOWS", "WINDOWS_UNIT"].flatMap((os) =>
       ["success", "skipped", "cancelled", "failure", ""].map((result) => [
         os + " outside scope, " + result, { [os + "_SELECTED"]: "false", [os + "_RESULT"]: result,
           ...(os.startsWith("WINDOWS") ? { WINDOWS_INSTALL_RESULT: "skipped" } : {}) }, result === "skipped" ? 0 : 1
       ])
     ),
-    ...["LINT_RESULT", "BUILD_RESULT", "TEST_RESULT", "INSTALL_RESULT", "WINDOWS_INSTALL_RESULT", "LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT", "WINDOWS_UNIT_RESULT"].flatMap((platform) =>
+    ...["LINT_RESULT", "BUILD_RESULT", "TEST_RESULT", "FFMPEG_RESULT", "INSTALL_RESULT", "WINDOWS_INSTALL_RESULT", "LINUX_RESULT", "MACOS_RESULT", "WINDOWS_RESULT", "WINDOWS_UNIT_RESULT"].flatMap((platform) =>
       ["failure", "skipped", "cancelled", ""].map((result) => [
         `${platform} is ${result || "missing"}`, { [platform]: result }, 1
       ])
@@ -233,6 +240,7 @@ describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () =
           ...process.env,
           CLASSIFIED: "success", CODE_SELECTED: "true", INSTALL_RESULT: "success",
           WINDOWS_INSTALL_RESULT: "success", LINT_RESULT: "success", BUILD_RESULT: "success", TEST_RESULT: "success",
+          FFMPEG_SELECTED: "true", FFMPEG_RESULT: "success",
           WINDOWS_UNIT_SELECTED: "true", WINDOWS_UNIT_RESULT: "success",
           LINUX_SELECTED: "true", MACOS_SELECTED: "true", WINDOWS_SELECTED: "true",
           LINUX_RESULT: "success",
@@ -246,6 +254,7 @@ describe.skipIf(process.platform === "win32")("Desktop E2E aggregate gate", () =
         encoding: "utf8"
       });
       expect(result.error).toBeUndefined();
+      expect(result.stderr).not.toContain("unbound variable");
       expect(result.status, result.stdout + result.stderr).toBe(expectedStatus);
     } finally {
       rmSync(directory, { recursive: true, force: true });

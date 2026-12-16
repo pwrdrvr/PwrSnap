@@ -47,6 +47,7 @@ import {
   popoverWidthDip,
   shortcutPlatformFromString,
   TRAY_WIDTH_REGULAR_DIP,
+  type HotkeyRegistrationStatus,
   type HotkeyRegistrationStatusSnapshot,
   type HotkeySettingKey,
   type RecordingState,
@@ -225,27 +226,34 @@ export function setTrayHotkeys(
  * against the explicit host platform, and omit it if runtime ownership is
  * inactive or the spelling is no longer supported there.
  */
-function activeTrayAccelerator(
-  kind: HotkeySettingKey,
-  platform: ShortcutPlatform
-): string | null {
+function readTrayHotkeyStatus(): HotkeyRegistrationStatusSnapshot | null {
   if (resolveTrayHotkeyStatus === null) return null;
-  let status: HotkeyRegistrationStatusSnapshot;
   try {
-    status = resolveTrayHotkeyStatus();
+    return resolveTrayHotkeyStatus();
   } catch (cause) {
     log.warn("failed to read tray hotkey registration status", {
-      kind,
       message: cause instanceof Error ? cause.message : String(cause)
     });
     return null;
   }
-  const item = status[kind];
-  const persisted = currentTrayHotkeys[kind];
-  if (item.state !== "active" || item.accelerator !== persisted) return null;
+}
+
+function activeTrayAccelerator(item: HotkeyRegistrationStatus | undefined, platform: ShortcutPlatform): string | null {
+  if (item?.state !== "active" || item.portalTrigger !== undefined) return null;
+  const persisted = item.accelerator;
   const normalized = normalizeAccelerator(persisted, platform);
   if (!normalized.ok || normalized.unbound) return null;
   return normalized.normalized;
+}
+
+function trayHotkeyLabel(label: string, status: HotkeyRegistrationStatus | undefined): string {
+  switch (status?.state) {
+    case "submitted": return `${label} (awaiting desktop confirmation)`;
+    case "cancelled": return `${label} (shortcut confirmation dismissed)`;
+    case "rejected": return `${label} (shortcut unavailable)`;
+    case "active": return status.portalTrigger ? `${label}  ${status.portalTrigger}` : label;
+    default: return label;
+  }
 }
 
 /**
@@ -808,7 +816,7 @@ function logTrayInstalled(iconPath: string, surface: TraySurface): void {
  * `setContextMenu` has no platform annotation and is the documented Linux
  * path, so a failure here means something is wrong that we want to see.
  */
-function refreshNativeTrayMenu(): void {
+export function refreshNativeTrayMenu(): void {
   if (tray === null) return;
   if (traySurfaceForPlatform(shortcutPlatformFromString(process.platform)) !== "native-menu") {
     return;
@@ -1549,10 +1557,15 @@ export function buildTrayContextMenuTemplate(
   // and replaces it only when `refreshNativeTrayMenu` runs, so anything that
   // would go stale between republishes has to be left out.
   const menuIsPersistent = traySurfaceForPlatform(platform) === "native-menu";
-  const quickCaptureAccelerator = activeTrayAccelerator("quickCapture", platform);
-  const windowAccelerator = platform === "linux" ? activeTrayAccelerator("window", platform) : null;
-  const videoCaptureAccelerator = activeTrayAccelerator("videoCapture", platform);
-  const openLibraryAccelerator = activeTrayAccelerator("openLibrary", platform);
+  const registration = readTrayHotkeyStatus();
+  const hotkey = (kind: HotkeySettingKey): HotkeyRegistrationStatus | undefined => {
+    const item = registration?.[kind];
+    return item?.accelerator === currentTrayHotkeys[kind] ? item : undefined;
+  };
+  const quickCaptureAccelerator = activeTrayAccelerator(hotkey("quickCapture"), platform);
+  const windowAccelerator = platform === "linux" ? activeTrayAccelerator(hotkey("window"), platform) : null;
+  const videoCaptureAccelerator = activeTrayAccelerator(hotkey("videoCapture"), platform);
+  const openLibraryAccelerator = activeTrayAccelerator(hotkey("openLibrary"), platform);
   const recordingState = getRecordingState();
   // Pass the platform through rather than letting this read `process.platform`
   // itself: every other platform-dependent read in this function already comes
@@ -1670,7 +1683,7 @@ export function buildTrayContextMenuTemplate(
   })();
   const baseTemplate: MenuItemConstructorOptions[] = [
     {
-      label: "Quick Capture…",
+      label: trayHotkeyLabel("Quick Capture…", hotkey("quickCapture")),
       ...(quickCaptureAccelerator !== null
         ? {
             accelerator: quickCaptureAccelerator,
@@ -1690,7 +1703,7 @@ export function buildTrayContextMenuTemplate(
       // snap (Quick Capture) then record (Record Video) — mirroring the
       // tray popover + Library header. No sourceWindowId on a tray
       // dispatch, so the record leaves the Library as a valid target.
-      label: "Record Video…",
+      label: trayHotkeyLabel("Record Video…", hotkey("videoCapture")),
       // Setup, lead-in, live capture, finalization, and durable failure all
       // belong to the existing attempt. Only idle/ready may open a selector.
       enabled: canStartRecordingAttempt(recordingState),
@@ -1705,7 +1718,7 @@ export function buildTrayContextMenuTemplate(
       }
     },
     ...(menuIsPersistent ? [{
-      label: "Capture Window…",
+      label: trayHotkeyLabel("Capture Window…", hotkey("window")),
       ...(windowAccelerator === null ? {} : {
         accelerator: windowAccelerator, registerAccelerator: false
       }),
@@ -1719,7 +1732,7 @@ export function buildTrayContextMenuTemplate(
     // and Windows already open it on left-click, so offering a row for it in
     // their right-click menu would be a second door to the same room.
     //
-    // The label is static on purpose. This menu is a PERSISTENT D-Bus object
+    // The action name is static on purpose. This menu is a PERSISTENT D-Bus object
     // on Linux and anything time-varying in it goes stale (see
     // `refreshNativeTrayMenu`), so it must not name the last capture, or say
     // whether one exists, or flip to "Hide" while the popover is open — each
@@ -1729,7 +1742,7 @@ export function buildTrayContextMenuTemplate(
     ...(menuIsPersistent
       ? [
           {
-            label: "Show Last Capture…",
+            label: trayHotkeyLabel("Show Last Capture…", hotkey("reshowFloatOver")),
             click: () => {
               toggleLinuxTrayPopover();
             }
@@ -1745,7 +1758,7 @@ export function buildTrayContextMenuTemplate(
       // here would print a chord `globalShortcut.register` refused,
       // which is the same fiction the hard-coded "(⌘⇧L)" tooltip was.
       // `openLibrary` ships unbound, so this usually renders bare.
-      label: "Open Library",
+      label: trayHotkeyLabel("Open Library", hotkey("openLibrary")),
       ...(openLibraryAccelerator !== null
         ? {
             accelerator: openLibraryAccelerator,

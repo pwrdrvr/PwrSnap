@@ -33,6 +33,16 @@ the capture toolbar and the export preset row that a
 native menu cannot draw. See §"The popover on Linux" below for what that costs
 on Wayland.
 
+## Global shortcut confirmation on Wayland
+
+PwrSnap uses the desktop Global Shortcuts portal through GJS. The desktop
+must provide that portal and recognize PwrSnap's installed desktop entry.
+A shortcut can stay saved while the desktop is waiting for confirmation
+or has declined the request. Settings → Hotkeys shows its status and offers
+**Retry**, which opens a fresh portal request. The tray shows the desktop's
+assigned trigger once the portal confirms it. The desktop can assign a
+different trigger from the one saved in PwrSnap.
+
 ## Optional GNOME Window Picker
 
 On **GNOME Shell 50 with Wayland and one display**, the first **Quick

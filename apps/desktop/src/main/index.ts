@@ -189,6 +189,8 @@ import {
   HotkeyRegistrationManager,
   type HotkeyKind
 } from "./hotkeys/hotkey-registration-manager";
+import { createWaylandShortcutPortal } from "./hotkeys/wayland-shortcut-portal";
+import { linuxWindowBackend } from "./linux-window-placement";
 import { hotkeyRecorderSuspension } from "./hotkeys/hotkey-recorder-suspension-instance";
 import {
   createHotkeyRecorderInputScope,
@@ -295,6 +297,7 @@ import {
   measureTrayFirstPaintForE2E,
   prewarmTrayWindow,
   setTrayHotkeys,
+  refreshNativeTrayMenu,
   showTrayPopoverForE2E
 } from "./tray";
 import {
@@ -337,7 +340,7 @@ import {
 } from "./open-file";
 import { reconcileAndSweepPwrsnapImportsOnBoot } from "./import/pwrsnap-import-service";
 import { recoverInterruptedVideoDuplicates } from "./capture/capture-duplicate";
-import { broadcastCapturesChanged } from "./events";
+import { broadcastCapturesChanged, broadcastRendererEventToLocalWindows } from "./events";
 
 const APP_NAME = "PwrSnap";
 
@@ -945,9 +948,19 @@ function handlerFor(kind: HotkeyKind): () => void {
   }
 }
 
+const useWaylandShortcutPortal = process.platform === "linux" &&
+  linuxWindowBackend(process.env, app.commandLine.getSwitchValue("ozone-platform")) === "wayland";
 const hotkeyRegistrationManager = new HotkeyRegistrationManager({
   platform: shortcutPlatform,
   registrar: globalShortcut,
+  ...(useWaylandShortcutPortal ? {
+    portal: createWaylandShortcutPortal(app.isPackaged ? "pwrsnap" : "com.pwrdrvr.pwrsnap.dev"),
+    onPortalStatusChanged: () => {
+      refreshNativeTrayMenu();
+      broadcastRendererEventToLocalWindows(EVENT_CHANNELS.hotkeyStatusChanged, {});
+      relayRendererEventToPeer(EVENT_CHANNELS.hotkeyStatusChanged, {});
+    }
+  } : {}),
   callbackFor: (kind) => handlerFor(kind),
   logger: getMainLogger("pwrsnap:shortcut")
 });
@@ -2958,6 +2971,7 @@ export function bootstrapApp(): void {
         });
       return;
     }
+    hotkeyRegistrationManager.dispose();
     globalShortcut.unregisterAll();
     // Take the supervised library child down with the agent. No-op in
     // combined/library roles (nothing was ever spawned).

@@ -12,6 +12,7 @@ const TAGS = {
   failed: "Not saved",
   unsupported: "Can’t use",
   duplicate: "In PwrSnap",
+  submitted: "Submitted",
   inactive: "Not active"
 } as const;
 
@@ -92,7 +93,7 @@ export function HotkeyRecovery(props: RecoveryProps): ReactElement {
           )}
         </div>
       ) : null}
-      <div className="pss__hk-suggest">
+      {kind !== "submitted" ? <div className="pss__hk-suggest">
         {hasAvailableSuggestion ? (
           <div className="pss__hk-suggest-hd">
             <span className="pss__hk-suggest-k">Try instead</span>
@@ -127,7 +128,7 @@ export function HotkeyRecovery(props: RecoveryProps): ReactElement {
             })}
           </ul>
         ) : null}
-      </div>
+      </div> : null}
       <div className="pss__hk-recovery-actions">
         {props.onRetry ? (
           <button

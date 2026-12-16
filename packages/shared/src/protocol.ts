@@ -3533,7 +3533,9 @@ export type HotkeyRegistrationFailureCode =
   | "unsupported"
   | "duplicate"
   | "unavailable"
-  | "registration_error";
+  | "registration_error"
+  | "portal_rejected"
+  | "portal_cancelled";
 
 export type HotkeyRegistrationFailure = {
   code: HotkeyRegistrationFailureCode;
@@ -3548,7 +3550,9 @@ export type HotkeyRegistrationFailure = {
 export type HotkeyRegistrationStatus = {
   key: HotkeySettingKey;
   accelerator: string;
-  state: "pending" | "unbound" | "active" | "inactive" | "suspended";
+  state: "pending" | "unbound" | "active" | "inactive" | "suspended" | "submitted" | "rejected" | "cancelled";
+  /** Present on Wayland portal bindings, with null when the desktop supplied no label. */
+  portalTrigger?: string | null;
   failure: HotkeyRegistrationFailure | null;
 };
 

@@ -296,17 +296,13 @@ describe("installTray on Linux", () => {
     );
   });
 
-  test("only GNOME Wayland advertises the optional window picker extension", () => {
+  test("GNOME users only need the capture actions, never a second picker menu", () => {
+    vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+    vi.stubEnv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME");
     try {
-      for (const [session, desktop, visible] of [
-        ["wayland", "ubuntu:GNOME", true], ["x11", "GNOME", false], ["wayland", "KDE", false]
-      ] as const) {
-        vi.stubEnv("XDG_SESSION_TYPE", session);
-        vi.stubEnv("XDG_CURRENT_DESKTOP", desktop);
-        vi.stubEnv("DISPLAY", ":0");
-        const labels = labelsOf(buildTrayContextMenuTemplate(undefined, "linux"));
-        expect(labels.includes("GNOME Window Picker…")).toBe(visible);
-      }
+      const labels = labelsOf(buildTrayContextMenuTemplate(undefined, "linux"));
+      expect(labels).toContain("Capture Window…");
+      expect(labels.join(" ")).not.toMatch(/GNOME|Window Picker/i);
     } finally {
       vi.unstubAllEnvs();
     }

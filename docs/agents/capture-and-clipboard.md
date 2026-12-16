@@ -254,7 +254,12 @@ LIST, and the only authoritative key — `display_id` — is documented as
   window picked must never capture a display in window mode.
 - **GNOME Window Picker is optional.** On single-display Wayland, local
   interactive captures can request a single front-to-back layout from the
-  [companion](../../apps/desktop/gnome-shell/extension.js). Keep hit-testing
+  [companion](../../apps/desktop/gnome-shell/extension.js). On supported
+  desktops, offer setup in Quick Capture once. After an accepted install
+  that needs a new login, offer Enable once when GNOME discovers it.
+  Respect a dismissal across restarts. Capture Window may retry
+  setup and must offer a choice before opening the system list. Never
+  install or enable on a probe. Keep hit-testing
   local to the renderer. Clear the previous show's list before allowing
   hits. For a whole-window commit verify the selected Mutter ID, owner,
   sequence and frame geometry again after acquiring pixels. The PipeWire

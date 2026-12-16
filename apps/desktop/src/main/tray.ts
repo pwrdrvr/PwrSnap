@@ -54,8 +54,6 @@ import {
   type ShortcutPlatform
 } from "@pwrsnap/shared";
 import { bus } from "./command-bus";
-import { gnomeWayland } from "./capture/gnome-companion";
-import { setupGnomeCompanion } from "./capture/gnome-companion-setup";
 import { dispatchInteractiveCapture } from "./capture/capture-trigger";
 import { getMainLogger } from "./log";
 import { logLinuxTrayHostDiagnostics } from "./linux-status-notifier-host";
@@ -1714,10 +1712,6 @@ export function buildTrayContextMenuTemplate(
       click: () => {
         void dispatchInteractiveCapture("tray.window", "window");
       }
-    }] : []),
-    ...(menuIsPersistent && gnomeWayland() ? [{
-      label: "GNOME Window Picker…",
-      click: () => { void setupGnomeCompanion(); }
     }] : []),
     { type: "separator" },
     // Linux only: the popover is not reachable any other way there, because

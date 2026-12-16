@@ -13,6 +13,7 @@ import {
 // guarantees the assignments run before any imports — which is critical
 // because the SUT imports the mocked module at module load.
 const mocks = vi.hoisted(() => ({
+  setupPicker: vi.fn(async () => "disabled"),
   createSettingsWindow: vi.fn(),
   findSettingsWindow: vi.fn(),
   positionSettingsWindowForSource: vi.fn(),
@@ -21,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   loggerError: vi.fn(),
   loggerDebug: vi.fn()
 }));
+
+vi.mock("../../capture/gnome-companion-setup", () => ({ setupGnomeCompanion: mocks.setupPicker }));
 
 vi.mock("../../window", () => ({
   createSettingsWindow: mocks.createSettingsWindow,
@@ -105,6 +108,25 @@ describe("settings:open", () => {
   });
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  test("only the local Settings window can change the GNOME extension", async () => {
+    mocks.findSettingsWindow.mockReturnValue({ id: 12 });
+    for (const ctx of [
+      { principal: "bridge", sourceWindowId: 12 },
+      { principal: "ipc" },
+      { principal: "ipc", sourceWindowId: 11 }
+    ] as const) {
+      const result = await bus.dispatch("settings:gnomePicker", { action: "install" }, ctx);
+      expect(result.ok).toBe(false);
+    }
+    const settings = { principal: "ipc", sourceWindowId: 12 } as const;
+    const invalid = await bus.dispatch("settings:gnomePicker", { action: "other" as never }, settings);
+    expect(invalid.ok).toBe(false);
+    expect(mocks.setupPicker).not.toHaveBeenCalled();
+    const status = await bus.dispatch("settings:gnomePicker", { action: "status" }, settings);
+    expect(status).toEqual({ ok: true, value: "disabled" });
+    expect(mocks.setupPicker).toHaveBeenCalledExactlyOnceWith("status");
   });
 
   test("creates a new Settings window when none exists", async () => {
@@ -898,6 +920,45 @@ describe("settings:* validation", () => {
 // seam so the lazy-init code path doesn't try to call `app.getPath`
 // through the partial mock above.
 describe("settings:read + settings:write round-trip (integration)", () => {
+  test("Settings re-arms a pending install and persists explicit enable and disable decisions", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { DesktopSettingsStore } = await import("../../settings/desktop-settings-store");
+    const { DesktopSecretStore } = await import("../../settings/desktop-secret-store");
+    const { __setSettingsServicesForTests } = await import("../settings-handlers");
+    const dir = await mkdtemp(join(tmpdir(), "pwrsnap-snapping-"));
+    const store = () => new DesktopSettingsStore({ filePath: join(dir, "settings.json") });
+    const service = store();
+    const secrets = new DesktopSecretStore({ filePath: join(dir, "secrets.bin") });
+    __setSettingsServicesForTests({ service, secrets });
+    mocks.findSettingsWindow.mockReturnValue({ id: 12 });
+    try {
+      await service.write({ recording: { windowSnappingPrompted: true } });
+      for (const [action, status, finished] of [
+        ["status", "pending-login", true],
+        ["install", "error", true],
+        ["install", "pending-login", false],
+        ["status", "disabled", false],
+        ["enable", "error", false],
+        ["enable", "ready", true],
+        // After a reinstall, GNOME can enable the extension outside PwrSnap.
+        ["install", "pending-login", false],
+        ["status", "ready", false],
+        ["disable", "disabled", true]
+      ] as const) {
+        mocks.setupPicker.mockResolvedValueOnce(status);
+        const result = await bus.dispatch("settings:gnomePicker", { action }, { principal: "ipc", sourceWindowId: 12 });
+        expect(result).toEqual({ ok: true, value: status });
+        expect((await store().read()).recording.windowSnappingPrompted).toBe(finished);
+      }
+    } finally {
+      mocks.findSettingsWindow.mockReset();
+      __setSettingsServicesForTests({ service: null, secrets: null });
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("catalog migration broadcasts committed defaults once to settings listeners", async () => {
     const { mkdtemp, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");

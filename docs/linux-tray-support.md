@@ -35,12 +35,23 @@ on Wayland.
 
 ## Optional GNOME Window Picker
 
-On **GNOME Shell 50 with Wayland and one display**, open the PwrSnap tray
-and choose **GNOME Window Picker… → Enable Extension**. PwrSnap uses the
-system `gnome-extensions` command to install its bundled extension for your
-account. If GNOME hasn't discovered it yet, sign out and back in, then enable
-**PwrSnap Window Picker** in Extensions. Disable it from the same tray item
-or GNOME Extensions. Removing the desktop app does not remove the extension.
+On **GNOME Shell 50 with Wayland and one display**, the first **Quick
+Capture** offers to install the extension that lets you hover over a window
+and click to select it. **Capture Window** offers the same setup if needed.
+
+1. Choose **Install Extension**. PwrSnap installs the bundled extension for
+   your account. If you choose **Continue Without It**, you can keep dragging
+   to select areas. Quick Capture remembers your choice.
+2. If asked, sign out of GNOME and back in so GNOME Shell can discover
+   the extension. Restarting PwrSnap alone cannot refresh GNOME Shell.
+3. Start **Quick Capture** or **Capture Window** and choose **Enable
+   Extension** when prompted. PwrSnap
+   asks GNOME to enable only its extension. While snapping is unavailable,
+   **Use System Window List** opens the desktop's list of windows.
+
+Check the status, retry setup or disable the extension in **Settings →
+Hotkeys → Window snapping**. **Ready** means PwrSnap has received a window
+layout. Removing the desktop app does not remove the extension.
 To uninstall it, run `gnome-extensions uninstall pwrsnap@pwrdrvr.com`.
 
 - In **Quick Capture**, hover to highlight windows or drag for a region.
@@ -49,8 +60,8 @@ To uninstall it, run `gnome-extensions uninstall pwrsnap@pwrdrvr.com`.
   covered by other windows. Adjusted areas and multi-window masks use the
   frozen desktop. A window that disappears or changes size may need a retry.
 - This requires GJS, GStreamer with PipeWire, PNG and `videocrop`, and the
-  GNOME Mutter ScreenCast service. Other desktops, multiple monitors and
-  unavailable window lists keep the system picker for Capture Window.
+  GNOME Mutter ScreenCast service. Other desktops and multiple monitors
+  keep the system picker for Capture Window.
 - The extension answers local requests from processes running as your user.
   It shares frame and buffer coordinates, window and process IDs, application
   names and IDs, stacking order and pointer position. It sends no images or

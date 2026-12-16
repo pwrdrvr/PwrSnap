@@ -30,6 +30,7 @@ import type {
   ShortcutPlatform
 } from "@pwrsnap/shared";
 import { bus } from "../command-bus";
+import { configureWindowSnapping } from "../capture/window-snapping-offer";
 import { activateForUserSurface } from "../process-split/activate-user-surface";
 import {
   relayRendererEventToPeer,
@@ -312,6 +313,18 @@ export function registerSettingsHandlers(): void {
 /** `settings:open` — opens/raises the Settings window, so it lives
  *  with the process that owns that window. */
 export function registerSettingsWindowHandlers(): void {
+  bus.register("settings:gnomePicker", async (req, ctx) => {
+    if (ctx.principal !== "ipc" || ctx.sourceWindowId === undefined ||
+        ctx.sourceWindowId !== findSettingsWindow()?.id) {
+      return err({ kind: "permission", code: "settings_window_required",
+        message: "Open Settings to configure the GNOME window picker." });
+    }
+    if (!["status", "install", "enable", "disable"].includes(req?.action)) {
+      return err({ kind: "validation", code: "invalid_picker_action",
+        message: "Unknown GNOME window picker action." });
+    }
+    return ok(await configureWindowSnapping(req.action));
+  });
   bus.register("settings:open", async (req, ctx) => {
     const validated = validateSettingsOpen(req);
     if (!validated.ok) return err(validated.error);

@@ -2443,3 +2443,11 @@ describe("DesktopSettingsService — the Draw tool family", () => {
     expect(JSON.parse(readFileSync(filePath, "utf8")).editor.toolBag.slots[8]).toEqual(future);
   });
 });
+
+test("the window snapping offer survives a restart and unrelated settings writes", async () => {
+  const svc = makeService();
+  expect((await svc.read()).recording.windowSnappingPrompted).toBe(false);
+  await svc.write({ recording: { windowSnappingPrompted: true } });
+  await svc.write({ recording: { includeMicrophone: true } });
+  expect((await makeService().read()).recording.windowSnappingPrompted).toBe(true);
+});

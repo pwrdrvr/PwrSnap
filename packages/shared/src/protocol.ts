@@ -3443,6 +3443,8 @@ export type Settings = {
      *  prompt — from the System Permissions page button OR the first
      *  capture attempt (see the main-side screen-permission gate). */
     screenCapturePrompted: boolean;
+    /** First-use offer only. Never grants consent to change GNOME extensions. */
+    windowSnappingPrompted?: boolean;
   };
   /** v2 editor user preferences — tool style defaults (sticky-mode
    *  memory), one-time coachmark flags, the tool bag,
@@ -4695,6 +4697,11 @@ export type CaptureEnrichmentSummary = {
  * Acknowledgement retires the sequence permanently for that document. */
 export type LayerHistoryReplayId = { owner: string; sequence: number };
 
+export type GnomePickerAction = "status" | "install" | "enable" | "disable";
+export type GnomePickerStatus =
+  | "hidden" | "unsupported" | "missing" | "pending-login" | "enabled-next-login" | "disabled"
+  | "ready" | "multiple-displays" | "unavailable" | "error";
+
 export type Commands = {
   // ---- capture ----
   /** Headless region capture. Agents call this; humans go through `capture:interactive`. */
@@ -5385,6 +5392,8 @@ export type Commands = {
   // ---- settings ----
   "settings:read": { req: Record<string, never>; res: Settings };
   "settings:write": { req: SettingsPatch; res: Settings };
+  /** Local Settings window only. This controls GNOME, not a persisted preference. */
+  "settings:gnomePicker": { req: { action: GnomePickerAction }; res: GnomePickerStatus };
   /** Runtime registration state for every persisted global hotkey. */
   "settings:hotkeyStatus": {
     req: Record<string, never>;

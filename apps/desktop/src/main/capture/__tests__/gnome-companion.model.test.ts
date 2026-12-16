@@ -58,6 +58,21 @@ test("selector order, logical translation and insets follow the visible workspac
   }));
 });
 
+test("an unmapped 0×0 Wayland surface never drops other snap targets", () => {
+  const { raw } = collect([false, false]);
+  const other = raw.windows[1];
+  const empty = { x: 0, y: 0, width: 0, height: 0 };
+  const unmapped = { ...raw.windows[0], bounds: empty, buffer: empty };
+  for (const bad of [{ ...other, bounds: empty }, { ...other, buffer: empty }]) {
+    expect(decodeGnomeScene({ ...raw, windows: [bad] }, display)).toBeNull();
+  }
+  for (const windows of [[other, unmapped], [unmapped, other]]) {
+    expect(decodeGnomeScene({ ...raw, windows }, display)).toEqual(
+      decodeGnomeScene({ ...raw, windows: [other] }, display)
+    );
+  }
+});
+
 test.each([128, 256, 512])("one stacking operation and one frame read per window at %i windows", n => {
   const { reads, sorts } = collect(Array(n).fill(false));
   expect({ reads, sorts }).toEqual({ reads: n, sorts: 1 });

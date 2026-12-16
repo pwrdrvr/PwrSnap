@@ -55,7 +55,8 @@ import {
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
 import { grabGnomeWindow } from "../capture/linux-screen-grab";
-import { gnomeWindowList, hasGnomeCompanion, sameGnomeTarget } from "../capture/gnome-companion";
+import { needsSnappingSetup, offerWindowSnapping, shouldOfferQuickSnapping, type SnappingRequest } from "../capture/window-snapping-offer";
+import { gnomeWayland, gnomeWindowList, hasGnomeCompanion, sameGnomeTarget } from "../capture/gnome-companion";
 import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
 import { confirmWaylandScreenshot, showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
 import {
@@ -311,8 +312,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         return err({ kind: "capture", code: "window_picker_requires_user",
           message: "Wayland window capture requires a local user selection." });
       }
-      if (screen.getAllDisplays().length !== 1 || !(await hasGnomeCompanion())) {
-        return captureWaylandWindow();
+      if (screen.getAllDisplays().length !== 1) return captureWaylandWindow();
+      if (!(await hasGnomeCompanion())) {
+        if (!gnomeWayland()) return captureWaylandWindow();
+        const routed = await routeWindowSnapping("window");
+        if (routed) return routed;
       }
     }
     const trace = new CaptureLatencyTrace(req.invocation, mode);
@@ -381,6 +385,15 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       principal: ctx.principal,
       invocationId: req.invocation.id
     });
+
+    if (mode === "auto" && ctx.principal === "ipc" && gnomeWayland() &&
+        shouldOfferQuickSnapping() && !isRecordingActive() && screen.getAllDisplays().length === 1) {
+      const routed = await routeWindowSnapping("quick");
+      if (routed) {
+        trace.finish("cancel", { reason: "window_snapping_setup" });
+        return routed;
+      }
+    }
 
     // Timed mode = "delay 5 s, then open the normal auto picker."
     // During the countdown the user is free to stage anything that
@@ -500,7 +513,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     if (linuxSessionType() === "wayland" && regionSelectorUnsupported(screen.getAllDisplays().length)) {
       return unsupportedLayout();
     }
-    const selection = await pickRegion({
+    const select = () => pickRegion({
       userInitiated: ctx.principal === "ipc",
       mode: selectorMode,
       keepPwrSnapChrome,
@@ -552,6 +565,25 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
           }
         : {})
     });
+    let attempt = await select();
+    // Enumeration can fail before the overlay appears. Retire that attempt
+    // before showing setup, then resume this capture at most once. A second
+    // empty stack goes through ordinary cleanup, never another prompt.
+    if (!attempt.ok && attempt.reason === "window_unavailable" &&
+        ctx.principal === "ipc" && gnomeWayland()) {
+      if (!(await finishSelectorCancellation(attempt))) {
+        trace.finish("cancel", { reason: attempt.reason });
+        return err({ kind: "capture", code: "cancelled", message: "Window selection superseded." });
+      }
+      const routed = await routeWindowSnapping("empty-stack");
+      if (routed) {
+        trace.finish("cancel", { reason: attempt.reason });
+        return routed;
+      }
+      if (regionSelectorUnsupported(screen.getAllDisplays().length)) return unsupportedLayout();
+      attempt = await select();
+    }
+    const selection = attempt;
     log.info("capture:interactive pickRegion returned", {
       mode,
       selectorMode,
@@ -576,7 +608,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         // The extension may have stopped between the probe and the
         // request. Only start the portal if we still own this failure.
         if (linuxSessionType() === "wayland") {
-          if (retired && ctx.principal === "ipc") return captureWaylandWindow();
+          if (retired && ctx.principal === "ipc" && !gnomeWayland()) return captureWaylandWindow();
           return err({ kind: "capture", code: "cancelled", message: "Window selection cancelled." });
         }
         const message = "No selectable windows were found. X11 window capture requires GJS, GTK 3 and Wnck 3 bindings and matching display scales. Use Quick Capture to select an area instead.";
@@ -2401,6 +2433,30 @@ async function withSystemPicker<T>(
   } finally {
     release();
   }
+}
+
+// A null result continues into PwrSnap's own selector. Release the lease
+// before selector admission and never overlap another interactive picker.
+async function routeWindowSnapping(
+  request: SnappingRequest
+): Promise<Result<InteractiveCaptureOutcome, PwrSnapError> | null> {
+  const route = await withSystemPicker(async () => {
+    // Reserve before asynchronous preflight. Otherwise a delayed socket
+    // reply can open a selector after a newer request was cancelled.
+    const settings = await readDesktopSettings().catch(() => null);
+    const alreadyPrompted = settings?.recording.windowSnappingPrompted === true;
+    if (request === "quick") {
+      const displays = screen.getAllDisplays();
+      if (!settings || displays.length !== 1 || !(await needsSnappingSetup(alreadyPrompted, displays[0]!.id))) {
+        return ok("selector" as const);
+      }
+    }
+    return ok(await offerWindowSnapping(request, alreadyPrompted));
+  });
+  if (!route.ok) return route;
+  if (route.value === "portal") return captureWaylandWindow();
+  if (route.value === "cancel") return err({ kind: "capture", code: "cancelled", message: "Capture cancelled." });
+  return null;
 }
 
 function captureWaylandWindow(): Promise<Result<InteractiveCaptureOutcome, PwrSnapError>> {

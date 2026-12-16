@@ -637,6 +637,7 @@ export function validateSettingsWrite(
       "imageCaptureCursor",
       "showRegionFrame",
       "showRecentCaptureSidebar",
+      "windowSnappingPrompted",
       "screenCapturePrompted"
     ] as const) {
       const v = recording[key];

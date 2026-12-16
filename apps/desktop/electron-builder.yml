@@ -418,6 +418,7 @@ publish:
 # identity into resources, which must never leak to another package.
 linux:
   executableName: pwrsnap
+  syncDesktopName: true
   icon: build/icons
   category: Graphics
   maintainer: PwrDrvr LLC <support@pwrdrvr.com>
@@ -425,7 +426,6 @@ linux:
   desktop:
     entry:
       Name: PwrSnap
-      StartupWMClass: PwrSnap
 
 deb:
   synopsis: Screen capture with a local-first library

@@ -81,6 +81,7 @@ import { installTransientWindowTeardown } from "./transient-window-teardown";
 import {
   applyWindowsChromiumStartupFeaturePolicy
 } from "./windows-chromium-startup-policy";
+import { applyLinuxGlobalShortcutStartup } from "./hotkeys/linux-global-shortcut-startup";
 import { applyDarwinKeychainStartupPolicy } from "./darwin-keychain-startup-policy";
 import {
   applyRememberedLinuxPasswordStore,
@@ -1658,6 +1659,7 @@ export function bootstrapApp(): void {
       log.info("E2E: using Chromium's mock keychain; the real login keychain is untouched");
     }
   }
+  applyLinuxGlobalShortcutStartup(app.commandLine);
   if (process.platform === "win32") {
     // Disable Chromium's native window occlusion calculation. The post-capture
     // float-over toast is shown (showInactive) WHILE the region selector covers

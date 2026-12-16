@@ -230,12 +230,27 @@ train's maintenance branch exists before preparing a prior-train patch.
    RELEASE_TAG=v<version> pnpm release:check
    ```
 
-5. Run normal repo gates unless the user explicitly narrows verification:
+5. Reuse the release branch's normal CI as the source gate. Inspect the latest
+   release-branch `CI` run (push, or a manual branch dispatch on a maintenance
+   branch) whose `headSha` equals the fetched release-branch SHA the metadata
+   commit sits on. Require `completed` and `success`, and confirm the
+   classifier and every selected job passed. A successful scoped run
+   qualifies. When product jobs all skip, verify that the classifier selected
+   a plan with no product changes. Retain the run URL, SHA and conclusion,
+   plus the successful `MCP native transport` run for that same SHA.
 
    ```bash
-   pnpm typecheck
-   pnpm test
+   gh run list --repo pwrdrvr/PwrSnap --branch <RELEASE_BRANCH> --workflow ci.yml \
+     --json databaseId,headSha,status,conclusion,url --limit 10
    ```
+
+   Wait for pending CI. Stop on failed, cancelled, missing or unexpectedly
+   skipped source checks; do not rerun them locally or bypass them. An older
+   green run or a PR run does not validate a newer source commit. Do not repeat
+   install, lint, typecheck, native builds, unit tests or production builds
+   locally merely to cut a release; the tag's release workflow runs its own
+   metadata check, typecheck, tests and packaging. Local diagnostic runs need a
+   separate reason or an explicit request.
 
 ## Commit, Land, And Tag
 
@@ -284,7 +299,20 @@ git switch <RELEASE_BRANCH>
 git pull --ff-only
 ```
 
-After the direct push or squash merge, rerun the metadata gate on
+Fetch immediately before pushing. If the remote advanced beyond the validated
+source SHA, integrate and review the new commits and require their exact-source
+CI (step 5) before landing. Never force-push.
+
+On `main`, the classifier gives a changelog and version-only push no product
+jobs, so the metadata push needs no CI wait. Do not dispatch a separate full CI
+run. The source CI from step 5 is the evidence for this checkpoint, including
+when that run was scoped. The tag starts the release workflow, which builds,
+tests and signs on its own.
+
+After the direct push or squash merge, fetch again. Verify that the landed
+commit is the intended checkpoint, that its direct parent is the CI-validated
+source, and that its diff changes only `CHANGELOG.md` and the
+`apps/desktop/package.json` version. Rerun the metadata gate on
 `RELEASE_BRANCH`, then create exactly one tag on the actual release-branch
 commit.
 

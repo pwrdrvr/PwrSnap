@@ -255,6 +255,16 @@ RELEASE_TAG=v<version> pnpm release:check
 git push origin v<version>
 ```
 
+The source gate is the release branch's normal `CI` run, plus `MCP native
+transport`, for the exact SHA under the metadata commit. Both must be complete
+and successful, and a successful scoped run qualifies. Do not repeat those
+checks locally, wait for CI on the metadata push, or dispatch a separate full
+run. On `main`, the classifier gives a changelog and version-only push no product
+jobs. Before tagging, verify that the landed commit's direct parent is that
+validated source and its diff changes only the changelog and desktop version.
+The tag's release workflow then runs its own metadata check, typecheck, tests,
+packaging and the guarded signing jobs.
+
 The macOS preparation, signing and preview jobs use standard GitHub-hosted
 `macos-26` Apple Silicon runners, with a fresh VM per job. Icon Composer needs
 the macOS 26 host frameworks and a stable installed Xcode with actool 26+;

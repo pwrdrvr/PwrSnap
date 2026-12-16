@@ -170,7 +170,7 @@ describe("HotkeysPage recorder ownership", () => {
     expect(picker.mock.calls).toEqual([["status"]]);
     expect(view.textContent).toContain("pointer");
     for (const [button, action, next] of [
-      ["Install and Enable", "install", "Sign out"],
+      ["Install Extension", "install", "Sign out"],
       ["Check Again", "status", "Enable Extension"],
       ["Enable Extension", "enable", "Disable Extension"],
       ["Disable Extension", "disable", "Enable Extension"]

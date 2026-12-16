@@ -10,8 +10,8 @@ const states: Record<Exclude<GnomePickerStatus, "hidden">, {
 }> = {
   missing: {
     label: "Snap to windows in Quick Capture and Capture Window",
-    detail: "Install and enable the extension for your account. You may need to sign out and back in. " + privacy,
-    action: "install", button: "Install and Enable"
+    detail: "Install the extension for your account. If asked, sign out and back in, then return here to enable it. " + privacy,
+    action: "install", button: "Install Extension"
   },
   "enabled-next-login": {
     label: "Installed · Sign out to finish",

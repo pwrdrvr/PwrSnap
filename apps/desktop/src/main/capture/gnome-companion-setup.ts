@@ -14,7 +14,7 @@ import { gnomeWayland, gnomeWindowList } from "./gnome-companion";
 
 const uuid = "pwrsnap@pwrdrvr.com";
 const run = promisify(execFile);
-let pending: Promise<GnomePickerStatus> | undefined;
+let pending: { action: GnomePickerAction; result: Promise<GnomePickerStatus> } | undefined;
 
 async function extensions(...args: string[]): Promise<string[]> {
   const { stdout } = await run("/usr/bin/gnome-extensions", args, { timeout: 5000, maxBuffer: 32768 });
@@ -33,7 +33,7 @@ async function install(): Promise<void> {
   }
 }
 
-async function inspect(freshInstall = false): Promise<GnomePickerStatus> {
+async function inspect(): Promise<GnomePickerStatus> {
   if (!(await extensions("list")).includes(uuid)) {
     // GNOME 50 may not discover a locally installed zip until the next
     // login. A second install would fail and must never overwrite it.
@@ -45,7 +45,7 @@ async function inspect(freshInstall = false): Promise<GnomePickerStatus> {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
       throw error;
     }
-    const login = await run("/usr/bin/gjs", ["-c", loginScript, freshInstall ? "activate" : "status"],
+    const login = await run("/usr/bin/gjs", ["-c", loginScript],
       { timeout: 3000, maxBuffer: 32768 }).catch(() => null);
     return login?.stdout.trim() === "enabled" ? "enabled-next-login" : "pending-login";
   }
@@ -68,7 +68,7 @@ async function configure(action: GnomePickerAction): Promise<GnomePickerStatus> 
   const state = await inspect();
   if (action === "install" && state === "missing") {
     await install();
-    const installed = await inspect(true);
+    const installed = await inspect();
     if (installed === "missing") return "error";
     if (installed !== "disabled") return installed;
     // Some Shell versions discover a local install immediately.
@@ -85,12 +85,18 @@ async function configure(action: GnomePickerAction): Promise<GnomePickerStatus> 
   return result === state || (action === "install" && result === "disabled") ? "error" : result;
 }
 
-// A reopened Settings page joins the running operation. Never replay a
-// click against a different state or apply a second action implicitly.
+// Join the tail for a status read or a duplicate click. A different
+// mutation must recheck the installed state after all earlier work finishes.
 export function setupGnomeCompanion(action: GnomePickerAction): Promise<GnomePickerStatus> {
-  pending ??= configure(action).catch((): GnomePickerStatus => {
-    getMainLogger("pwrsnap:gnome-picker").warn("GNOME picker setup failed", { action });
-    return "error";
-  }).finally(() => { pending = undefined; });
-  return pending;
+  const previous = pending;
+  if (previous && (action === "status" || action === previous.action)) return previous.result;
+  const result = (previous ? previous.result.then(() => configure(action)) : configure(action))
+    .catch((): GnomePickerStatus => {
+      getMainLogger("pwrsnap:gnome-picker").warn("GNOME picker setup failed", { action });
+      return "error";
+    }).finally(() => {
+      if (pending?.result === result) pending = undefined;
+    });
+  pending = { action, result };
+  return result;
 }

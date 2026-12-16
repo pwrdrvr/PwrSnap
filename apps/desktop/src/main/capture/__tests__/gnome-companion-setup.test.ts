@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   installed: false,
   discovered: false,
   enabled: false,
-  queueAllowed: true,
   scene: true,
   failure: "",
   displays: [{ id: 3 }]
@@ -37,10 +36,7 @@ vi.mock("node:child_process", async () => {
   const run = async (path: string, args: string[]) => {
     if (path === "/usr/bin/gdbus") return mocks.shellVersion(args);
     if (path === "/usr/bin/gjs") {
-      if (args[2] === "activate" && mocks.queueAllowed) {
-        mocks.commands.push("queue");
-        mocks.enabled = true;
-      }
+      if (args.length !== 2 || args[0] !== "-c") throw new Error("expected a read-only probe");
       return { stdout: mocks.enabled ? "enabled\n" : "disabled\n" };
     }
     const command = args[0]!;
@@ -66,7 +62,7 @@ function reset() {
   mocks.shellVersion.mockResolvedValue({ stdout: "(<'50.1'>,)\n" });
   mocks.commands.length = 0;
   mocks.files.clear();
-  Object.assign(mocks, { installed: false, discovered: false, enabled: false, queueAllowed: true, scene: true,
+  Object.assign(mocks, { installed: false, discovered: false, enabled: false, scene: true,
     failure: "", displays: [{ id: 3 }] });
 }
 beforeEach(reset);
@@ -92,10 +88,10 @@ async function replay(steps: readonly (typeof operations)[number][]) {
   for (const step of steps) {
     if (step === "login") {
       mocks.discovered = mocks.installed;
-      if (state === "enabled-next-login") state = "ready";
+      if (state === "pending-login") state = "disabled";
     } else if (step === "install" && state === "missing") {
-      state = "enabled-next-login";
-      writes.push("pack", "install", "queue");
+      state = "pending-login";
+      writes.push("pack", "install");
     } else if (step === "enable" && state === "disabled") {
       state = "ready";
       writes.push("enable");
@@ -110,7 +106,7 @@ async function replay(steps: readonly (typeof operations)[number][]) {
   }
 }
 
-test("install, retry before login, then start without a second setup action", async () => {
+test("install and retry before login, then enable by UUID when discovered", async () => {
   await replay(["install", "install", "enable", "login", "enable", "disable"]);
   expect([...mocks.files.values()].some(v => v.includes("export default class PwrSnapExtension"))).toBe(true);
   expect([...mocks.files.values()].some(v => v.includes("pwrsnap@pwrdrvr.com"))).toBe(true);
@@ -148,11 +144,45 @@ test("multiple displays explain fallback without losing the option to disable", 
   expect(mocks.commands).toEqual(["disable"]);
 });
 
-test("a blocked login preference leaves manual activation available without reinstalling", async () => {
-  mocks.queueAllowed = false;
-  expect(await setupGnomeCompanion("install")).toBe("pending-login");
-  expect(await setupGnomeCompanion("install")).toBe("pending-login");
+test("an existing login preference is reported without changing it", async () => {
+  mocks.installed = mocks.enabled = true;
+  expect(await setupGnomeCompanion("status")).toBe("enabled-next-login");
+  expect(mocks.commands).toEqual([]);
+});
+
+test("status, enable, repeated enable, disable and status observe the queued order", async () => {
   mocks.discovered = true;
-  expect(await setupGnomeCompanion("enable")).toBe("ready");
-  expect(mocks.commands).toEqual(["pack", "install", "enable"]);
+  const actions = ["status", "enable", "enable", "disable", "status"] as const;
+  const results = await Promise.all(actions.map(setupGnomeCompanion));
+  expect(results).toEqual(["disabled", "ready", "ready", "disabled", "disabled"]);
+  expect(mocks.commands).toEqual(["enable", "disable"]);
+  expect(mocks.shellVersion).toHaveBeenCalledTimes(3);
+});
+
+test("a status probe cannot swallow an explicit install", async () => {
+  const results = await Promise.all([setupGnomeCompanion("status"), setupGnomeCompanion("install")]);
+  expect(results).toEqual(["missing", "pending-login"]);
+  expect(mocks.commands).toEqual(["pack", "install"]);
+});
+
+test("concurrent mutations apply in order and duplicate requests share work", async () => {
+  await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom("enable", "disable", "status"), {
+    minLength: 1, maxLength: 12
+  }), async actions => {
+    reset();
+    mocks.discovered = true;
+    const expected: string[] = [];
+    let enabled = false;
+    const results = ["status", ...actions].map(action => {
+      if (action !== "status" && enabled !== (action === "enable")) {
+        expected.push(action);
+        enabled = !enabled;
+      }
+      return enabled ? "ready" : "disabled";
+    });
+    const actual = await Promise.all([setupGnomeCompanion("status"), ...actions.map(setupGnomeCompanion)]);
+    expect(mocks.commands).toEqual(expected);
+    expect(actual).toEqual(results);
+    expect(mocks.enabled).toBe(enabled);
+  }));
 });

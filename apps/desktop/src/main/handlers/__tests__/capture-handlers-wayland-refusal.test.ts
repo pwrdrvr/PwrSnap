@@ -211,6 +211,7 @@ vi.mock("../../render/coordinator", () => ({
 }));
 vi.mock("../../render/file-alias", () => ({ prepareRenderedFileAlias: async () => "" }));
 
+const { resetSnappingOfferForTests } = await import("../../capture/window-snapping-offer");
 const { bus } = await import("../../command-bus");
 const { registerCaptureHandlers } = await import("../capture-handlers");
 
@@ -419,6 +420,7 @@ test.each(["ipc", "rpc"] as const)("X11 window enumeration failure explains the 
 describe("single-display GNOME window snapping", () => {
   beforeEach(() => {
     setSession("linux", { XDG_SESSION_TYPE: "wayland" });
+    resetSnappingOfferForTests();
     mocks.gnome = true;
     mocks.getAllDisplays.mockReturnValue([{ id: 1 }]);
     mocks.setup.mockResolvedValue("missing");
@@ -439,6 +441,55 @@ describe("single-display GNOME window snapping", () => {
     bus.unregister("settings:write");
   });
 
+  test.each(["cancelled", "window_unavailable"])("recovery resumes once even if the retry returns %s", async reason => {
+    mocks.companion.mockResolvedValue(true);
+    mocks.pickRegion.mockResolvedValueOnce({ ok: false, reason: "window_unavailable" })
+      .mockResolvedValue({ ok: false, reason });
+    mocks.setup.mockResolvedValueOnce("disabled").mockResolvedValue("ready");
+    mocks.warning.mockResolvedValue({ response: 2 });
+    await interactive("window");
+    expect(mocks.pickRegion.mock.calls.map(([args]) => args.mode)).toEqual(["window", "window"]);
+    expect(mocks.setup.mock.calls).toEqual([["status"], ["enable"]]);
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+  });
+
+  test("a failed settings Result cannot repeat an offer or block explicit setup", async () => {
+    bus.unregister("settings:write");
+    bus.register("settings:write", async () => ({
+      ok: false, error: { kind: "settings", code: "read_only", message: "read only" }
+    }));
+    mocks.warning.mockResolvedValue({ response: 1 });
+    await interactive();
+    await interactive();
+    expect(mocks.pickRegion).toHaveBeenCalledTimes(2);
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    mocks.warning.mockResolvedValue({ response: 0 });
+    await interactive("window");
+    expect(mocks.warning).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(["unsupported", "error", "unavailable"])("bounds %s checks across capture bursts", async state => {
+    mocks.setup.mockResolvedValue(state);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const counts = [];
+      for (let i = 1; i <= 16; i++) {
+        await interactive();
+        if ([4, 8, 16].includes(i)) counts.push(mocks.setup.mock.calls.length);
+      }
+      expect(mocks.pickRegion).toHaveBeenCalledTimes(16);
+      expect(counts).toEqual([1, 1, 1]);
+      for (let i = 0; i < 3; i++) {
+        vi.setSystemTime(Date.now() + 120_000);
+        await interactive();
+      }
+      expect(mocks.setup).toHaveBeenCalledTimes(state === "unsupported" ? 1 : 2);
+      expect(mocks.warning).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("skip once keeps Quick Capture usable without ever opening a list", async () => {
     mocks.warning.mockResolvedValue({ response: 1 });
     await interactive();
@@ -451,7 +502,7 @@ describe("single-display GNOME window snapping", () => {
   });
 
   test.each(["auto", "window"] as const)("install from %s explains the pending login", async mode => {
-    mocks.setup.mockResolvedValueOnce("missing").mockResolvedValue("enabled-next-login");
+    mocks.setup.mockResolvedValueOnce("missing").mockResolvedValue("pending-login");
     mocks.warning.mockResolvedValueOnce({ response: 2 }).mockResolvedValue({ response: 0 });
     await interactive(mode);
     expect(mocks.setup.mock.calls).toEqual([["status"], ["install"]]);

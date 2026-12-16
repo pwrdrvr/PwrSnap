@@ -39,13 +39,13 @@ On **GNOME Shell 50 with Wayland and one display**, the first **Quick
 Capture** offers to install the extension that lets you hover over a window
 and click to select it. **Capture Window** offers the same setup if needed.
 
-1. Choose **Install and Enable**. PwrSnap installs the bundled extension for
+1. Choose **Install Extension**. PwrSnap installs the bundled extension for
    your account. If you choose **Continue Without It**, you can keep dragging
    to select areas. Quick Capture remembers your choice.
-2. If asked, sign out of GNOME and back in. PwrSnap requests activation
-   at the next login. Restarting PwrSnap alone cannot refresh GNOME Shell.
-3. If GNOME could not enable the extension automatically, choose **Capture
-   Window → Enable Extension** after signing in. While snapping is unavailable,
+2. If asked, sign out of GNOME and back in so GNOME Shell can discover
+   the extension. Restarting PwrSnap alone cannot refresh GNOME Shell.
+3. Choose **Capture Window → Enable Extension** when prompted. PwrSnap
+   asks GNOME to enable only its extension. While snapping is unavailable,
    **Use System Window List** opens the desktop's list of windows.
 
 Check the status, retry setup or disable the extension in **Settings →

@@ -7,42 +7,41 @@ const script = new Script(loginScript);
 const uuid = "pwrsnap@pwrdrvr.com";
 
 // Execute the shipped GJS helper with a stand-in for the GNOME preferences
-// service. The only permissible write appends this UUID to an unchanged list.
+// service. A writer can always commit after the last read and before a write.
 test("login activation preserves every other extension and honors restrictions", () => {
   fc.assert(fc.property(fc.record({
     others: fc.array(fc.string(), { maxLength: 12 }),
-    existing: fc.boolean(), activate: fc.boolean(), writable: fc.boolean(),
-    globalOff: fc.boolean(), disabled: fc.boolean(), concurrentEdit: fc.boolean()
-  }), ({ others, existing, activate, writable, globalOff, disabled, concurrentEdit }) => {
+    existing: fc.boolean(),
+    globalOff: fc.boolean(), disabled: fc.boolean()
+  }), ({ others, existing, globalOff, disabled }) => {
     const before = existing ? [uuid, ...others] : others;
-    let enabled = [...before];
-    let reads = 0;
-    const writes: string[][] = [];
+    const edited = [...before, "other@example.org"];
+    let enabled = before;
+    let lastCommitted = before;
     class Settings {
       static sync() {}
       get_boolean() { return globalOff; }
-      is_writable() { return writable; }
+      is_writable() { return true; }
       get_strv(key: string) {
         if (key === "disabled-extensions") return disabled ? [uuid] : [];
         expect(key).toBe("enabled-extensions");
-        if (++reads === 2 && concurrentEdit) enabled = [...enabled, "other@example.org"];
         return [...enabled];
       }
       set_strv(key: string, next: string[]) {
         expect(key).toBe("enabled-extensions");
-        writes.push([...next]);
+        // The other app commits after the last read, just before set_strv.
+        lastCommitted = edited;
         enabled = [...next];
         return true;
       }
     }
     let outcome = "";
     script.runInNewContext({
-      imports: { gi: { Gio: { Settings } } }, ARGV: [activate ? "activate" : "status"],
+      imports: { gi: { Gio: { Settings } } }, ARGV: ["activate"],
       print: (message: string) => { outcome = message; }
     });
     const allowed = !globalOff && !disabled;
-    const append = allowed && activate && writable && !before.includes(uuid) && !concurrentEdit;
-    expect(writes).toEqual(append ? [[...before, uuid]] : []);
-    expect(outcome).toBe(allowed && enabled.includes(uuid) ? "enabled" : "disabled");
+    expect(enabled).toEqual(lastCommitted);
+    expect(outcome).toBe(allowed && before.includes(uuid) ? "enabled" : "disabled");
   }));
 });

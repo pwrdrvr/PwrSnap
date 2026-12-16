@@ -55,7 +55,7 @@ import {
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
 import { grabGnomeWindow } from "../capture/linux-screen-grab";
-import { offerWindowSnapping, type SnappingRequest } from "../capture/window-snapping-offer";
+import { offerWindowSnapping, shouldOfferQuickSnapping, type SnappingRequest } from "../capture/window-snapping-offer";
 import { gnomeWayland, gnomeWindowList, hasGnomeCompanion, sameGnomeTarget } from "../capture/gnome-companion";
 import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
 import { confirmWaylandScreenshot, showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
@@ -386,7 +386,8 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
       invocationId: req.invocation.id
     });
 
-    if (mode === "auto" && ctx.principal === "ipc" && gnomeWayland() && !isRecordingActive()) {
+    if (mode === "auto" && ctx.principal === "ipc" && gnomeWayland() &&
+        shouldOfferQuickSnapping() && !isRecordingActive()) {
       const settings = await readDesktopSettings().catch(() => null);
       if (settings && !settings.recording.windowSnappingPrompted &&
           screen.getAllDisplays().length === 1 && !(await hasGnomeCompanion())) {
@@ -516,7 +517,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     if (linuxSessionType() === "wayland" && regionSelectorUnsupported(screen.getAllDisplays().length)) {
       return unsupportedLayout();
     }
-    const selection = await pickRegion({
+    const select = () => pickRegion({
       userInitiated: ctx.principal === "ipc",
       mode: selectorMode,
       keepPwrSnapChrome,
@@ -568,6 +569,25 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
           }
         : {})
     });
+    let attempt = await select();
+    // Enumeration can fail before the overlay appears. Retire that attempt
+    // before showing setup, then resume this capture at most once. A second
+    // empty stack goes through ordinary cleanup, never another prompt.
+    if (!attempt.ok && attempt.reason === "window_unavailable" &&
+        ctx.principal === "ipc" && gnomeWayland()) {
+      if (!(await finishSelectorCancellation(attempt))) {
+        trace.finish("cancel", { reason: attempt.reason });
+        return err({ kind: "capture", code: "cancelled", message: "Window selection superseded." });
+      }
+      const routed = await routeWindowSnapping("empty-stack");
+      if (routed) {
+        trace.finish("cancel", { reason: attempt.reason });
+        return routed;
+      }
+      if (regionSelectorUnsupported(screen.getAllDisplays().length)) return unsupportedLayout();
+      attempt = await select();
+    }
+    const selection = attempt;
     log.info("capture:interactive pickRegion returned", {
       mode,
       selectorMode,
@@ -592,11 +612,7 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
         // The extension may have stopped between the probe and the
         // request. Only start the portal if we still own this failure.
         if (linuxSessionType() === "wayland") {
-          if (retired && ctx.principal === "ipc") {
-            if (!gnomeWayland()) return captureWaylandWindow();
-            const routed = await routeWindowSnapping("empty-stack");
-            if (routed) return routed;
-          }
+          if (retired && ctx.principal === "ipc" && !gnomeWayland()) return captureWaylandWindow();
           return err({ kind: "capture", code: "cancelled", message: "Window selection cancelled." });
         }
         const message = "No selectable windows were found. X11 window capture requires GJS, GTK 3 and Wnck 3 bindings and matching display scales. Use Quick Capture to select an area instead.";

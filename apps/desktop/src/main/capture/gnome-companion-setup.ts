@@ -39,11 +39,18 @@ async function inspect(): Promise<GnomePickerStatus> {
     // login. A second install would fail and must never overwrite it.
     const home = process.env.XDG_DATA_HOME;
     const root = home && isAbsolute(home) ? home : join(homedir(), ".local", "share");
+    const dir = join(root, "gnome-shell", "extensions", uuid);
     try {
-      await lstat(join(root, "gnome-shell", "extensions", uuid));
+      if (!(await lstat(dir)).isDirectory()) return "error";
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
       throw error;
+    }
+    // A failed extraction may leave a directory behind. Neither another
+    // login nor another install over the existing files can repair that.
+    for (const name of ["metadata.json", "extension.js"]) {
+      const file = await lstat(join(dir, name));
+      if (!file.isFile() || file.size === 0) return "error";
     }
     const login = await run("/usr/bin/gjs", ["-c", loginScript],
       { timeout: 3000, maxBuffer: 32768 }).catch(() => null);

@@ -255,7 +255,9 @@ LIST, and the only authoritative key — `display_id` — is documented as
 - **GNOME Window Picker is optional.** On single-display Wayland, local
   interactive captures can request a single front-to-back layout from the
   [companion](../../apps/desktop/gnome-shell/extension.js). On supported
-  desktops, offer setup in Quick Capture once. Capture Window may retry
+  desktops, offer setup in Quick Capture once. After an accepted install
+  that needs a new login, offer Enable once when GNOME discovers it.
+  Respect a dismissal across restarts. Capture Window may retry
   setup and must offer a choice before opening the system list. Never
   install or enable on a probe. Keep hit-testing
   local to the renderer. Clear the previous show's list before allowing

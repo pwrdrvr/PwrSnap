@@ -44,7 +44,8 @@ and click to select it. **Capture Window** offers the same setup if needed.
    to select areas. Quick Capture remembers your choice.
 2. If asked, sign out of GNOME and back in so GNOME Shell can discover
    the extension. Restarting PwrSnap alone cannot refresh GNOME Shell.
-3. Choose **Capture Window → Enable Extension** when prompted. PwrSnap
+3. Start **Quick Capture** or **Capture Window** and choose **Enable
+   Extension** when prompted. PwrSnap
    asks GNOME to enable only its extension. While snapping is unavailable,
    **Use System Window List** opens the desktop's list of windows.
 

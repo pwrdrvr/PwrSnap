@@ -31,6 +31,8 @@
 // matches what is imported, so a missing mock fails silently by resolving
 // the real module.
 
+import fc from "fast-check";
+import { validateSettingsWrite } from "../settings-validators";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createCaptureInvocation, type QuickCaptureAction } from "@pwrsnap/shared";
 
@@ -418,6 +420,7 @@ test.each(["ipc", "rpc"] as const)("X11 window enumeration failure explains the 
 });
 
 describe("single-display GNOME window snapping", () => {
+  let persisted: Record<string, unknown>;
   beforeEach(() => {
     setSession("linux", { XDG_SESSION_TYPE: "wayland" });
     resetSnappingOfferForTests();
@@ -427,18 +430,94 @@ describe("single-display GNOME window snapping", () => {
     mocks.pickRegion.mockResolvedValue({ ok: false, reason: "cancelled" });
     mocks.pickWaylandScreenshot.mockResolvedValue(null);
     mocks.warning.mockResolvedValue({ response: 0 });
-    let prompted = false;
+    persisted = {};
     mocks.readDesktopSettings.mockImplementation(async () => ({
-      recording: { ...settingsWith("snap").recording, windowSnappingPrompted: prompted }
+      recording: { ...settingsWith("snap").recording, ...persisted }
     }));
     bus.register("settings:write", async patch => {
-      prompted = patch.recording?.windowSnappingPrompted === true;
+      const checked = validateSettingsWrite(patch);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      persisted = { ...persisted, ...checked.value.recording };
       return { ok: true, value: await mocks.readDesktopSettings() };
     });
   });
   afterEach(() => {
     mocks.gnome = false;
     bus.unregister("settings:write");
+  });
+
+  async function quick() {
+    const result = interactive();
+    await vi.runAllTimersAsync();
+    await result;
+  }
+
+  async function replayLogin(acceptInstall: boolean, restarts: boolean[]) {
+    resetSnappingOfferForTests();
+    persisted = {};
+    mocks.setup.mockClear().mockResolvedValueOnce("missing").mockResolvedValue("pending-login");
+    mocks.warning.mockClear().mockResolvedValueOnce({ response: acceptInstall ? 2 : 0 })
+      .mockResolvedValue({ response: 0 });
+    await quick();
+    const shown = mocks.warning.mock.calls.length;
+    let discovered = false;
+    for (const login of restarts) {
+      // Restarting PwrSnap keeps the same Shell. Signing in discovers the
+      // local install but does not grant permission to enable it.
+      resetSnappingOfferForTests();
+      discovered ||= login && acceptInstall;
+      mocks.setup.mockResolvedValue(!acceptInstall ? "missing" : discovered ? "disabled" : "pending-login");
+      await quick();
+      expect(mocks.warning.mock.calls.length - shown).toBe(discovered ? 1 : 0);
+      if (discovered) expect(mocks.warning.mock.calls.at(-1)![0].buttons).toContain("Enable Extension");
+      expect(mocks.setup.mock.calls.filter(([action]) => action !== "status"))
+        .toEqual(acceptInstall ? [["install"]] : []);
+    }
+  }
+
+  test("install → new login → Quick Capture offers enable once, without silently enabling", async () => {
+    vi.useFakeTimers();
+    try {
+      await replayLogin(true, [true, true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("only a completed login resumes setup, and a declined offer stays dismissed", async () => {
+    vi.useFakeTimers();
+    try {
+      await fc.assert(fc.asyncProperty(fc.boolean(), fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }),
+        replayLogin), { numRuns: 100 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([true, false])("only an explicit install supersedes an earlier skip (install = %s)", async install => {
+    persisted = { windowSnappingPrompted: true };
+    mocks.setup.mockResolvedValueOnce(install ? "missing" : "pending-login").mockResolvedValue("pending-login");
+    mocks.warning.mockResolvedValueOnce({ response: install ? 2 : 0 });
+    await interactive("window");
+    resetSnappingOfferForTests();
+    mocks.setup.mockResolvedValue("disabled");
+    mocks.warning.mockClear();
+    await interactive();
+    expect(mocks.warning).toHaveBeenCalledTimes(install ? 1 : 0);
+  });
+
+  test.each([8, 16, 32])("an active companion needs only one setup check across %i captures", async count => {
+    mocks.companion.mockResolvedValue(true);
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < count; i++) await quick();
+      expect(mocks.pickRegion).toHaveBeenCalledTimes(count);
+      expect(mocks.setup).not.toHaveBeenCalled();
+      expect([mocks.companion.mock.calls.length, mocks.readDesktopSettings.mock.calls.length])
+        .toEqual([1, count + 1]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test.each(["cancelled", "window_unavailable"])("recovery resumes once even if the retry returns %s", async reason => {

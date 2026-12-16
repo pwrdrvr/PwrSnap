@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   files: new Map<string, string>(),
   cleanup: vi.fn(),
   installed: false,
+  missingFile: "",
   discovered: false,
   enabled: false,
   scene: true,
@@ -23,9 +24,12 @@ vi.mock("../gnome-companion", () => ({
   gnomeWindowList: async () => mocks.scene && mocks.enabled ? { windows: [] } : null
 }));
 vi.mock("node:fs/promises", () => ({
-  lstat: async () => {
-    if (!mocks.installed) throw Object.assign(new Error("absent"), { code: "ENOENT" });
-    return {};
+  lstat: async (path: string) => {
+    if (!mocks.installed || (mocks.missingFile && path.endsWith(mocks.missingFile))) {
+      throw Object.assign(new Error("absent"), { code: "ENOENT" });
+    }
+    const directory = path.endsWith("pwrsnap@pwrdrvr.com");
+    return { isDirectory: () => directory, isFile: () => !directory, size: 123 };
   },
   mkdtemp: async () => "temp",
   writeFile: async (name: string, code: string) => mocks.files.set(name, code),
@@ -62,6 +66,7 @@ function reset() {
   mocks.shellVersion.mockResolvedValue({ stdout: "(<'50.1'>,)\n" });
   mocks.commands.length = 0;
   mocks.files.clear();
+  mocks.missingFile = "";
   Object.assign(mocks, { installed: false, discovered: false, enabled: false, scene: true,
     failure: "", displays: [{ id: 3 }] });
 }
@@ -185,4 +190,13 @@ test("concurrent mutations apply in order and duplicate requests share work", as
     expect(actual).toEqual(results);
     expect(mocks.enabled).toBe(enabled);
   }));
+});
+
+test.each(["metadata.json", "extension.js"])("a partial install missing %s cannot be fixed by signing out", async file => {
+  mocks.installed = true;
+  mocks.missingFile = file;
+  for (const action of ["status", "install", "enable"] as const) {
+    expect(await setupGnomeCompanion(action)).toBe("error");
+    expect(mocks.commands).toEqual([]);
+  }
 });

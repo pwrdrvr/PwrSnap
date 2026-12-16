@@ -55,7 +55,7 @@ import {
   WAYLAND_SELECTOR_MESSAGE
 } from "../capture/linux-session";
 import { grabGnomeWindow } from "../capture/linux-screen-grab";
-import { offerWindowSnapping, shouldOfferQuickSnapping, type SnappingRequest } from "../capture/window-snapping-offer";
+import { needsSnappingSetup, offerWindowSnapping, shouldOfferQuickSnapping, type SnappingRequest } from "../capture/window-snapping-offer";
 import { gnomeWayland, gnomeWindowList, hasGnomeCompanion, sameGnomeTarget } from "../capture/gnome-companion";
 import { pickWaylandScreenshot } from "../capture/wayland-screenshot";
 import { confirmWaylandScreenshot, showWaylandRefusalNotice } from "../capture/wayland-refusal-notice";
@@ -389,8 +389,8 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     if (mode === "auto" && ctx.principal === "ipc" && gnomeWayland() &&
         shouldOfferQuickSnapping() && !isRecordingActive()) {
       const settings = await readDesktopSettings().catch(() => null);
-      if (settings && !settings.recording.windowSnappingPrompted &&
-          screen.getAllDisplays().length === 1 && !(await hasGnomeCompanion())) {
+      if (settings && screen.getAllDisplays().length === 1 &&
+          await needsSnappingSetup(settings.recording.windowSnappingPrompted === true)) {
         const routed = await routeWindowSnapping("quick");
         if (routed) {
           trace.finish("cancel", { reason: "window_snapping_setup" });

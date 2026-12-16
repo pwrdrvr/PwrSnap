@@ -7,7 +7,7 @@ import client from "../wayland-shortcut-portal.gjs?raw";
 // Run the shipped helper against a portal on a private D-Bus session.
 const portal = `
 const { Gio, GLib } = imports.gi;
-const [client, test] = ARGV;
+const [client, test, burstSize] = ARGV;
 const bus = Gio.DBus.session;
 const loop = GLib.MainLoop.new(null, false);
 const name = "org.freedesktop.portal.Desktop";
@@ -52,7 +52,20 @@ const owner = Gio.bus_own_name_on_connection(bus, name, 0, () => {
       }
       print(line);
       received++;
-      if (received === 1) {
+      if (test === "status burst") {
+        const [event, payload] = JSON.parse(line);
+        if (received === 1) {
+          function report(pairs) {
+            bus.emit_signal(null, root, shortcuts, "ShortcutsChanged", variant("(oa(sa{sv}))", [session, pairs]));
+          }
+          for (let i = 0; i < Number(burstSize); i++) report([[id, {}], ["unrequested-" + i, {}]]);
+          const remapped = [[id, { trigger_description: variant("s", "Ctrl+J") }]];
+          for (let i = 0; i < Number(burstSize); i++) report(remapped);
+          bus.emit_signal(null, root, shortcuts, "Activated", variant("(osta{sv})", [session, id, 0, {}]));
+        } else if (event === "activate" && payload === id) {
+          child.get_stdin_pipe().close(null);
+        }
+      } else if (received === 1) {
         bus.emit_signal(null, root, shortcuts, "Activated", variant("(osta{sv})", [session, id, 0, {}]));
       } else if (received === 2) {
         if (test === "owner loss") Gio.bus_unown_name(owner);
@@ -83,6 +96,19 @@ it.runIf(supported).each(["trigger text", "owner loss"])("handles portal %s on t
   ], { timeout: 5000 });
   expect(stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
     ["bound", [["quickCapture:CTRL+c", null]]],
+    ["activate", "quickCapture:CTRL+c"]
+  ]);
+});
+
+it.runIf(supported).each([64, 128, 256])("publishes only changed requested bindings across two bursts of %i portal reports", async (size) => {
+  const { stdout } = await promisify(execFile)("/usr/bin/dbus-run-session", [
+    "--", "/usr/bin/gjs", "-c", portal, client, "status burst", String(size)
+  ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
+  const messages = stdout.trim().split("\n").map((line) => JSON.parse(line));
+  expect(messages.filter(([event]) => event === "bound")).toHaveLength(2);
+  expect(messages).toEqual([
+    ["bound", [["quickCapture:CTRL+c", null]]],
+    ["bound", [["quickCapture:CTRL+c", "Ctrl+J"]]],
     ["activate", "quickCapture:CTRL+c"]
   ]);
 });

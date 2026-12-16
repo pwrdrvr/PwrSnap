@@ -91,11 +91,19 @@ try {
   bus.signal_subscribe(desktop, sessionInterface, "Closed", session, null,
     Gio.DBusSignalFlags.NONE, () => loop.quit());
 
+  const requested = new Set(shortcuts.map(([id]) => id));
   const triggers = new Map();
   let confirmed = false;
-  function report(pairs) {
-    for (const [id, props] of pairs) triggers.set(id, props.trigger_description?.deepUnpack() || null);
-    emit("bound", [...triggers]);
+  function report(pairs, initial = false) {
+    let changed = initial;
+    for (const [id, props] of pairs) {
+      if (!requested.has(id)) continue;
+      const trigger = props.trigger_description?.deepUnpack() || null;
+      if (triggers.get(id) === trigger) continue;
+      triggers.set(id, trigger);
+      changed = true;
+    }
+    if (changed) emit("bound", [...triggers]);
   }
 
   bus.signal_subscribe(desktop, shortcutsInterface, "Activated", path, null,
@@ -110,7 +118,7 @@ try {
     });
   const result = requestResult("BindShortcuts", "(oa(sa{sv})sa{sv})", [session, shortcuts, ""]);
   confirmed = true;
-  report(result.shortcuts.deepUnpack());
+  report(result.shortcuts.deepUnpack(), true);
   loop.run();
 } catch (error) {
   if (!stopping) emit(cancelled ? "cancelled" : "rejected");

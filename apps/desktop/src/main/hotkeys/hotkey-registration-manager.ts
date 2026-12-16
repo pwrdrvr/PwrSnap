@@ -636,9 +636,17 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
       ? this.active.has(kind)
       : this.portalStatuses.get(kind)?.state === "active";
     if (persisted === "" || bound) return this.statusSnapshot();
-    // A Retry cannot acquire a native accelerator while the DOM recorder
-    // owns keyboard input. Lease end will retry every desired binding.
-    if (this.suspended) return this.statusSnapshot();
+    // The DOM recorder owns input until its lease ends. Queue an explicit
+    // Wayland retry for restoration, including rows omitted from the lease.
+    if (this.suspended) {
+      const state = this.portalStatuses.get(kind)?.state;
+      if (state === "rejected" || state === "cancelled") {
+        this.portalStatuses.delete(kind);
+        this.restoreAfterSuspension.add(kind);
+        this.onPortalStatusChanged?.();
+      }
+      return this.statusSnapshot();
+    }
 
     let accelerator: string;
     try {

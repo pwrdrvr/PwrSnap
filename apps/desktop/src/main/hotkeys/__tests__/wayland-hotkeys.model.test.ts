@@ -33,6 +33,21 @@ function harness(closed?: Promise<void>) {
 
 const approval = new Map([["quickCapture", "Shift+Ctrl+C"]]);
 
+it.each(["cancelled", "rejected"] as const)("queues a retry of a %s Wayland shortcut until the recorder releases it", (outcome) => {
+  const { manager, requests } = harness();
+  requests[0]![2](outcome);
+  manager.suspendNative();
+  manager.retry("quickCapture");
+  manager.retry("quickCapture");
+  expect(requests).toHaveLength(1);
+  expect(manager.statusSnapshot().quickCapture.state).toBe("suspended");
+  manager.restoreNative();
+  expect(requests).toHaveLength(2);
+  expect(manager.statusSnapshot().quickCapture.state).toBe("submitted");
+  requests[1]![2](approval);
+  expect(manager.statusSnapshot().quickCapture.state).toBe("active");
+});
+
 it.each(["cancelled", "rejected"] as const)(
   "can retry a submitted shortcut after a %s portal response",
   (outcome) => {

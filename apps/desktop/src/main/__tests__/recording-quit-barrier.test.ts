@@ -46,6 +46,7 @@ function fixture(phase: string, options: {
   const warn = vi.fn();
   let listener!: (event: { preventDefault(): void }) => void;
   const quit = vi.fn(options.model?.quit);
+  const disposeHotkeys = vi.fn();
   const closeDatabase = vi.fn();
   const app = {
     quit,
@@ -69,6 +70,7 @@ function fixture(phase: string, options: {
     diagnosticsShutdown: options.diagnostics ?? { remainingQuitTime: () => options.remainingMs ?? 15_000 },
     retryQuitAfterDispatch,
     getMainLogger: () => ({ warn }),
+    hotkeyRegistrationManager: { dispose: disposeHotkeys },
     globalShortcut: { unregisterAll: vi.fn() },
     stopLibraryProcess: vi.fn(),
     disposeCodexProfileHandlers: vi.fn(),
@@ -85,7 +87,7 @@ function fixture(phase: string, options: {
     closeDatabase
   });
   return {
-    cancel, cancelRecording, quit, closeDatabase, warn, unsubscribe, listeners,
+    cancel, cancelRecording, quit, disposeHotkeys, closeDatabase, warn, unsubscribe, listeners,
     willQuit() {
       const event = { preventDefault: vi.fn() };
       listener(event);
@@ -112,11 +114,13 @@ describe("production recording quit barrier", () => {
       expect(f.closeDatabase).not.toHaveBeenCalled();
       f.setPhase("idle");
       expect(f.willQuit().preventDefault).toHaveBeenCalledOnce();
+      expect(f.disposeHotkeys).not.toHaveBeenCalled();
       expect(f.closeDatabase).not.toHaveBeenCalled();
       f.cancel.resolve();
       await vi.advanceTimersByTimeAsync(1);
       expect(f.quit).toHaveBeenCalledOnce();
       expect(f.willQuit().preventDefault).not.toHaveBeenCalled();
+      expect(f.disposeHotkeys).toHaveBeenCalledOnce();
       expect(f.closeDatabase).toHaveBeenCalledOnce();
     }
   );

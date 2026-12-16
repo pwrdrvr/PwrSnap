@@ -5,6 +5,7 @@ import { closeSync, openSync, readSync, existsSync, mkdtempSync, readFileSync, r
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { extractFile } from "@electron/asar";
 import { isCliEntrypoint } from "../../../scripts/lib/cli-entrypoint.mjs";
 import { LINUX_FORMATS, linuxArtifactName } from "./linux-release-artifacts.mjs";
 
@@ -22,6 +23,10 @@ export function verifyLinuxDesktopIcons(root, desktop) {
 export function verifyExtractedLinuxPayload({ root, format, asset, arch }) {
   const appRoot = format === "tar.gz" ? join(root, basename(asset, ".tar.gz")) : join(root, "opt", "PwrSnap");
   const resources = join(appRoot, "resources");
+  const desktopId = "com.pwrdrvr.pwrsnap";
+  const desktopName = `${desktopId}.desktop`;
+  const manifest = JSON.parse(extractFile(join(resources, "app.asar"), "package.json").toString("utf8"));
+  assert.equal(manifest.desktopName, desktopName, "Electron must use the packaged portal identity");
   const marker = join(resources, "package-type");
   if (format === "tar.gz") assert.throws(() => statSync(marker), /ENOENT/);
   else {
@@ -30,10 +35,11 @@ export function verifyExtractedLinuxPayload({ root, format, asset, arch }) {
     for (const field of ["repo: PwrSnap", "owner: pwrdrvr", "provider: github"]) {
       assert.ok(config.split("\n").includes(field), field);
     }
-    const desktop = readFileSync(join(root, "usr", "share", "applications", "pwrsnap.desktop"), "utf8");
-    execFileSync("desktop-file-validate", [join(root, "usr/share/applications/pwrsnap.desktop")]);
+    const desktopPath = join(root, "usr", "share", "applications", desktopName);
+    const desktop = readFileSync(desktopPath, "utf8");
+    execFileSync("desktop-file-validate", [desktopPath]);
     assert.doesNotMatch(desktop, /--no-sandbox/);
-    assert.match(desktop, /StartupWMClass=PwrSnap/);
+    assert.ok(desktop.split("\n").includes(`StartupWMClass=${desktopId}`));
     assert.match(desktop, /Exec=.*\/opt\/PwrSnap\/pwrsnap/);
     verifyLinuxDesktopIcons(root, desktop);
   }

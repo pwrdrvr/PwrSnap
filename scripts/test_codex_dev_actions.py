@@ -11,9 +11,27 @@ ENVIRONMENT = Path(__file__).resolve().parents[1] / ".codex/environments/environ
 
 @unittest.skipIf(os.name == "nt", "requires a POSIX shell")
 class CodexEnvironmentTests(unittest.TestCase):
-    def test_setup_runs_with_or_without_an_inherited_prefix(self):
+    def test_nvm_commands_run_with_or_without_an_inherited_prefix(self):
         with ENVIRONMENT.open("rb") as config:
-            setup = tomllib.load(config)["setup"]["script"]
+            environment = tomllib.load(config)
+
+        scripts = {"setup": environment["setup"]["script"]}
+        scripts.update({
+            (action["platform"], action["name"]): action["command"]
+            for action in environment["actions"]
+            if action["platform"] in ("darwin", "linux")
+        })
+        dev = ["nvm use --silent", "corepack enable", "pnpm build:native", "pnpm dev"]
+        expected = {
+            "setup": ["nvm install", "corepack enable", "pnpm install"],
+            ("linux", "Dev"): dev,
+            ("darwin", "Dev"): dev,
+            ("darwin", "Package"): [
+                "nvm use --silent",
+                "corepack enable",
+                "pnpm --filter @pwrsnap/desktop package --dryrun",
+            ],
+        }
 
         # Model nvm's exit 11 when the parent shell supplies a Git prefix.
         commands = r'''
@@ -24,19 +42,17 @@ nvm() {
 corepack() { printf 'corepack %s\n' "$*"; }
 pnpm() { printf 'pnpm %s\n' "$*"; }
 '''
-        for prefix in (None, "", "/opt/PwrAgent/resources/git", "/opt/git with spaces"):
-            with self.subTest(prefix=prefix):
-                result = subprocess.run(
-                    ["/bin/sh", "-ec", commands + setup],
-                    env={} if prefix is None else {"PREFIX": prefix},
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(
-                    result.stdout.splitlines(),
-                    ["nvm install", "corepack enable", "pnpm install"],
-                )
+        for name, calls in expected.items():
+            for prefix in (None, "", "/opt/PwrAgent/resources/git", "/opt/git with spaces"):
+                with self.subTest(action=name, prefix=prefix):
+                    result = subprocess.run(
+                        ["/bin/sh", "-ec", commands + scripts[name]],
+                        env={} if prefix is None else {"PREFIX": prefix},
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), calls)
 
     def test_dev_runs_only_after_the_native_build_succeeds(self):
         with ENVIRONMENT.open("rb") as config:

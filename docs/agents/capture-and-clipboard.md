@@ -128,8 +128,9 @@ still needs the portal chooser and the selector still cannot route the pointer.
 Wayland global shortcuts use the desktop portal. Keep Escape and Return
 local to the selector. Main observes Escape before the renderer handles
 it to start the liveness probe. The development launcher provides a hidden
-`com.pwrdrvr.pwrsnap.dev.desktop` entry for the lifetime of the dev process
-so GNOME can identify the app when binding the actual capture hotkeys.
+`com.pwrdrvr.pwrsnap.dev.desktop` entry for the lifetime of the dev process.
+Linux installers ship `com.pwrdrvr.pwrsnap.desktop` and set the packaged
+Electron desktop name to match so GNOME can identify the shortcut caller.
 
 On the Electron path the grab comes from `getSources`, which returns a
 LIST, and the only authoritative key — `display_id` — is documented as

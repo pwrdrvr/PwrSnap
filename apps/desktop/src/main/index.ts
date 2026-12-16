@@ -44,7 +44,6 @@ import {
 import { finishSelectorCancellation } from "./capture/selector-cancellation";
 import { startRecordingFromSelection } from "./recording/record-from-selection";
 import { guardScreenCapture } from "./capture/screen-permission-gate";
-import { linuxSessionType } from "./capture/linux-session";
 import { ensureCapturesDirReady } from "./capture/capture-storage-gate";
 import {
   createInteractiveCaptureTrigger,
@@ -82,6 +81,7 @@ import { installTransientWindowTeardown } from "./transient-window-teardown";
 import {
   applyWindowsChromiumStartupFeaturePolicy
 } from "./windows-chromium-startup-policy";
+import { applyLinuxGlobalShortcutStartup } from "./hotkeys/linux-global-shortcut-startup";
 import { applyDarwinKeychainStartupPolicy } from "./darwin-keychain-startup-policy";
 import {
   applyRememberedLinuxPasswordStore,
@@ -1659,18 +1659,7 @@ export function bootstrapApp(): void {
       log.info("E2E: using Chromium's mock keychain; the real login keychain is untouched");
     }
   }
-  if (linuxSessionType() === "wayland") {
-    // Electron 44 does not enable the preferred-trigger feature on GNOME
-    // Wayland. Without it Chromium rejects every global shortcut there.
-    app.commandLine.appendSwitch(
-      "enable-features",
-      [
-        app.commandLine.getSwitchValue("enable-features"),
-        "GlobalShortcutsPortal",
-        "GlobalShortcutsPortalPreferredTrigger"
-      ].filter(Boolean).join(",")
-    );
-  }
+  applyLinuxGlobalShortcutStartup(app.commandLine);
   if (process.platform === "win32") {
     // Disable Chromium's native window occlusion calculation. The post-capture
     // float-over toast is shown (showInactive) WHILE the region selector covers

@@ -47,7 +47,7 @@ editManifest(join(modules, "sharp"), ({version}) => ({
   optionalDependencies: { "@img/sharp-wasm32": version }
 }));
 const { version } = editManifest(stage, () => ({
-  desktopName: "pwrsnap.desktop", homepage: "https://github.com/pwrdrvr/PwrSnap"
+  desktopName: "com.pwrdrvr.pwrsnap.desktop", homepage: "https://github.com/pwrdrvr/PwrSnap"
 }));
 const icons = join(stage, "build/icons");
 mkdirSync(icons, {recursive: true});

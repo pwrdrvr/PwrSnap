@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   pickRegion: vi.fn(),
   selectorBusy: false,
   companion: vi.fn(),
+  layout: vi.fn(),
   gnome: false,
   setup: vi.fn(),
   pickWaylandScreenshot: vi.fn(),
@@ -120,7 +121,9 @@ vi.mock("../../capture/screen-permission-gate", () => ({
   guardScreenCapture: async () => null
 }));
 
-vi.mock("../../capture/gnome-companion", () => ({ hasGnomeCompanion: mocks.companion, gnomeWayland: () => mocks.gnome }));
+vi.mock("../../capture/gnome-companion", () => ({
+  hasGnomeCompanion: mocks.companion, gnomeWindowList: mocks.layout, gnomeWayland: () => mocks.gnome
+}));
 vi.mock("../../capture/gnome-companion-setup", () => ({ setupGnomeCompanion: mocks.setup }));
 vi.mock("../../capture/wayland-screenshot", () => ({
   pickWaylandScreenshot: mocks.pickWaylandScreenshot
@@ -257,6 +260,7 @@ async function interactive(
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.companion.mockResolvedValue(false);
+  mocks.layout.mockResolvedValue(null);
   mocks.getRecordingState.mockReturnValue({ phase: "idle" });
   mocks.isRecordingActive.mockReturnValue(false);
   mocks.readDesktopSettings.mockResolvedValue(settingsWith("snap"));
@@ -506,14 +510,43 @@ describe("single-display GNOME window snapping", () => {
     expect(mocks.warning).toHaveBeenCalledTimes(install ? 1 : 0);
   });
 
+  test.each(["error", "unavailable"])("a Window probe returning %s preserves post-login setup", async state => {
+    for (const response of [0, 1]) {
+      resetSnappingOfferForTests();
+      persisted = {};
+      mocks.setup.mockResolvedValueOnce("missing").mockResolvedValueOnce("pending-login")
+        .mockResolvedValueOnce(state).mockResolvedValue("disabled");
+      mocks.warning.mockResolvedValueOnce({ response: 2 }).mockResolvedValueOnce({ response: 0 })
+        .mockResolvedValueOnce({ response });
+      await interactive();
+      await interactive("window");
+      resetSnappingOfferForTests();
+      mocks.warning.mockClear();
+      await interactive();
+      expect(mocks.warning).toHaveBeenCalledOnce();
+      expect(mocks.warning.mock.calls[0]![0].buttons).toContain("Enable Extension");
+    }
+  });
+
+  test("a stale socket cannot suppress the first Enable offer", async () => {
+    mocks.companion.mockResolvedValue(true);
+    mocks.setup.mockResolvedValue("disabled");
+    await interactive();
+    await interactive();
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.warning.mock.calls[0]![0].buttons).toContain("Enable Extension");
+    expect(mocks.setup.mock.calls).toEqual([["status"]]);
+  });
+
   test.each([8, 16, 32])("an active companion needs only one setup check across %i captures", async count => {
     mocks.companion.mockResolvedValue(true);
+    mocks.layout.mockResolvedValue({ windows: [] });
     vi.useFakeTimers();
     try {
       for (let i = 0; i < count; i++) await quick();
       expect(mocks.pickRegion).toHaveBeenCalledTimes(count);
       expect(mocks.setup).not.toHaveBeenCalled();
-      expect([mocks.companion.mock.calls.length, mocks.readDesktopSettings.mock.calls.length])
+      expect([mocks.layout.mock.calls.length, mocks.readDesktopSettings.mock.calls.length])
         .toEqual([1, count + 1]);
     } finally {
       vi.useRealTimers();
@@ -624,10 +657,56 @@ describe("single-display GNOME window snapping", () => {
     await interactive("auto", "rpc");
     await interactive("region");
     mocks.companion.mockResolvedValue(true);
+    mocks.layout.mockResolvedValue({ windows: [] });
     await interactive();
     await interactive("window");
     expect(mocks.setup).not.toHaveBeenCalled();
     expect(mocks.warning).not.toHaveBeenCalled();
+  });
+
+  async function replayDelayedProbe(overlaps: ("auto" | "window")[]) {
+    resetSnappingOfferForTests();
+    persisted = {};
+    vi.clearAllMocks();
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<null>(resolve => { release = () => resolve(null); });
+    mocks.layout.mockImplementationOnce(() => { entered(); return pending; });
+    const first = interactive();
+    await started;
+    // The first Quick Capture is waiting for a stale socket. A second
+    // entry point can finish before that socket responds.
+    try {
+      await Promise.all(overlaps.map(mode => interactive(mode)));
+    } finally {
+      release();
+      await first;
+    }
+    // Cancelling the only offer must leave no selector behind.
+    expect(mocks.warning).toHaveBeenCalledOnce();
+    expect(mocks.pickRegion).not.toHaveBeenCalled();
+    expect(mocks.pickWaylandScreenshot).not.toHaveBeenCalled();
+    expect(mocks.layout).toHaveBeenCalledOnce();
+    expect(mocks.readDesktopSettings).toHaveBeenCalledTimes(2); // preflight and saved decision
+  }
+
+  test("a slow first Quick Capture cannot reopen selection after a concurrent cancellation", async () => {
+    await replayDelayedProbe(["auto"]);
+  });
+
+  test("one setup owner across overlapping tray and Library requests", async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.constantFrom("auto" as const, "window" as const), { minLength: 1, maxLength: 8 }),
+      replayDelayedProbe
+    ));
+  });
+
+  test.each([8, 16, 32])("one cold preflight for %i simultaneous Quick Captures", async count => {
+    await Promise.all(Array.from({ length: count }, () => interactive()));
+    expect([mocks.layout.mock.calls.length, mocks.readDesktopSettings.mock.calls.length,
+      mocks.setup.mock.calls.length, mocks.warning.mock.calls.length, mocks.pickRegion.mock.calls.length])
+      .toEqual([1, 2, 1, 1, 0]);
   });
 
   test("concurrent Quick Capture and Window requests have only one prompt owner", async () => {

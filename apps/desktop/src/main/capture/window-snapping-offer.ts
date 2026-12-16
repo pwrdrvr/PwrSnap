@@ -1,11 +1,11 @@
-// Only called for human-initiated still captures, under the same exclusive
-// picker lease as the portal. Never present setup above a frozen selector.
+// Settings and human-initiated still captures share setup progress.
+// Capture prompts use the portal's exclusive lease to avoid a frozen selector.
 import { setTimeout as delay } from "node:timers/promises";
 import { dialog } from "electron";
-import type { GnomePickerStatus } from "@pwrsnap/shared";
+import type { GnomePickerAction, GnomePickerStatus } from "@pwrsnap/shared";
 import { getMainLogger } from "../log";
 import { bus } from "../command-bus";
-import { hasGnomeCompanion } from "./gnome-companion";
+import { gnomeWindowList } from "./gnome-companion";
 import { setupGnomeCompanion } from "./gnome-companion-setup";
 
 export type SnappingRequest = "quick" | "window" | "empty-stack";
@@ -26,9 +26,36 @@ export function shouldOfferQuickSnapping(): boolean {
 
 // Only cache whether onboarding is needed. The selector always reads a
 // fresh window list, including after the extension is toggled externally.
-export async function needsSnappingSetup(prompted: boolean): Promise<boolean> {
-  if (prompted || await hasGnomeCompanion()) seen = true;
+export async function needsSnappingSetup(prompted: boolean, displayId: number): Promise<boolean> {
+  // A socket can survive a Shell crash. Only trust a validated live layout.
+  if (prompted || await gnomeWindowList(displayId)) seen = true;
   return shouldOfferQuickSnapping();
+}
+
+async function saveSnappingProgress(finished: boolean): Promise<void> {
+  const saved = await bus.dispatch("settings:write", { recording: { windowSnappingPrompted: finished } },
+    { principal: "ipc" }).catch(() => null);
+  if (!saved?.ok) {
+    getMainLogger("pwrsnap:gnome-picker").warn("Could not save window snapping setup progress");
+  }
+}
+
+// Settings and capture prompts share the same progress rules. A pending
+// install supersedes an earlier skip. Explicitly turning snapping off
+// finishes setup too, so the next capture won't ask to undo that choice.
+export async function configureWindowSnapping(
+  action: GnomePickerAction, alreadyPrompted?: boolean
+): Promise<GnomePickerStatus> {
+  const status = await setupGnomeCompanion(action);
+  if (action === "status") return status;
+  const pending = action === "install" && status === "pending-login";
+  const finished = action === "disable" ? status === "disabled" :
+    status === "ready" || status === "enabled-next-login" || status === "multiple-displays";
+  if (pending || finished) {
+    seen = true;
+    if (finished !== alreadyPrompted) await saveSnappingProgress(finished);
+  }
+  return status;
 }
 
 export function resetSnappingOfferForTests(): void {
@@ -87,7 +114,6 @@ export async function offerWindowSnapping(
   }
 
   let response: number;
-  let requestedInstall = false;
   if (state === "missing" || state === "disabled") {
     const install = state === "missing";
     response = await prompt(windowOnly, "Select windows with one click?",
@@ -96,27 +122,19 @@ export async function offerWindowSnapping(
       (install ? " You may need to sign out and back in. Quick Capture will then offer to enable it." : "") + "\n\n" + privacy +
       "\n\nYou can change this later in Settings → Hotkeys → Window snapping.",
       install ? "Install Extension" : "Enable Extension");
+    // Only a setup prompt can consume the offer. Dismissing an error or
+    // choosing the system list after a failed probe says nothing about it.
+    seen = true;
     if (response === 2) {
-      requestedInstall = install;
-      state = await setupGnomeCompanion(install ? "install" : "enable");
+      state = await configureWindowSnapping(install ? "install" : "enable", alreadyPrompted);
       response = state === "ready" ? 2 : await prompt(windowOnly, ...explanation(state));
+    } else if (!alreadyPrompted) {
+      await saveSnappingProgress(true);
     }
   } else {
     response = await prompt(windowOnly, ...explanation(state));
   }
 
-  // Installation and enablement may span logins. Finish this session's
-  // offer now, but keep the next step eligible until GNOME discovers it.
-  // Even an earlier skip can be superseded by an explicit Window install.
-  seen = true;
-  const finished = state !== "pending-login" || (alreadyPrompted && !requestedInstall);
-  if (finished !== alreadyPrompted) {
-    const saved = await bus.dispatch("settings:write", { recording: { windowSnappingPrompted: finished } },
-      { principal: "ipc" }).catch(() => null);
-    if (!saved?.ok) {
-      getMainLogger("pwrsnap:gnome-picker").warn("Could not save window snapping setup progress");
-    }
-  }
   if (response === 1 && windowOnly) return "portal";
   if (response !== 1 && !(response === 2 && state === "ready")) return "cancel";
   // Let the compositor remove the dialog before taking a frozen snapshot.

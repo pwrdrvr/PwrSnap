@@ -387,15 +387,11 @@ export function registerCaptureHandlers(options?: { includeSaveAs?: boolean }): 
     });
 
     if (mode === "auto" && ctx.principal === "ipc" && gnomeWayland() &&
-        shouldOfferQuickSnapping() && !isRecordingActive()) {
-      const settings = await readDesktopSettings().catch(() => null);
-      if (settings && screen.getAllDisplays().length === 1 &&
-          await needsSnappingSetup(settings.recording.windowSnappingPrompted === true)) {
-        const routed = await routeWindowSnapping("quick");
-        if (routed) {
-          trace.finish("cancel", { reason: "window_snapping_setup" });
-          return routed;
-        }
+        shouldOfferQuickSnapping() && !isRecordingActive() && screen.getAllDisplays().length === 1) {
+      const routed = await routeWindowSnapping("quick");
+      if (routed) {
+        trace.finish("cancel", { reason: "window_snapping_setup" });
+        return routed;
       }
     }
 
@@ -2445,9 +2441,16 @@ async function routeWindowSnapping(
   request: SnappingRequest
 ): Promise<Result<InteractiveCaptureOutcome, PwrSnapError> | null> {
   const route = await withSystemPicker(async () => {
-    const alreadyPrompted = request !== "quick" && await readDesktopSettings().then(
-      settings => settings.recording.windowSnappingPrompted === true, () => false
-    );
+    // Reserve before asynchronous preflight. Otherwise a delayed socket
+    // reply can open a selector after a newer request was cancelled.
+    const settings = await readDesktopSettings().catch(() => null);
+    const alreadyPrompted = settings?.recording.windowSnappingPrompted === true;
+    if (request === "quick") {
+      const displays = screen.getAllDisplays();
+      if (!settings || displays.length !== 1 || !(await needsSnappingSetup(alreadyPrompted, displays[0]!.id))) {
+        return ok("selector" as const);
+      }
+    }
     return ok(await offerWindowSnapping(request, alreadyPrompted));
   });
   if (!route.ok) return route;

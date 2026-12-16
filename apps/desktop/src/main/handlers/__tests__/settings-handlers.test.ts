@@ -920,6 +920,45 @@ describe("settings:* validation", () => {
 // seam so the lazy-init code path doesn't try to call `app.getPath`
 // through the partial mock above.
 describe("settings:read + settings:write round-trip (integration)", () => {
+  test("Settings re-arms a pending install and persists explicit enable and disable decisions", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { DesktopSettingsStore } = await import("../../settings/desktop-settings-store");
+    const { DesktopSecretStore } = await import("../../settings/desktop-secret-store");
+    const { __setSettingsServicesForTests } = await import("../settings-handlers");
+    const dir = await mkdtemp(join(tmpdir(), "pwrsnap-snapping-"));
+    const store = () => new DesktopSettingsStore({ filePath: join(dir, "settings.json") });
+    const service = store();
+    const secrets = new DesktopSecretStore({ filePath: join(dir, "secrets.bin") });
+    __setSettingsServicesForTests({ service, secrets });
+    mocks.findSettingsWindow.mockReturnValue({ id: 12 });
+    try {
+      await service.write({ recording: { windowSnappingPrompted: true } });
+      for (const [action, status, finished] of [
+        ["status", "pending-login", true],
+        ["install", "error", true],
+        ["install", "pending-login", false],
+        ["status", "disabled", false],
+        ["enable", "error", false],
+        ["enable", "ready", true],
+        // After a reinstall, GNOME can enable the extension outside PwrSnap.
+        ["install", "pending-login", false],
+        ["status", "ready", false],
+        ["disable", "disabled", true]
+      ] as const) {
+        mocks.setupPicker.mockResolvedValueOnce(status);
+        const result = await bus.dispatch("settings:gnomePicker", { action }, { principal: "ipc", sourceWindowId: 12 });
+        expect(result).toEqual({ ok: true, value: status });
+        expect((await store().read()).recording.windowSnappingPrompted).toBe(finished);
+      }
+    } finally {
+      mocks.findSettingsWindow.mockReset();
+      __setSettingsServicesForTests({ service: null, secrets: null });
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("catalog migration broadcasts committed defaults once to settings listeners", async () => {
     const { mkdtemp, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");

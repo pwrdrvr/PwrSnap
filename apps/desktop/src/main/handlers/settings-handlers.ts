@@ -30,7 +30,7 @@ import type {
   ShortcutPlatform
 } from "@pwrsnap/shared";
 import { bus } from "../command-bus";
-import { setupGnomeCompanion } from "../capture/gnome-companion-setup";
+import { configureWindowSnapping } from "../capture/window-snapping-offer";
 import { activateForUserSurface } from "../process-split/activate-user-surface";
 import {
   relayRendererEventToPeer,
@@ -323,7 +323,7 @@ export function registerSettingsWindowHandlers(): void {
       return err({ kind: "validation", code: "invalid_picker_action",
         message: "Unknown GNOME window picker action." });
     }
-    return ok(await setupGnomeCompanion(req.action));
+    return ok(await configureWindowSnapping(req.action));
   });
   bus.register("settings:open", async (req, ctx) => {
     const validated = validateSettingsOpen(req);

@@ -360,7 +360,7 @@ export function HotkeysPage(): ReactElement {
     return (
       <div className="pss__hotkey-control">
         <HotkeyCapture {...recorderProps(key)} value={value} inactive={inactive || submitted} />
-        {recordingKey !== key && status?.portalTrigger !== undefined ? (
+        {recordingKey !== key && status?.portalTrigger ? (
           <span className="pss__hk-confirm">Desktop shortcut · {status.portalTrigger}</span>
         ) : null}
         {kind !== null && recordingKey !== key ? (

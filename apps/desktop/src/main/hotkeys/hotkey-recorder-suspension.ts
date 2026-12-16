@@ -189,6 +189,7 @@ export class HotkeyRecorderSuspension {
         this.closedDocuments.has(ownerDocumentKey) ||
         !this.isCurrentIntent(intent)
       ) {
+        await this.restoreUnownedSuspension(coordinator);
         return this.rejectedAttempt(sessionId, generation, ownerWindowId);
       }
       coordinator.registrationManager?.initialize(settings.hotkeys);
@@ -202,11 +203,7 @@ export class HotkeyRecorderSuspension {
         await this.transferInputSuspension(ownerWindowId, ownerDocumentId);
       }
       if (!this.isCurrentIntent(intent)) {
-        // The requesting document can disappear while the portal is closing.
-        // If no old lease or replacement intent owns this suspension, undo it.
-        if (this.active === null && this.latestIntent === null) {
-          await this.restoreNativeOwnership(coordinator);
-        }
+        await this.restoreUnownedSuspension(coordinator);
         return this.rejectedAttempt(sessionId, generation, ownerWindowId);
       }
 
@@ -370,6 +367,14 @@ export class HotkeyRecorderSuspension {
       }
       if (manager?.isNativeSuspended()) manager.restoreNative();
       throw cause;
+    }
+  }
+
+  private async restoreUnownedSuspension(coordinator: HotkeyRecorderOwnershipCoordinator): Promise<void> {
+    // A queued replacement can lose its document after inheriting the
+    // suspension from a superseded begin, before any lease starts a timer.
+    if (this.nativeSuspended && this.active === null && this.latestIntent === null) {
+      await this.restoreNativeOwnership(coordinator);
     }
   }
 

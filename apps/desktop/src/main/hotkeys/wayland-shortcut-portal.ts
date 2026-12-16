@@ -113,12 +113,14 @@ export function createWaylandShortcutPortal(appId: string): HotkeyPortal {
           if (!Array.isArray(message)) return;
           const [event, payload] = message;
           if (event === "bound" && Array.isArray(payload)) {
-            const bound = new Map<string, string>();
+            const bound = new Map<string, string | null>();
             for (const pair of payload) {
               if (!Array.isArray(pair)) continue;
               const [id, trigger] = pair;
               const binding = typeof id === "string" ? byId.get(id) : undefined;
-              if (binding && typeof trigger === "string" && trigger) bound.set(binding.key, trigger);
+              if (binding && (trigger === null || typeof trigger === "string")) {
+                bound.set(binding.key, trigger);
+              }
             }
             resolve(bound);
           } else if (event === "activate" && typeof payload === "string") {

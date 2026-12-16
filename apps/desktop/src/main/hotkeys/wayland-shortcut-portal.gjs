@@ -16,6 +16,7 @@ let request;
 let session;
 let cancelled = false;
 let stopping = false;
+let portalLost = false;
 
 function call(object, iface, method, parameters = null) {
   return bus.call_sync(desktop, object, iface, method, parameters, null,
@@ -70,6 +71,15 @@ stdin.read_bytes_async(1, GLib.PRIORITY_DEFAULT, null, (stream, result) => {
 
 try {
   const [appId, encoded] = ARGV;
+  bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus",
+    "NameOwnerChanged", "/org/freedesktop/DBus", desktop,
+    Gio.DBusSignalFlags.NONE, (_bus, _sender, _object, _iface, _signal, data) => {
+      const [, oldOwner] = data.deepUnpack();
+      if (!oldOwner) return;
+      // A new owner cannot continue sessions created by the old one.
+      portalLost = true;
+      loop.quit();
+    });
   registerHost(appId);
   const shortcuts = JSON.parse(encoded).map(([id, description, trigger]) => [id, {
     description: variant("s", description),
@@ -84,7 +94,7 @@ try {
   const triggers = new Map();
   let confirmed = false;
   function report(pairs) {
-    for (const [id, props] of pairs) triggers.set(id, props.trigger_description?.deepUnpack() ?? "");
+    for (const [id, props] of pairs) triggers.set(id, props.trigger_description?.deepUnpack() || null);
     emit("bound", [...triggers]);
   }
 
@@ -106,7 +116,7 @@ try {
   if (!stopping) emit(cancelled ? "cancelled" : "rejected");
 } finally {
   for (const [object, iface] of [[request, requestInterface], [session, sessionInterface]]) {
-    if (!object) continue;
+    if (portalLost || !object) continue;
     try {
       call(object, iface, "Close");
     } catch {

@@ -88,7 +88,7 @@ type PortalBinding = {
   activate: () => void;
 };
 
-export type PortalOutcome = ReadonlyMap<string, string> | "cancelled" | "rejected";
+export type PortalOutcome = ReadonlyMap<string, string | null> | "cancelled" | "rejected";
 
 export type HotkeyPortal = (
   bindings: readonly PortalBinding[],
@@ -130,7 +130,7 @@ const HOTKEY_LABELS = {
 
 /**
  * Owns PwrSnap's managed global shortcuts. On Wayland a committed request
- * stays submitted until the portal confirms an assigned trigger.
+ * stays submitted until the portal confirms the binding.
  *
  * A settings edit is a two-phase operation: `prepare` registers every new
  * accelerator while the prior binding is still live, persistence happens in
@@ -146,9 +146,10 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
   private readonly onPortalStatusChanged: (() => void) | undefined;
   private portalAttempt: AbortController | undefined;
   private portalClosed: Promise<void> | void = undefined;
+  private readonly portalPreviouslyBound = new Set<HotkeyKind>();
   private readonly portalStatuses = new Map<HotkeyKind, {
     state: "submitted" | "active" | "rejected" | "cancelled";
-    trigger?: string;
+    trigger?: string | null;
   }>();
   private readonly callbacks = new Map<HotkeyKind, () => void>();
   private active = new Map<HotkeyKind, string>();
@@ -274,6 +275,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
           }
           for (const kind of changed) {
             const accelerator = desired.get(kind) ?? "";
+            this.portalPreviouslyBound.delete(kind);
             this.portalStatuses.delete(kind);
             this.failures.delete(kind);
             if (accelerator === "") this.active.delete(kind);
@@ -420,7 +422,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
     return this.portalClosed ?? undefined;
   }
 
-  private submitPortal(): void {
+  private submitPortal(restoreOnFailure = true): void {
     if (this.portal === undefined) return;
     this.portalAttempt?.abort();
     const attempt = new AbortController();
@@ -442,19 +444,27 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
       });
     }
     if (bindings.length > 0) {
+      let awaitingInitialResult = true;
       this.portalClosed = this.portal(bindings, attempt.signal, (result) => {
         if (attempt.signal.aborted) return;
+        let restore = false;
         for (const { key } of bindings) {
-          if (typeof result === "string") {
-            this.portalStatuses.set(key, { state: result });
+          if (typeof result !== "string" && result.has(key)) {
+            this.portalPreviouslyBound.add(key);
+            this.portalStatuses.set(key, { state: "active", trigger: result.get(key) || null });
+          } else if (awaitingInitialResult && restoreOnFailure && this.portalPreviouslyBound.has(key)) {
+            // The previous session was closed to submit this set. Replay its
+            // approved bindings once, leaving any newly failed rows alone.
+            this.portalStatuses.set(key, { state: "submitted" });
+            restore = true;
           } else {
-            const trigger = result.get(key);
-            this.portalStatuses.set(key, trigger
-              ? { state: "active", trigger }
-              : { state: "rejected" });
+            this.portalPreviouslyBound.delete(key);
+            this.portalStatuses.set(key, { state: result === "cancelled" ? result : "rejected" });
           }
         }
-        this.onPortalStatusChanged?.();
+        awaitingInitialResult = false;
+        if (restore) this.submitPortal(false);
+        else this.onPortalStatusChanged?.();
       });
     }
     this.onPortalStatusChanged?.();
@@ -696,6 +706,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
           this.configured.set(kind, nextHotkeys[kind] ?? "");
         }
         for (const kind of changed) {
+          this.portalPreviouslyBound.delete(kind);
           this.portalStatuses.delete(kind);
           this.failures.delete(kind);
           if ((desired.get(kind) ?? "") === "") {

@@ -166,3 +166,99 @@ it("waits for the compositor to release its grabs and restores them if the recor
   expect(requests).toHaveLength(2);
   expect(manager.statusSnapshot().quickCapture.state).toBe("submitted");
 });
+
+it.each(["cancelled", "rejected", "omitted"] as const)(
+  "restores an already approved shortcut after the replacement request is %s",
+  (outcome) => {
+    const { manager, hotkeys, requests, activate } = harness();
+    requests[0]![2](approval);
+    const withWindow = { ...hotkeys, window: "Ctrl+Shift+W" };
+    manager.prepare(hotkeys, withWindow).commit();
+    requests[1]![2](outcome === "omitted" ? new Map() : outcome);
+
+    expect(requests[2]?.[0].map(({ key }) => key)).toEqual(["quickCapture"]);
+    expect(manager.statusSnapshot().quickCapture.state).toBe("submitted");
+    expect(manager.statusSnapshot().window.state).toBe(outcome === "cancelled" ? "cancelled" : "rejected");
+    requests[2]![2](approval);
+    requests[2]![0][0]!.activate();
+    expect(activate).toHaveBeenCalledOnce();
+
+    manager.retry("window");
+    expect(requests[3]![0].map(({ key }) => key)).toEqual(["quickCapture", "window"]);
+  }
+);
+
+it("dispatches a confirmed binding without a desktop trigger description", () => {
+  const { manager, requests, activate } = harness();
+  requests[0]![2](new Map([["quickCapture", null]]));
+  expect(manager.snapshot().get("quickCapture")).toBe("Control+Shift+C");
+  expect(manager.statusSnapshot().quickCapture).toMatchObject({ state: "active", portalTrigger: null });
+  requests[0]![0][0]!.activate();
+  expect(activate).toHaveBeenCalledOnce();
+});
+
+it.each(["end", "close"] as const)("restores shortcuts when the last queued recorder receives %s behind a settings write", async (cancel) => {
+  let releasePortal!: () => void;
+  const closed = new Promise<void>((resolve) => { releasePortal = resolve; });
+  const { manager, hotkeys, requests } = harness(closed);
+  requests[0]![2](approval);
+  const settings = { ...defaultSettings(), hotkeys };
+  let next: Promise<unknown> = Promise.resolve();
+  const coordinator: NonNullable<ConstructorParameters<typeof HotkeyRecorderSuspension>[0]["coordinator"]> = {
+    registrationManager: manager,
+    withSerializedSettings: (operation) => {
+      const result = next.then(() => operation(settings));
+      next = result.catch(() => undefined);
+      return result;
+    }
+  };
+  const recorder = new HotkeyRecorderSuspension({
+    logger: { info: vi.fn(), warn: vi.fn() },
+    coordinator
+  });
+  const documentId = "documentepoch0001";
+  const first = recorder.begin("first", 1, 42, documentId);
+  await Promise.resolve();
+  expect(requests[0]![1].aborted).toBe(true);
+
+  let releaseWrite!: () => void;
+  const write = coordinator.withSerializedSettings(() => new Promise<void>((resolve) => { releaseWrite = resolve; }));
+  const second = recorder.begin("second", 2, 42, documentId);
+  releasePortal();
+  await expect(first).resolves.toMatchObject({ accepted: false });
+  expect(manager.isNativeSuspended()).toBe(true);
+  const cancelled = cancel === "close"
+    ? recorder.releaseOwner(42, documentId, "window closed")
+    : recorder.end("second", 2, 42, documentId);
+
+  releaseWrite();
+  await write;
+  await expect(second).resolves.toMatchObject({ accepted: false });
+  await cancelled;
+  expect(manager.isNativeSuspended()).toBe(false);
+  expect(requests[1]?.[0].map(({ key }) => key)).toEqual(["quickCapture"]);
+});
+
+it("invalidates an active binding when its portal exits and waits for an explicit retry", () => {
+  const { manager, requests } = harness();
+  requests[0]![2](approval);
+  requests[0]![2]("rejected");
+  expect(manager.snapshot().size).toBe(0);
+  expect(manager.statusSnapshot().quickCapture).toMatchObject({
+    state: "rejected", failure: { code: "portal_rejected" }
+  });
+  expect(requests).toHaveLength(1);
+  manager.retry("quickCapture");
+  expect(requests).toHaveLength(2);
+});
+
+it("attempts automatic restoration once if the desktop also refuses the previous bindings", () => {
+  const { manager, hotkeys, requests } = harness();
+  requests[0]![2](approval);
+  manager.prepare(hotkeys, { ...hotkeys, window: "Ctrl+Shift+W" }).commit();
+  requests[1]![2]("cancelled");
+  requests[2]![2]("rejected");
+  expect(requests).toHaveLength(3);
+  expect(manager.statusSnapshot().quickCapture.state).toBe("rejected");
+  expect(manager.statusSnapshot().window.state).toBe("cancelled");
+});

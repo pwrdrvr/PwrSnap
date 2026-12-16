@@ -3551,8 +3551,8 @@ export type HotkeyRegistrationStatus = {
   key: HotkeySettingKey;
   accelerator: string;
   state: "pending" | "unbound" | "active" | "inactive" | "suspended" | "submitted" | "rejected" | "cancelled";
-  /** The desktop can assign a different trigger from the saved preference. */
-  portalTrigger?: string;
+  /** Present on Wayland portal bindings, with null when the desktop supplied no label. */
+  portalTrigger?: string | null;
   failure: HotkeyRegistrationFailure | null;
 };
 

@@ -473,12 +473,13 @@ describe("the Linux menu is re-published on every input that can change it", () 
       ["submitted", "Quick Capture… (awaiting desktop confirmation)", undefined],
       ["cancelled", "Quick Capture… (shortcut confirmation dismissed)", undefined],
       ["rejected", "Quick Capture… (shortcut unavailable)", undefined],
-      ["active", "Quick Capture…  Shift+Ctrl+J", "Shift+Ctrl+J"]
+      ["active", "Quick Capture…  Shift+Ctrl+J", "Shift+Ctrl+J"],
+      ["active", "Quick Capture…", null]
     ] as const) {
       status.quickCapture = {
         ...status.quickCapture,
         state,
-        ...(trigger ? { portalTrigger: trigger } : {})
+        ...(trigger === undefined ? {} : { portalTrigger: trigger })
       };
       const before = publishCount();
       refreshNativeTrayMenu();

@@ -50,6 +50,7 @@ export type HotkeyRegistrationCoordinator = {
   statusSnapshot(): HotkeyRegistrationStatusSnapshot;
   retry(kind: HotkeyKind): HotkeyRegistrationStatusSnapshot;
   suspendNative(): HotkeyRegistrationStatusSnapshot;
+  waitForNativeRelease?(): Promise<void> | undefined;
   restoreNative(): HotkeyRegistrationStatusSnapshot;
   isNativeSuspended(): boolean;
 };
@@ -80,9 +81,26 @@ export class HotkeyRegistrationError extends Error {
   }
 }
 
+type PortalBinding = {
+  key: HotkeyKind;
+  accelerator: string;
+  description: string;
+  activate: () => void;
+};
+
+export type PortalOutcome = ReadonlyMap<string, string> | "cancelled" | "rejected";
+
+export type HotkeyPortal = (
+  bindings: readonly PortalBinding[],
+  signal: AbortSignal,
+  resolve: (result: PortalOutcome) => void
+) => Promise<void> | void;
+
 export type HotkeyRegistrationManagerOptions = {
   platform: ShortcutPlatform;
   registrar: GlobalShortcutRegistrar;
+  portal?: HotkeyPortal;
+  onPortalStatusChanged?: () => void;
   callbackFor(kind: HotkeyKind): () => void;
   logger: HotkeyLogger;
 };
@@ -111,7 +129,8 @@ const HOTKEY_LABELS = {
 } satisfies Record<keyof Settings["hotkeys"], string>;
 
 /**
- * Owns only the global shortcuts that PwrSnap successfully registered.
+ * Owns PwrSnap's managed global shortcuts. On Wayland a committed request
+ * stays submitted until the portal confirms an assigned trigger.
  *
  * A settings edit is a two-phase operation: `prepare` registers every new
  * accelerator while the prior binding is still live, persistence happens in
@@ -123,6 +142,14 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
   private readonly platform: ShortcutPlatform;
   private readonly registrar: GlobalShortcutRegistrar;
   private readonly logger: HotkeyLogger;
+  private readonly portal: HotkeyPortal | undefined;
+  private readonly onPortalStatusChanged: (() => void) | undefined;
+  private portalAttempt: AbortController | undefined;
+  private portalClosed: Promise<void> | void = undefined;
+  private readonly portalStatuses = new Map<HotkeyKind, {
+    state: "submitted" | "active" | "rejected" | "cancelled";
+    trigger?: string;
+  }>();
   private readonly callbacks = new Map<HotkeyKind, () => void>();
   private active = new Map<HotkeyKind, string>();
   private configured = new Map<HotkeyKind, string>();
@@ -135,6 +162,8 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
     this.platform = options.platform;
     this.registrar = options.registrar;
     this.logger = options.logger;
+    this.portal = options.portal;
+    this.onPortalStatusChanged = options.onPortalStatusChanged;
     for (const kind of HOTKEY_KINDS) {
       this.callbacks.set(kind, options.callbackFor(kind));
     }
@@ -194,6 +223,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
         this.logBootFailure(kind, accelerator, cause);
       }
     }
+    this.submitPortal();
     return this.snapshot();
   }
 
@@ -230,6 +260,29 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
         rewritten,
         desired
       );
+    }
+    if (this.portal !== undefined) {
+      // Consent can outlive a disk write. Submit only committed preferences,
+      // so rollback never prompts the user for a candidate that was not saved.
+      let finished = false;
+      return {
+        commit: () => {
+          if (finished) return;
+          finished = true;
+          for (const kind of rewritten) {
+            this.configured.set(kind, nextHotkeys[kind] ?? "");
+          }
+          for (const kind of changed) {
+            const accelerator = desired.get(kind) ?? "";
+            this.portalStatuses.delete(kind);
+            this.failures.delete(kind);
+            if (accelerator === "") this.active.delete(kind);
+            else this.active.set(kind, accelerator);
+          }
+          if (changed.size > 0) this.submitPortal();
+        },
+        rollback: () => { finished = true; }
+      };
     }
     const before = new Map(this.active);
     const failuresBefore = new Map(this.failures);
@@ -355,7 +408,56 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
   }
 
   snapshot(): ReadonlyMap<HotkeyKind, string> {
-    return new Map(this.active);
+    if (this.portal === undefined) return new Map(this.active);
+    return new Map([...this.active].filter(([kind]) => this.portalStatuses.get(kind)?.state === "active"));
+  }
+
+  dispose(): void {
+    this.portalAttempt?.abort();
+  }
+
+  waitForNativeRelease(): Promise<void> | undefined {
+    return this.portalClosed ?? undefined;
+  }
+
+  private submitPortal(): void {
+    if (this.portal === undefined) return;
+    this.portalAttempt?.abort();
+    const attempt = new AbortController();
+    this.portalAttempt = attempt;
+    const bindings: PortalBinding[] = [];
+    for (const [key, accelerator] of this.active) {
+      const status = this.portalStatuses.get(key)?.state;
+      if (status === "rejected" || status === "cancelled") continue;
+      this.portalStatuses.set(key, { state: "submitted" });
+      bindings.push({
+        key,
+        accelerator,
+        description: HOTKEY_LABELS[key],
+        activate: () => {
+          if (!attempt.signal.aborted && this.portalStatuses.get(key)?.state === "active") {
+            this.callback(key)();
+          }
+        }
+      });
+    }
+    if (bindings.length > 0) {
+      this.portalClosed = this.portal(bindings, attempt.signal, (result) => {
+        if (attempt.signal.aborted) return;
+        for (const { key } of bindings) {
+          if (typeof result === "string") {
+            this.portalStatuses.set(key, { state: result });
+          } else {
+            const trigger = result.get(key);
+            this.portalStatuses.set(key, trigger
+              ? { state: "active", trigger }
+              : { state: "rejected" });
+          }
+        }
+        this.onPortalStatusChanged?.();
+      });
+    }
+    this.onPortalStatusChanged?.();
   }
 
   /** Release every native shortcut PwrSnap actually owns before the DOM
@@ -366,6 +468,20 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
       throw new Error("hotkey registration manager has not been initialized");
     }
     if (this.suspended) return this.statusSnapshot();
+
+    if (this.portal !== undefined) {
+      this.portalAttempt?.abort();
+      for (const [kind, status] of this.portalStatuses) {
+        if (status.state === "active" || status.state === "submitted") {
+          this.restoreAfterSuspension.add(kind);
+          this.portalStatuses.delete(kind);
+        }
+      }
+      this.active.clear();
+      this.suspended = true;
+      this.onPortalStatusChanged?.();
+      return this.statusSnapshot();
+    }
 
     const before = new Map(this.active);
     // Restore only shortcuts that had real native ownership when the lease
@@ -452,6 +568,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
       }
     }
     this.restoreAfterSuspension.clear();
+    this.submitPortal();
     return this.statusSnapshot();
   }
 
@@ -464,20 +581,26 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
     const status = {} as HotkeyRegistrationStatusSnapshot;
     for (const kind of HOTKEY_KINDS) {
       const accelerator = this.configured.get(kind) ?? "";
-      const failure = this.failures.get(kind) ?? null;
+      const portal = this.portalStatuses.get(kind);
+      const failure = portal?.state === "cancelled"
+        ? { code: "portal_cancelled" as const, message: "The desktop shortcut confirmation was dismissed. Retry to open it again." }
+        : portal?.state === "rejected"
+          ? { code: "portal_rejected" as const, message: "The desktop did not bind this shortcut. Retry or choose another combination." }
+          : this.failures.get(kind) ?? null;
       status[kind] = {
         key: kind,
         accelerator,
         state:
           accelerator === ""
             ? "unbound"
-            : this.active.has(kind)
+            : portal?.state ?? (this.active.has(kind)
               ? "active"
               : this.suspended && failure === null
                 ? "suspended"
               : this.initialized
                 ? "inactive"
-                : "pending",
+                : "pending"),
+        ...(portal?.trigger === undefined ? {} : { portalTrigger: portal.trigger }),
         failure
       };
     }
@@ -491,7 +614,10 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
       throw new Error("hotkey registration manager has not been initialized");
     }
     const persisted = this.configured.get(kind) ?? "";
-    if (persisted === "" || this.active.has(kind)) return this.statusSnapshot();
+    const bound = this.portal === undefined
+      ? this.active.has(kind)
+      : this.portalStatuses.get(kind)?.state === "active";
+    if (persisted === "" || bound) return this.statusSnapshot();
     // A Retry cannot acquire a native accelerator while the DOM recorder
     // owns keyboard input. Lease end will retry every desired binding.
     if (this.suspended) return this.statusSnapshot();
@@ -525,6 +651,8 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
 
     this.active.set(kind, accelerator);
     this.failures.delete(kind);
+    this.portalStatuses.delete(kind);
+    this.submitPortal();
     return this.statusSnapshot();
   }
 
@@ -543,7 +671,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
     try {
       for (const kind of changed) {
         const accelerator = desired.get(kind) ?? "";
-        if (accelerator === "") continue;
+        if (accelerator === "" || this.portal !== undefined) continue;
         this.registerOrThrow(kind, accelerator, () => undefined);
         staged.push(accelerator);
       }
@@ -568,6 +696,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
           this.configured.set(kind, nextHotkeys[kind] ?? "");
         }
         for (const kind of changed) {
+          this.portalStatuses.delete(kind);
           this.failures.delete(kind);
           if ((desired.get(kind) ?? "") === "") {
             this.restoreAfterSuspension.delete(kind);
@@ -669,6 +798,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
     accelerator: string,
     callback = this.callback(kind)
   ): HotkeyRegistrationFailure | null {
+    if (this.portal !== undefined) return null;
     // Electron's Wayland path can replace a process-local callback. Check
     // before registering so managed shortcuts leave transient owners alone.
     // This API only checks this process. A false result cannot identify an

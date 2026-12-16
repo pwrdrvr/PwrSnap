@@ -28,7 +28,8 @@ import {
   cacheUrl,
   dispatch,
   dispatchInteractiveCapture,
-  startCaptureDrag
+  startCaptureDrag,
+  subscribe
 } from "../../lib/pwrsnap";
 import { copyImagePreset, copyImagePresetPath } from "../../lib/clipboard-copy";
 import { useLibrary } from "../../lib/useLibrary";
@@ -274,6 +275,9 @@ export function TrayMenu() {
     return () => document.removeEventListener("visibilitychange", refreshWhenVisible);
   }, []);
 
+  useEffect(() => subscribe(EVENT_CHANNELS.hotkeyStatusChanged, () => {
+    setRegistrationStatusRefresh((value) => value + 1);
+  }), []);
   const activeHk = (key: HotkeySettingKey): string[] =>
     activeTrayHotkeyKeys(hotkeys, registrationStatus, key, shortcutPlatform);
   // `data-tip-keys` takes the chord as one string, written the way the

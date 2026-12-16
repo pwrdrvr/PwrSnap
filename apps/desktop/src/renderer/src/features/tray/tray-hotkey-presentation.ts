@@ -39,5 +39,7 @@ export function activeTrayHotkeyKeys(
   ) {
     return [];
   }
-  return acceleratorToDisplayKeys(accelerator, platform);
+  return registration.portalTrigger === undefined
+    ? acceleratorToDisplayKeys(accelerator, platform)
+    : [registration.portalTrigger];
 }

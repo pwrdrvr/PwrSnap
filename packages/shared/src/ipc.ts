@@ -154,6 +154,7 @@ export const EVENT_CHANNELS = {
    */
   recordingControllerArm: "events:recording-controller:arm",
   settingsChanged: "events:settings:changed",
+  hotkeyStatusChanged: "events:settings:hotkey-status-changed",
   /**
    * Main (the status owner) → every BrowserWindow, relayed across the
    * process split: what macOS reports about Apple's on-device model changed.

@@ -194,6 +194,7 @@ import {
   installTray,
   setExtraTrayMenuItems,
   setTrayHotkeys,
+  refreshNativeTrayMenu,
   traySurfaceForPlatform
 } from "../tray";
 
@@ -461,6 +462,30 @@ describe("the Linux menu is re-published on every input that can change it", () 
       accelerator: "Control+Shift+C",
       registerAccelerator: false
     });
+  });
+
+  test("a portal response updates the published tray hint without a settings write", () => {
+    installTray();
+    const status = activeStatusFor(DEFAULT_HOTKEYS)();
+    setTrayHotkeys(DEFAULT_HOTKEYS, () => status);
+
+    for (const [state, label, trigger] of [
+      ["submitted", "Quick Capture… (awaiting desktop confirmation)", undefined],
+      ["cancelled", "Quick Capture… (shortcut confirmation dismissed)", undefined],
+      ["rejected", "Quick Capture… (shortcut unavailable)", undefined],
+      ["active", "Quick Capture…  Shift+Ctrl+J", "Shift+Ctrl+J"]
+    ] as const) {
+      status.quickCapture = {
+        ...status.quickCapture,
+        state,
+        ...(trigger ? { portalTrigger: trigger } : {})
+      };
+      const before = publishCount();
+      refreshNativeTrayMenu();
+      expect(publishCount()).toBe(before + 1);
+      expect(latestTray().templates.at(-1)![0]).toHaveProperty("label", label);
+      expect(latestTray().templates.at(-1)![0]).not.toHaveProperty("accelerator");
+    }
   });
 
   test("the dev seeder's extra items republish on both set and restore", () => {

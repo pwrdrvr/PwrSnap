@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import {
   DEFAULT_HOTKEYS,
+  EVENT_CHANNELS,
   defaultHotkeysForPlatform,
   type HotkeyRegistrationStatusSnapshot,
   type Settings
@@ -76,6 +77,7 @@ async function renderPage(
     platform?: "linux" | "win32";
     hotkeyStatus?: HotkeyRegistrationStatusSnapshot;
     retryStatus?: HotkeyRegistrationStatusSnapshot;
+    on?: (channel: string, handler: () => void) => () => void;
   } = {}
 ): Promise<HTMLDivElement> {
   const hotkeyStatus = options.hotkeyStatus ?? activeStatus(settings.hotkeys);
@@ -94,15 +96,16 @@ async function renderPage(
           : name === "settings:endHotkeyRecording"
             ? { ended: true }
             : name === "settings:retryHotkey"
-              ? (options.retryStatus ?? hotkeyStatus)
-              : hotkeyStatus
+              ? structuredClone(options.retryStatus ?? hotkeyStatus)
+              : structuredClone(hotkeyStatus)
     })
   );
   Object.defineProperty(window, "pwrsnapApi", {
     configurable: true,
     value: {
       platform: options.platform ?? "win32",
-      dispatch: dispatchMock
+      dispatch: dispatchMock,
+      on: options.on ?? (() => () => undefined)
     }
   });
   contextValue = {
@@ -242,6 +245,41 @@ describe("HotkeysPage recorder ownership", () => {
     );
     expect(buttonByName("Retry Quick Capture hotkey")).not.toBeNull();
     expect(view.textContent).toContain("Ctrl");
+  });
+
+  test("portal updates refresh a saved shortcut from submitted to dismissed and bound", async () => {
+    const settings = settingsWith();
+    const status = activeStatus(settings.hotkeys);
+    status.quickCapture.state = "submitted";
+    let notify: (() => void) | undefined;
+    const view = await renderPage(settings, {
+      platform: "linux",
+      hotkeyStatus: status,
+      on: (channel, handler) => {
+        if (channel === EVENT_CHANNELS.hotkeyStatusChanged) notify = handler;
+        return () => undefined;
+      }
+    });
+    expect(view.textContent).toContain("Quick Capture is awaiting desktop confirmation");
+    expect(buttonByName("Retry Quick Capture hotkey")).not.toBeNull();
+
+    await act(async () => {
+      status.quickCapture = { ...status.quickCapture, state: "cancelled", failure: {
+        code: "portal_cancelled", message: "The desktop shortcut confirmation was dismissed."
+      } };
+      notify?.();
+    });
+    expect(view.textContent).toContain("The desktop shortcut confirmation was dismissed.");
+    expect(buttonByName("Retry Quick Capture hotkey")).not.toBeNull();
+
+    await act(async () => {
+      status.quickCapture = {
+        ...status.quickCapture, state: "active", failure: null, portalTrigger: "Shift+Ctrl+J"
+      };
+      notify?.();
+    });
+    expect(view.textContent).toContain("Desktop shortcut · Shift+Ctrl+J");
+    expect(view.querySelector('[aria-label="Retry Quick Capture hotkey"]')).toBeNull();
   });
 
   test("Retry replaces the inactive warning with active status", async () => {

@@ -202,6 +202,11 @@ export class HotkeyRecorderSuspension {
         await this.transferInputSuspension(ownerWindowId, ownerDocumentId);
       }
       if (!this.isCurrentIntent(intent)) {
+        // The requesting document can disappear while the portal is closing.
+        // If no old lease or replacement intent owns this suspension, undo it.
+        if (this.active === null && this.latestIntent === null) {
+          await this.restoreNativeOwnership(coordinator);
+        }
         return this.rejectedAttempt(sessionId, generation, ownerWindowId);
       }
 
@@ -336,6 +341,9 @@ export class HotkeyRecorderSuspension {
     const suspendedParticipants: HotkeyRecorderSuspensionParticipant[] = [];
     try {
       manager?.suspendNative();
+      // Wayland releases its compositor grabs when the portal session closes.
+      const release = manager?.waitForNativeRelease?.();
+      if (release !== undefined) await release;
       for (const participant of this.participants.values()) {
         participant.suspend();
         suspendedParticipants.push(participant);

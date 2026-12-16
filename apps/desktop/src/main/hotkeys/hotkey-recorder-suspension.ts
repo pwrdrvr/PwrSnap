@@ -193,14 +193,20 @@ export class HotkeyRecorderSuspension {
         return this.rejectedAttempt(sessionId, generation, ownerWindowId);
       }
       coordinator.registrationManager?.initialize(settings.hotkeys);
-      if (!this.nativeSuspended) {
-        await this.acquireNativeSuspension(
-          coordinator,
-          ownerWindowId,
-          ownerDocumentId
-        );
-      } else {
-        await this.transferInputSuspension(ownerWindowId, ownerDocumentId);
+      try {
+        if (!this.nativeSuspended) {
+          await this.acquireNativeSuspension(
+            coordinator,
+            ownerWindowId,
+            ownerDocumentId
+          );
+        } else {
+          await this.transferInputSuspension(ownerWindowId, ownerDocumentId);
+        }
+      } catch (cause) {
+        if (this.isCurrentIntent(intent)) this.latestIntent = null;
+        await this.restoreUnownedSuspension(coordinator);
+        throw cause;
       }
       if (!this.isCurrentIntent(intent)) {
         await this.restoreUnownedSuspension(coordinator);
@@ -440,13 +446,15 @@ export class HotkeyRecorderSuspension {
     reason: string,
     coordinator: HotkeyRecorderOwnershipCoordinator
   ): Promise<void> {
-    const ownerWindowId = this.active?.ownerWindowId;
+    const lease = this.active;
     this.clearTimeout();
     this.active = null;
-    this.latestIntent = null;
-    if (this.nativeSuspended) await this.restoreNativeOwnership(coordinator);
+    if (this.latestIntent?.requestToken === lease?.requestToken) this.latestIntent = null;
+    // A newer begin queued behind this release inherits the suspension.
+    // Its own cancellation or failure restores native ownership.
+    await this.restoreUnownedSuspension(coordinator);
     this.logger.info("hotkey recorder native suspension lease ended", {
-      ownerWindowId,
+      ownerWindowId: lease?.ownerWindowId,
       reason
     });
   }
@@ -475,12 +483,6 @@ export class HotkeyRecorderSuspension {
         current.token !== expected.token ||
         current.sessionId !== expected.sessionId ||
         current.ownerWindowId !== expected.ownerWindowId
-      ) {
-        return;
-      }
-      if (
-        this.latestIntent !== null &&
-        this.latestIntent.requestToken !== expected.requestToken
       ) {
         return;
       }

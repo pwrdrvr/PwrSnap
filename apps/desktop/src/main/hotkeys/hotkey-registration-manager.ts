@@ -90,6 +90,11 @@ type PortalBinding = {
 
 export type PortalOutcome = ReadonlyMap<string, string | null> | "cancelled" | "rejected";
 
+type PortalStatus = {
+  state: "submitted" | "active" | "rejected" | "cancelled";
+  trigger?: string | null;
+};
+
 export type HotkeyPortal = (
   bindings: readonly PortalBinding[],
   signal: AbortSignal,
@@ -147,10 +152,7 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
   private portalAttempt: AbortController | undefined;
   private portalClosed: Promise<void> | void = undefined;
   private readonly portalPreviouslyBound = new Set<HotkeyKind>();
-  private readonly portalStatuses = new Map<HotkeyKind, {
-    state: "submitted" | "active" | "rejected" | "cancelled";
-    trigger?: string | null;
-  }>();
+  private readonly portalStatuses = new Map<HotkeyKind, PortalStatus>();
   private readonly callbacks = new Map<HotkeyKind, () => void>();
   private active = new Map<HotkeyKind, string>();
   private configured = new Map<HotkeyKind, string>();
@@ -448,23 +450,29 @@ export class HotkeyRegistrationManager implements HotkeyRegistrationCoordinator 
       this.portalClosed = this.portal(bindings, attempt.signal, (result) => {
         if (attempt.signal.aborted) return;
         let restore = false;
+        let changed = false;
         for (const { key } of bindings) {
+          let next: PortalStatus;
           if (typeof result !== "string" && result.has(key)) {
             this.portalPreviouslyBound.add(key);
-            this.portalStatuses.set(key, { state: "active", trigger: result.get(key) || null });
+            next = { state: "active", trigger: result.get(key) || null };
           } else if (awaitingInitialResult && restoreOnFailure && this.portalPreviouslyBound.has(key)) {
             // The previous session was closed to submit this set. Replay its
             // approved bindings once, leaving any newly failed rows alone.
-            this.portalStatuses.set(key, { state: "submitted" });
+            next = { state: "submitted" };
             restore = true;
           } else {
             this.portalPreviouslyBound.delete(key);
-            this.portalStatuses.set(key, { state: result === "cancelled" ? result : "rejected" });
+            next = { state: result === "cancelled" ? result : "rejected" };
           }
+          const previous = this.portalStatuses.get(key);
+          if (previous?.state === next.state && previous.trigger === next.trigger) continue;
+          this.portalStatuses.set(key, next);
+          changed = true;
         }
         awaitingInitialResult = false;
         if (restore) this.submitPortal(false);
-        else this.onPortalStatusChanged?.();
+        else if (changed) this.onPortalStatusChanged?.();
       });
     }
     this.onPortalStatusChanged?.();

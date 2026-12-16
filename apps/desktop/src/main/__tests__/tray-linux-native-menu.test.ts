@@ -464,6 +464,14 @@ describe("the Linux menu is re-published on every input that can change it", () 
     });
   });
 
+  test("builds a native menu from a single registration snapshot", () => {
+    const resolve = vi.fn(activeStatusFor(DEFAULT_HOTKEYS));
+    setTrayHotkeys(DEFAULT_HOTKEYS, resolve);
+    const template = buildTrayContextMenuTemplate(undefined, "linux");
+    expect(labelsOf(template)).toContain("Quick Capture…");
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
   test("a portal response updates the published tray hint without a settings write", () => {
     installTray();
     const status = activeStatusFor(DEFAULT_HOTKEYS)();

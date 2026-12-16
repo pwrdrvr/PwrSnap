@@ -286,7 +286,8 @@ jobs:
 
       - name: Test recording audio with Ubuntu FFmpeg 6.1.1
         if: needs.changes.outputs.ffmpeg == 'true'
-        timeout-minutes: 5
+        # A cold image build can take over five minutes before tests start.
+        timeout-minutes: 10
         run: |
           # Newer FFmpeg builds keep the tail even without the #766 fix.
           # Run the decoded-audio oracle on the affected build in isolation.

@@ -284,26 +284,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Test recording audio with Ubuntu FFmpeg 6.1.1
-        if: needs.changes.outputs.ffmpeg == 'true'
+  recording-audio-ffmpeg:
+    name: Recording audio (Ubuntu FFmpeg 6.1.1)
+    # Noble provides the exact FFmpeg build that reproduces #766.
+    runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.ffmpeg == 'true'
+    timeout-minutes: 20
+    env:
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      # The shared Linux dependency cache follows ubuntu-latest.
+      - name: Install Node.js and dependencies
+        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        timeout-minutes: 10
+        with:
+          node-version: "^24.22.0"
+          dependency-cache: node-modules
+          cache-mode: populate
+          cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
+          cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
+
+      - name: Install Ubuntu FFmpeg 6.1.1
         timeout-minutes: 5
         run: |
-          # Newer FFmpeg builds keep the tail even without the #766 fix.
-          # Run the decoded-audio oracle on the affected build in isolation.
-          docker build --platform linux/amd64 --tag pwrsnap-ci-noble-ffmpeg - <<'DOCKERFILE'
-          FROM ubuntu:24.04
-          RUN apt-get update \
-            && apt-get install -y --no-install-recommends ffmpeg=7:6.1.1-3ubuntu5 \
-            && rm -rf /var/lib/apt/lists/*
-          DOCKERFILE
-          docker run --rm --platform linux/amd64 --network none \
-            --user "$(id -u):$(id -g)" --workdir /workspace --env HOME=/tmp \
-            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
-            --mount "type=bind,source=$(readlink -f "$(command -v node)"),target=/usr/local/bin/node,readonly" \
-            --env PWRSNAP_FFMPEG_PATH=/usr/bin/ffmpeg --env PWRSNAP_REQUIRE_AUDIO_FFMPEG=1 \
-            pwrsnap-ci-noble-ffmpeg node node_modules/vitest/vitest.mjs run \
-            --config vitest.workspace.ts --project desktop-main --testTimeout=30000 \
-            apps/desktop/src/main/recording/__tests__/recording-exporter-audio-ffmpeg.test.ts
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg=7:6.1.1-3ubuntu5
+          test "$(dpkg-query -W -f='${Version}' ffmpeg)" = '7:6.1.1-3ubuntu5'
+
+      - name: Test recording audio with Ubuntu FFmpeg 6.1.1
+        timeout-minutes: 5
+        env:
+          PWRSNAP_FFMPEG_PATH: /usr/bin/ffmpeg
+          PWRSNAP_REQUIRE_AUDIO_FFMPEG: "1"
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          --config vitest.workspace.ts --project desktop-main --testTimeout=30000
+          apps/desktop/src/main/recording/__tests__/recording-exporter-audio-ffmpeg.test.ts
 
   desktop-e2e:
     # Renamed from "Desktop E2E": that name is now the aggregate job at the
@@ -804,7 +824,7 @@ jobs:
     # satisfied — the gate would silently stop gating.
     name: Desktop E2E
     runs-on: ubuntu-latest
-    needs: [changes, install-deps, windows-install-deps, lint, build, test, desktop-e2e, desktop-e2e-macos, windows-e2e, windows]
+    needs: [changes, install-deps, windows-install-deps, lint, build, test, recording-audio-ffmpeg, desktop-e2e, desktop-e2e-macos, windows-e2e, windows]
     if: always()
     timeout-minutes: 5
     steps:
@@ -816,6 +836,8 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          FFMPEG_SELECTED: ${{ needs.changes.outputs.ffmpeg }}
+          FFMPEG_RESULT: ${{ needs.recording-audio-ffmpeg.result }}
           CLASSIFIED: ${{ needs.changes.result }}
           LINUX_SELECTED: ${{ needs.changes.outputs.linux_e2e }}
           MACOS_SELECTED: ${{ needs.changes.outputs.macos_e2e }}
@@ -854,6 +876,7 @@ jobs:
           require "Lint" "$LINT_RESULT" "$CODE_SELECTED"
           require "Build" "$BUILD_RESULT" "$CODE_SELECTED"
           require "Test" "$TEST_RESULT" "$CODE_SELECTED"
+          require "Recording audio (Ubuntu FFmpeg 6.1.1)" "$FFMPEG_RESULT" "$FFMPEG_SELECTED"
           windows_install=false
           if [[ "$WINDOWS_UNIT_SELECTED" == true && "$WINDOWS_SELECTED" == true ]]; then windows_install=true; fi
           require "Windows install" "$WINDOWS_INSTALL_RESULT" "$windows_install"

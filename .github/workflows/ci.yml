@@ -297,16 +297,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      # The shared Linux dependency cache follows ubuntu-latest.
+      # This job installs its own dependencies using the pnpm store cache.
       - name: Install Node.js and dependencies
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
           node-version: "^24.22.0"
-          dependency-cache: node-modules
-          cache-mode: populate
-          cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
-          cache-inputs: ${{ env.PWRSNAP_DEPENDENCY_CACHE_INPUTS }}
 
       - name: Install Ubuntu FFmpeg 6.1.1
         timeout-minutes: 5

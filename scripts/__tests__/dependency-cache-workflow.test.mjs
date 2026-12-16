@@ -114,6 +114,12 @@ describe("CI dependency cache contract", () => {
     expect(jobs[job]).toContain("run: pnpm exec node scripts/ci/run-unit-selection.mjs");
   });
 
+  test("the standalone FFmpeg job installs dependencies on package cache hits", () => {
+    const audio = jobs["recording-audio-ffmpeg"];
+    expect(audio).toContain(`uses: pwrdrvr/configure-nodejs@${actionSha}`);
+    expect(audio).not.toMatch(/^\s+(?:dependency-cache|cache-mode|lookup-only):/m);
+  });
+
   test("the reviewed action revision binds every invocation and completed cache", () => {
     expect(ci).toContain(`PWRSNAP_DEPENDENCY_CACHE_POLICY: pwrsnap-install-v1-${actionSha}`);
     for (const name of readdirSync(resolve(root, ".github/workflows"))) {

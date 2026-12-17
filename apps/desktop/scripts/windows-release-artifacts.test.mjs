@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   WINDOWS_ALIAS_NAMES,
   installerName as productionInstallerName,
+  verifyWindowsUpdater,
   writeWindowsChecksums,
   writeWindowsReleaseAliases,
 } from "./windows-release-artifacts.mjs";
@@ -24,6 +25,31 @@ function installerName(arch) {
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
+
+test("Windows feed describes the exact signed installer and legacy updater fields", () => {
+  const dist = fixture();
+  const path = join(dist, "latest.yml");
+  const valid = readFileSync(path, "utf8");
+  expect(() => verifyWindowsUpdater(dist, version)).not.toThrow();
+
+  for (const [pattern, replacement] of [
+    [/version: .+/, "version: 2.0.0"],
+    [/url: .+/, "url: wrong.exe"],
+    [/path: .+/, "path: wrong.exe"],
+    [/size: \d+/, "size: 0"],
+    [/    sha512: .+/, "    sha512: wrong"],
+    [/^sha512: .+/m, "sha512: wrong"],
+  ]) {
+    const stale = valid.replace(pattern, replacement);
+    expect(stale).not.toBe(valid);
+    writeFileSync(path, stale);
+    expect(() => verifyWindowsUpdater(dist, version)).toThrow("latest.yml");
+  }
+
+  writeFileSync(path, valid);
+  writeFileSync(join(dist, installerName("x64")), "different installer");
+  expect(() => verifyWindowsUpdater(dist, version)).toThrow("SHA-512 or size");
+});
 
 // electron-builder's own Windows output: the installer, its blockmap, and a
 // latest.yml naming that installer, in the exact shape a published release

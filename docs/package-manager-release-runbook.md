@@ -188,7 +188,13 @@ for that exact tag. Read the versioned HTTPS URLs, SHA-256 digests and byte
 counts from GitHub Release metadata. Check the manifest's `InstallerSha256`
 against the Windows x64 NSIS installer digest and the cask's `sha256` against
 the universal DMG digest. Routine handoff and manifest preparation use this
-metadata without downloading either installer locally.
+metadata without downloading either installer locally when the snapshot is
+available. If the publishing run predates the snapshot or it expired, take only
+the channel's versioned installer from the retained Actions artifact for the
+exact tag. In a temporary directory, compare its byte count and SHA-256 with
+current GitHub metadata and, for Windows, the artifact's `SHA256SUMS`. Remove
+the temporary files after verification. If neither the verified snapshot nor
+the required original artifact is available, report a channel update blocker.
 
 Acquire bytes from original Actions artifacts for the native channel checks
 below. Missing assets, differing hashes, invalid signatures, or failed smoke
@@ -207,9 +213,10 @@ the [full Windows checklist](windows/winget/README.md) and reuse its
   For current releases, ARP `DisplayName` is `PwrSnap`, not `PwrSnap 1.0.3`.
   Preserve confirmed ProductCode `c8b3bdba-25e5-5dbd-b016-8e6ce14b4982`, x64,
   user scope and silent `/S`; verify against the actual install.
-- **Existing package:** prefer Microsoft's `wingetcreate update` to download,
-  parse and generate the next version, then inspect its output. Do not use
-  `--submit` until validation is complete; do not replace old version manifests.
+- **Existing package:** copy the previous accepted version's three manifests to
+  a new version directory. Update the three `PackageVersion` fields, installer
+  URL, SHA-256, release date, and release-notes URL from the verified metadata.
+  Keep the previous manifests available for upgrade validation.
 
 For native Winget validation, download `windows-installer` from the exact
 stable tag's successful release run into a temporary directory on the Windows
@@ -221,13 +228,9 @@ Substitute the chosen version and actual generated manifest directory:
 
 ```powershell
 $version = '<eligible-version>'
-$url = "https://github.com/pwrdrvr/PwrSnap/releases/download/v$version/PwrSnap-$version-windows-x64-setup.exe"
 $assetDir = '<verified windows-installer artifact directory>'
 $installer = Join-Path $assetDir "PwrSnap-$version-windows-x64-setup.exe"
-# Existing remote package only; not usable before the first submission merges.
-wingetcreate update PwrDrvr.PwrSnap --version $version --urls $url --out .local\winget
-$manifestDir = ".local\winget\manifests\p\PwrDrvr\PwrSnap\$version"
-# For a first submission, point this at the prepared three-file payload instead.
+$manifestDir = '<prepared three-file manifest directory>'
 winget validate --manifest $manifestDir
 Get-AuthenticodeSignature $installer |
   Format-List Status,SignerCertificate

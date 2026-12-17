@@ -322,20 +322,51 @@ GitHub Release metadata with the files supplied by the signing jobs. It also
 compares the published notes with the tagged changelog. For routine handoff,
 confirm those checks passed in the publication log, reuse the platform jobs'
 signing, notarization and updater checks, and inspect GitHub Release metadata.
-These checks require no local binary downloads.
+These checks require no local binary downloads when the run has the verified
+metadata snapshot and platform checks below. The Windows signing job checks
+`latest.yml` against the signed installer before uploading it.
+
+Set `tag` to the exact release tag and `run_id` to the successful run that
+published it. Confirm the run head matches the signed tag and the publication
+job succeeded. Compare the current inventory with the snapshot that CI saved
+after it verified the artifact bytes:
 
 ```bash
+tag='vX.Y.Z'
+run_id='<publishing-run-id>'
 gh release view "$tag" --repo pwrdrvr/PwrSnap --json body,isDraft,isPrerelease,url
-gh api "repos/pwrdrvr/PwrSnap/releases/tags/$tag" \
-  --jq '.assets[] | {name, size, digest}'
+(
+  set -e
+  evidence="$(mktemp -d)"
+  trap 'rm -- "$evidence/verified-release-metadata.json" "$evidence/current.json" 2>/dev/null || true; rmdir -- "$evidence"' EXIT
+  gh run download "$run_id" --repo pwrdrvr/PwrSnap \
+    --name verified-release-metadata --dir "$evidence"
+  gh api "repos/pwrdrvr/PwrSnap/releases/tags/$tag" > "$evidence/current.json"
+  node scripts/release/verify-published-assets.mjs --compare-metadata "$tag" \
+    "$evidence/verified-release-metadata.json" "$evidence/current.json"
+)
+```
+
+An inventory mismatch blocks verification. If the snapshot is missing or
+expired, compare the assets needed for the handoff directly with the original
+Actions artifacts. Hash the versioned files and compare their sizes and SHA-256
+digests with current release metadata. A release without the Windows updater
+CI check needs an explicit feed check using its original `windows-installer`
+artifact. From a checkout with dependencies installed, run:
+
+```bash
+windows_artifact_dir='<temporary windows-installer artifact directory>'
+node apps/desktop/scripts/windows-release-artifacts.mjs --verify-updater \
+  "$windows_artifact_dir" "${tag#v}"
 ```
 
 For a specific native smoke test or diagnostic, get only the required platform
 artifact from the successful Actions run that published the exact tag. Use a
 temporary directory on the test machine, compare the chosen file's size and
 SHA-256 with the release metadata, and remove the temporary files after the
-check. If the artifact has expired, report which check is blocked. Public
-release downloads increment the download counters.
+check. Use the same cleanup for legacy artifact verification. If the required
+CI evidence and original files are unavailable, report which check is blocked.
+Public release downloads increment the download counters.
 
 ### Stable asset aliases
 

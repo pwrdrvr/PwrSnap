@@ -327,17 +327,9 @@ The ones that matter for a submission shaped like ours:
 ## Keeping the manifest current
 
 Use the [package-manager release runbook](../../package-manager-release-runbook.md)
-on every release. There is no PwrSnap CI submission wiring. Check the remote
-package and existing PRs first: `wingetcreate update` requires an existing
-accepted package and cannot create the first submission. Once published,
-prefer generating a payload without submitting, then validate on Windows:
-
-```powershell
-wingetcreate update PwrDrvr.PwrSnap --urls "https://github.com/pwrdrvr/PwrSnap/releases/download/v<version>/PwrSnap-<version>-windows-x64-setup.exe" --version <version> --out .local\winget
-```
-
-**For a first submission or manual bump**, copy the previous
-version's three files, then change:
+on every release. Check the remote package and existing PRs first. For a first
+submission, copy the starter manifests. For an update, copy the previous
+accepted version's three manifests. Use verified release metadata to change:
 
 - `PackageVersion` — all three files.
 - `InstallerUrl`, `InstallerSha256`, `ReleaseDate` — installer manifest.

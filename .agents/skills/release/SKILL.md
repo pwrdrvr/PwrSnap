@@ -394,13 +394,12 @@ On failure, inspect logs yourself:
 gh run view <run-id> --log-failed
 ```
 
-After success, verify the publication log reports that the published asset names,
-sizes, and SHA-256 digests match the signed Actions artifacts. Inspect the release
-with `gh release view v<version>`. For checks that need the actual bytes, follow
-the [artifact verification procedure](../../../docs/desktop-release-runbook.md#verify-published-assets).
-Use the original release run's Actions artifacts for automated verification and
-package preparation. Public asset downloads increment the release counters.
-If the original artifacts are unavailable, report what could not be verified.
+After success, reuse the release workflow's signing, updater, and publication
+checks. Confirm the publication log reports matching asset names, sizes, and
+SHA-256 digests and inspect the public release metadata. Routine release
+verification requires no local binary downloads. For a specific native smoke
+test or diagnostic, use only the needed original Actions artifact and clean up
+afterward. See [Verify published assets](../../../docs/desktop-release-runbook.md#verify-published-assets).
 
 Expect signed/notarized universal and Apple Silicon macOS DMG/ZIP pairs,
 `PwrSnap.dmg` (universal), `PwrSnap-arm64.dmg`, and one merged `latest-mac.yml`
@@ -439,7 +438,9 @@ After asset/notes verification, repeat the remote baseline and perform the
 **After publication or manual promotion** steps in the
 [package-manager runbook](../../../docs/package-manager-release-runbook.md).
 This is required even when the new release must wait for manual promotion:
-check existing stable-channel lag and prepare or advance eligible updates.
+check existing stable-channel lag and prepare or advance eligible updates. Use
+CI-verified release metadata to prepare manifests. Acquire installer bytes only
+for a native validation that requires them.
 Inspect `distribution-audit-after`'s report; a complete source audit still does
 not prove client indexing, installation or upgrade. No audit uses the read token
 to submit manifests or prove Homebrew publication.

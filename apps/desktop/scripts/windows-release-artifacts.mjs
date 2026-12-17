@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
 import { isCliEntrypoint } from "../../../scripts/lib/cli-entrypoint.mjs";
 
 // Windows installers are conventionally named for a human reading a Downloads
@@ -50,6 +51,26 @@ function sha256(bytes) {
 
 export function installerName(version, arch) {
   return `PwrSnap-${version}-windows-${arch}${INSTALLER_SUFFIX}`;
+}
+
+export function verifyWindowsUpdater(dist, version, packageManifest = new URL("../package.json", import.meta.url)) {
+  const require = createRequire(packageManifest);
+  const { parseUpdateInfo } = require("electron-updater/out/providers/Provider");
+  const feed = join(dist, "latest.yml");
+  const info = parseUpdateInfo(readFileSync(feed, "utf8"), "latest.yml", feed);
+  const installer = installerName(version, "x64");
+  if (info.version !== version || info.path !== installer ||
+      info.files?.length !== 1 || info.files[0].url !== installer) {
+    throw new Error(`latest.yml must target ${installer} for version ${version}`);
+  }
+  const bytes = readFileSync(join(dist, installer));
+  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  if (info.sha512 !== sha512 || info.files[0].sha512 !== sha512 || info.files[0].size !== bytes.length) {
+    throw new Error(`latest.yml SHA-512 or size does not match ${installer}`);
+  }
+  if (statSync(join(dist, `${installer}.blockmap`)).size === 0) {
+    throw new Error(`Empty blockmap for ${installer}`);
+  }
 }
 
 export function windowsInstallerArtifacts(distDir) {
@@ -181,7 +202,15 @@ export function writeWindowsReleaseAliases(dist, version) {
 // same directory package-win.mjs builds, so the version comes from the packaged
 // package.json instead of being restated in workflow YAML.
 if (isCliEntrypoint(import.meta.url)) {
-  const stage = process.argv[2];
+  const [stage, dist, artifactVersion] = process.argv.slice(2);
+  if (stage === "--verify-updater") {
+    if (!dist || !artifactVersion) {
+      throw new Error("usage: windows-release-artifacts.mjs --verify-updater <artifact-dir> <version>");
+    }
+    verifyWindowsUpdater(dist, artifactVersion);
+    console.log(`Verified Windows updater metadata for ${artifactVersion}`);
+    process.exit(0);
+  }
   if (!stage) {
     console.error("usage: windows-release-artifacts.mjs <release-stage-dir>");
     process.exit(1);
@@ -197,6 +226,8 @@ if (isCliEntrypoint(import.meta.url)) {
     process.exit(1);
   }
   const { version } = JSON.parse(readFileSync(manifest, "utf8"));
+  verifyWindowsUpdater(join(stage, "dist"), version, resolve(manifest));
+  console.log(`Verified Windows updater metadata for ${version}`);
   const aliases = writeWindowsReleaseAliases(join(stage, "dist"), version);
   for (const { installer, alias } of aliases) {
     console.log(`  ${alias} <- ${installer}`);

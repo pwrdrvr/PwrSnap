@@ -711,7 +711,8 @@ jobs:
         # page. It must be cut here, from the installer that just passed
         # Authenticode verification, and never from an unsigned intermediate.
         # The versioned installer stays: latest.yml names it and
-        # electron-updater fetches it by that name.
+        # electron-updater fetches it by that name. Check latest.yml against the
+        # signed versioned installer before making the alias.
         #
         # The naming rule, why the alias stays out of SHA256SUMS, and every
         # refusal live in the script, next to the unit tests that pin them.
@@ -719,7 +720,7 @@ jobs:
         run: |
           node apps/desktop/scripts/windows-release-artifacts.mjs apps/desktop/release-stage
           if ($LASTEXITCODE -ne 0) {
-            throw "Cutting the stable Windows alias failed (exit code $LASTEXITCODE)."
+            throw "Windows updater or installer alias verification failed (exit code $LASTEXITCODE)."
           }
           $payload = Join-Path $env:RUNNER_TEMP "pwrsnap-ffmpeg-artifact"
           Copy-Item "$payload/manifest.json" "apps/desktop/release-stage/dist/ffmpeg-8.1.1-windows-x64-manifest.json"
@@ -902,6 +903,16 @@ jobs:
           jq -e '.prerelease == true' "$metadata" > /dev/null
           node release-tools/scripts/release/verify-published-assets.mjs "$RELEASE_TAG" "$notes" "$metadata" \
             "${mac_assets[@]}" "${windows_assets[@]}" "${linux_assets[@]}"
+          jq '{tag_name, draft, assets: [.assets[] | {name, state, size, digest}]}' "$metadata" \
+            > "$RUNNER_TEMP/verified-release-metadata.json"
+
+      - name: Retain verified release asset metadata
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: verified-release-metadata
+          path: ${{ runner.temp }}/verified-release-metadata.json
+          if-no-files-found: error
+          retention-days: 90
 
   distribution-audit-after:
     name: Inspect Winget and Homebrew after publication

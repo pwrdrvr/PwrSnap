@@ -6,6 +6,26 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const helpers = import("./verify-published-assets.mjs");
 
+test("a verified asset snapshot detects later replacement but allows promotion and reordering", async () => {
+  const { verifyPublishedMetadata } = await helpers;
+  const tag = "v1.4.15";
+  const mac = { name: "PwrSnap-1.4.15-universal.dmg", state: "uploaded", size: 3, digest: `sha256:${"a".repeat(64)}` };
+  const win = { ...mac, name: "PwrSnap-1.4.15-windows-x64-setup.exe", digest: `sha256:${"b".repeat(64)}` };
+  const snapshot = { tag_name: tag, draft: false, prerelease: true, assets: [mac, win] };
+  const promoted = { ...snapshot, prerelease: false, assets: [win, mac] };
+  verifyPublishedMetadata(snapshot, promoted, tag);
+
+  for (const replacement of [
+    { ...win, digest: mac.digest },
+    { ...win, size: win.size + 1 },
+    { ...win, name: "unexpected.exe" },
+  ]) {
+    assert.throws(() => verifyPublishedMetadata(snapshot, { ...promoted, assets: [mac, replacement] }, tag), /differ/);
+  }
+  assert.throws(() => verifyPublishedMetadata(snapshot, { ...promoted, tag_name: "v1.4.14" }, tag), /tag/);
+  assert.throws(() => verifyPublishedMetadata(snapshot, { ...promoted, assets: [mac] }, tag), /differ/);
+});
+
 test("published metadata must describe exactly the retained bytes and tagged notes", async (t) => {
   const { verifyPublishedAssets } = await helpers;
   const dir = await mkdtemp(join(tmpdir(), "pwrsnap-verify-release-"));

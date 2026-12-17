@@ -319,34 +319,23 @@ The release workflow separates preparation, signing, and publication:
 
 The publication job compares every asset's name, size, and SHA-256 from the
 GitHub Release metadata with the files supplied by the signing jobs. It also
-compares the published notes with the tagged changelog. Use its verification
-result for routine handoff. For checks that need the actual files, use both
-retained artifacts from the successful run that published the exact tag.
-Public release downloads add to the counters, including downloads made only
-for verification. Restore the original artifacts or report the verification
-blocker if they have expired.
+compares the published notes with the tagged changelog. For routine handoff,
+confirm those checks passed in the publication log, reuse the platform jobs'
+signing, notarization and updater checks, and inspect GitHub Release metadata.
+These checks require no local binary downloads.
 
 ```bash
-tag=v<version>
-run_id=<successful-release-run-id>
-mkdir -p ".local/release/$tag"
-verify_dir="$(mktemp -d ".local/release/$tag/actions.XXXXXXXX")"
-gh run download "$run_id" --repo pwrdrvr/PwrSnap \
-  --name desktop-release-macos-artifacts --name windows-installer --dir "$verify_dir"
-mac_dir="$verify_dir/desktop-release-macos-artifacts"
-win_dir="$verify_dir/windows-installer"
-mv "$win_dir/SHA256SUMS" "$win_dir/PwrSnap-windows-SHA256SUMS"
-gh api "repos/pwrdrvr/PwrSnap/releases/tags/$tag" > "$verify_dir/metadata.json"
-node scripts/check-desktop-release-metadata.mjs --tag "$tag" \
-  --notes-file "$verify_dir/expected-notes.md"
-node scripts/release/verify-published-assets.mjs "$tag" \
-  "$verify_dir/expected-notes.md" "$verify_dir/metadata.json" \
-  "$mac_dir"/dist/* "$mac_dir"/build/ffmpeg-source/* "$win_dir"/*
+gh release view "$tag" --repo pwrdrvr/PwrSnap --json body,isDraft,isPrerelease,url
+gh api "repos/pwrdrvr/PwrSnap/releases/tags/$tag" \
+  --jq '.assets[] | {name, size, digest}'
 ```
 
-Run the notes extraction from a checkout of the release tag. If it predates
-the verifier, invoke the verifier from the current checkout with those files.
-Use the verified local DMGs and installers for signature and updater checks.
+For a specific native smoke test or diagnostic, get only the required platform
+artifact from the successful Actions run that published the exact tag. Use a
+temporary directory on the test machine, compare the chosen file's size and
+SHA-256 with the release metadata, and remove the temporary files after the
+check. If the artifact has expired, report which check is blocked. Public
+release downloads increment the download counters.
 
 ### Stable asset aliases
 

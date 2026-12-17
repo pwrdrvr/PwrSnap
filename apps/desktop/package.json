@@ -2,7 +2,7 @@
   "name": "@pwrsnap/desktop",
   "productName": "PwrSnap",
   "desktopName": "com.pwrdrvr.pwrsnap.dev.desktop",
-  "version": "1.4.14",
+  "version": "1.4.15",
   "private": true,
   "description": "Screen capture with a local-first library",
   "author": "PwrDrvr LLC",

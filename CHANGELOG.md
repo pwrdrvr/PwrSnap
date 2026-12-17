@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4.15 - 2026-12-16
+
+- Linux Capture - Improved window snapping setup on GNOME Wayland. Quick
+  Capture and Capture Window now guide you through enabling the extension
+  so you can select windows by clicking them.
+- Linux Hotkeys - Added global shortcuts on GNOME Wayland. Settings shows
+  whether the desktop confirmed a binding and lets you retry, and the tray
+  shows the shortcut the desktop assigned.
+
 ## v1.4.14 - 2026-12-13
 
 - Linux - Added desktop packages for x64 and ARM64, plus update support for

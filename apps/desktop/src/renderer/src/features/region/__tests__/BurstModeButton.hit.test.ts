@@ -462,8 +462,9 @@ describe.skipIf(!hasChromium)("Burst card hit testing (headless Chromium)", () =
         {
           numRuns: MODEL_RUNS,
           ...(process.env.PWRSNAP_BURST_HIT_SEED !== undefined
-            ? { seed: Number(process.env.PWRSNAP_BURST_HIT_SEED), path: process.env.PWRSNAP_BURST_HIT_PATH }
-            : {})
+            ? { seed: Number(process.env.PWRSNAP_BURST_HIT_SEED) }
+            : {}),
+          ...(process.env.PWRSNAP_BURST_HIT_PATH !== undefined ? { path: process.env.PWRSNAP_BURST_HIT_PATH } : {})
         }
       );
     }, MODEL_TIMEOUT_MS);

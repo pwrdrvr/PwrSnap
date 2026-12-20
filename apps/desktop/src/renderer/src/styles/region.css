@@ -658,6 +658,25 @@ body[data-stage="region"][data-discarding="true"] .region-rect {
   position: relative;
   display: grid;
 }
+/* The bridge: a pointer crossing the gap from the button up to the card
+   never leaves the wrapper. It fills the gap and nothing else — exactly
+   the button's width, ending at the button's top edge, and only while the
+   card is open. It used to hang 28px off the card's whole 268px width,
+   which reached 16px down over the 28px rocker: the top of Snap, Burst,
+   Rec, the Shutter and "?" hit-tested to the card, so a pointer coming
+   back down from the card (it reaches the top of Burst first) clicked
+   nothing. A diagonal to the card's far side leaves the bridge; the
+   close delay covers that crossing. */
+.region-hud__burst[data-card-open="true"]::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  /* The 12px gap, plus 2px tucked under the card so no subpixel seam
+     opens between them. */
+  height: 14px;
+}
 .burst-card {
   position: absolute;
   bottom: calc(100% + 12px);
@@ -679,15 +698,6 @@ body[data-stage="region"][data-discarding="true"] .region-rect {
   text-transform: none;
   white-space: normal;
   cursor: default;
-}
-/* The bridge: a pointer crossing the gap to the card never leaves it. */
-.burst-card::before {
-  content: "";
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  height: 28px;
 }
 .burst-card::after {
   content: "";

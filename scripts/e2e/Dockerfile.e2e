@@ -5,19 +5,14 @@
 # `playwright install-deps` because Chrome+Firefox ship preinstalled
 # and drag in the GTK/libnss/libgbm/libasound stack Electron needs.
 #
-# We mimic that: a bookworm-based Node 24.21 image + the runtime libs
-# Electron needs + xvfb. The repo is bind-mounted at run time, so
-# the image stays generic and fast to rebuild when only the test
-# code changes.
+# We mimic that with the Bookworm-based Node image, Electron runtime
+# libraries, xvfb, and Rust for the native build. The repo is bind-mounted
+# at run time, so changes to the test code do not require an image rebuild.
 #
-# Multi-arch: built off `node:24.21-bookworm`, which has linux/amd64
-# AND linux/arm64 variants. On Apple Silicon hosts it runs natively
-# (arm64) — that's slightly faster than GHA's amd64 hardware but
-# the test flake we're reproducing is timing-based, not arch-
-# specific. If a future check wants exact-arch parity, add
-# `--platform linux/amd64` to the docker build/run invocation.
+# The image supports linux/amd64 and linux/arm64. On Apple Silicon it
+# runs natively. Use `--platform linux/amd64` to match GHA's architecture.
 
-FROM node:24.21-bookworm
+FROM node:24.22-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
@@ -55,8 +50,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libdbus-1-3 \
   && rm -rf /var/lib/apt/lists/*
 
-# corepack ships with node:24; enable so pnpm@12.9.1 from
-# `packageManager` in package.json takes effect.
+# Linux CI builds the host MCP relay via build-ci-native. Use the same
+# Rust pin as the MCP transport workflow for the local source build.
+RUN curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o /tmp/rustup-init.sh \
+  && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.94.1 \
+  && rm /tmp/rustup-init.sh
+ENV PATH=/root/.cargo/bin:$PATH
+
+# Enable the pnpm version from package.json's `packageManager` field.
 RUN corepack enable
 
 # Hermetic install dir: bind the repo at /work, but install into a

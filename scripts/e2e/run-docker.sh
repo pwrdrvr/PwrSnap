@@ -261,11 +261,18 @@ if [[ -n "$TEST_PATTERN" || "$ITERATIONS" -ne 1 ]]; then
   fi
   INNER+="
 echo \"==test (iterations=$ITERATIONS, pattern='$TEST_PATTERN')==\" >&2
+run_tests() {
+  CI= xvfb-run --auto-servernum pnpm exec playwright test -c playwright.config.ts ${TEST_PATTERN:+-g \"$TEST_PATTERN\"} $UPDATE_SNAPSHOTS_FLAG --workers 1 --retries 0 --reporter \"\$1\"
+}
+if [ $ITERATIONS -eq 1 ]; then
+  run_tests list
+  exit \$?
+fi
 PASS=0
 FAIL=0
 for i in \$(seq 1 $ITERATIONS); do
   set +e
-  OUTPUT=\$(CI= xvfb-run --auto-servernum pnpm exec playwright test -c playwright.config.ts ${TEST_PATTERN:+-g \"$TEST_PATTERN\"} $UPDATE_SNAPSHOTS_FLAG --workers 1 --retries 0 --reporter line 2>&1)
+  OUTPUT=\$(run_tests line 2>&1)
   STATUS=\$?
   set -e
   RESULT=\$(printf '%s\\n' \"\$OUTPUT\" | tail -3 | tr -d '\\r')

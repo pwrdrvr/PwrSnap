@@ -269,3 +269,76 @@ function parseRectStyle(style: string | null): { left: number; top: number } {
   }
   return { left: Number.parseFloat(left), top: Number.parseFloat(top) };
 }
+
+// The Burst card must never sit over the HUD's own controls. Its hover
+// bridge used to hang 28px off the whole card and reach over the top 16px
+// of the rocker, so hovering Burst, crossing into the card and coming back
+// down — which reaches the top of Burst first — clicked nothing. Real
+// selector window, real stylesheet; Burst offered the way main offers it.
+for (const hudStyle of ["shutter", "clapperboard"] as const) {
+  test(`${hudStyle}: hover Burst, cross the card, come back to the top of Burst — the click chooses Burst`, async () => {
+    const app = await launchPwrSnap();
+    try {
+      const selector = await showAndGetRegionSelector(app);
+      await app.electronApp.evaluate(({ BrowserWindow }, style) => {
+        const win = BrowserWindow.getAllWindows().find(
+          (w) => !w.isDestroyed() && w.webContents.getURL().includes("stage=region")
+        );
+        win?.webContents.send("region-selector:mode", {
+          mode: "auto",
+          quickCaptureAction: "ask",
+          burstOffered: true,
+          hudStyle: style
+        });
+      }, hudStyle);
+      const root = selector.locator(".region-root");
+      const box = await root.boundingBox();
+      if (box === null) throw new Error("region-root has no bounding box");
+      // A latched selection brings out the chooser.
+      await selector.mouse.move(box.x + 100, box.y + 100);
+      await selector.mouse.down();
+      await selector.mouse.move(box.x + 300, box.y + 300, { steps: 5 });
+      await selector.mouse.up();
+
+      const burst = selector.getByTestId("region-hud-mode-burst");
+      await expect(burst).toBeVisible();
+      await expect(burst).toHaveAttribute("aria-pressed", "false");
+      const b = await burst.boundingBox();
+      if (b === null) throw new Error("Burst has no bounding box");
+      await selector.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      const card = selector.getByTestId("region-hud-burst-card");
+      await expect(card).toBeVisible();
+
+      // With the card open, every HUD control hit-tests to itself along
+      // its top edge — the strip the bridge used to cover.
+      const covered = await selector.evaluate(() => {
+        const ids = ["region-hud-mode-snap", "region-hud-mode-burst", "region-hud-mode-record", "region-hud-capture"];
+        const misses: string[] = [];
+        for (const id of ids) {
+          const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+          const r = el.getBoundingClientRect();
+          const y = r.top + 3;
+          const x = r.left + r.width / 2;
+          const hit = document.elementFromPoint(x, y);
+          if (hit === null || !el.contains(hit)) misses.push(`${id} → ${hit?.className ?? "nothing"}`);
+        }
+        return misses;
+      });
+      expect(covered).toEqual([]);
+
+      // Up across the rate and limit rows without pressing, then back
+      // down to the top of Burst.
+      const lastRate = await selector.getByTestId("region-hud-burst-rate-10").boundingBox();
+      const firstLimit = await selector.getByTestId("region-hud-burst-limit-0").boundingBox();
+      if (lastRate === null || firstLimit === null) throw new Error("card rows have no bounding box");
+      await selector.mouse.move(lastRate.x + lastRate.width / 2, lastRate.y + lastRate.height / 2, { steps: 6 });
+      await selector.mouse.move(firstLimit.x + firstLimit.width / 2, firstLimit.y + firstLimit.height / 2, { steps: 6 });
+      await selector.mouse.move(b.x + b.width / 2, b.y + 3, { steps: 6 });
+      await selector.mouse.down();
+      await selector.mouse.up();
+      await expect(burst).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      await app.close();
+    }
+  });
+}

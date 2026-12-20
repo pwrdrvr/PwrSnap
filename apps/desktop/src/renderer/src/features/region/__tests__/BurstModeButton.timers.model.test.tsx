@@ -21,7 +21,7 @@
 // is layout, which jsdom does not do: BurstModeButton.hit.test.ts checks
 // that in Chromium.
 
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import fc from "fast-check";
@@ -301,4 +301,67 @@ test("leaving keeps the card for the whole grace, then closes it", async () => {
     { kind: "wait", ms: BURST_CARD_CLOSE_MS - 1 },
     { kind: "wait", ms: 1 }
   ]);
+});
+
+// Scaling rule: pointer traffic inside Burst's wrapper costs no renders.
+// Sweeping the card's ten buttons, or going back and forth between the
+// button and the card, crosses no wrapper boundary; leaving and coming
+// back inside the close grace changes nothing on screen. Work counter:
+// React commits of the button's subtree across n such moves, after the
+// card is open, n = 10, 20, 40. Measured: 0 for the moves; 1 for the
+// bounces at every n (React rendering once to confirm the first same-value
+// `setOpen(true)` bails out) — a constant, never n.
+test.each([10, 20, 40])("n = %i: moves inside the wrapper and leave/return bounces cost no per-event renders", async (n) => {
+  let commits = 0;
+  await act(async () => {
+    root = createRoot(container!);
+    root.render(
+      <Profiler id="burst" onRender={() => (commits += 1)}>
+        <BurstModeButton pressed={false} usable options={BURST_OPTIONS_DEFAULT} onChoose={() => {}} onSet={() => {}}>
+          B
+        </BurstModeButton>
+      </Profiler>
+    );
+  });
+  const button = container!.querySelector<HTMLElement>("button")!;
+  await act(async () => {
+    button.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: document.body }));
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(BURST_CARD_OPEN_MS);
+  });
+  const card = container!.querySelector<HTMLElement>('[data-testid="region-hud-burst-card"]')!;
+  expect(card).not.toBeNull();
+  const rows = [...card.querySelectorAll<HTMLElement>("button")];
+  const opened = commits;
+
+  // Sweep: button → card rows in turn → button, n hops.
+  let from: HTMLElement = button;
+  for (let i = 0; i < n; i += 1) {
+    const to = i === n - 1 ? button : rows[i % rows.length]!;
+    await act(async () => {
+      from.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: to }));
+      to.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: from }));
+    });
+    from = to;
+  }
+  expect(commits - opened, "moves inside the wrapper").toBe(0);
+
+  // Bounce: out and back inside the grace, n times.
+  for (let i = 0; i < n; i += 1) {
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(BURST_CARD_CLOSE_MS - 10);
+    });
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: document.body }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+  }
+  expect(container!.querySelector('[data-testid="region-hud-burst-card"]')).not.toBeNull();
+  expect(commits - opened, "leave/return bounces inside the grace").toBeLessThanOrEqual(1);
 });

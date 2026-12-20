@@ -2592,11 +2592,15 @@ describe("selector HUD style", () => {
     const bar = hud()!;
     expect(bar.dataset.hudStyle).toBe("clapperboard");
     expect(hudButton("region-hud-capture").classList.contains("region-hud__go")).toBe(true);
-    expect(hudButton("region-hud-capture").textContent).toContain("Capture");
+    // All three words are always laid out (the button keeps the widest's
+    // width); only the live one shows.
+    const liveWord = (): string[] =>
+      Array.from(hudButton("region-hud-capture").querySelectorAll('[data-on="true"]'), (el) => el.textContent ?? "");
+    expect(liveWord()).toEqual(["Capture"]);
     expect(bar.querySelector(".region-hud__clap")).toBeNull();
     expect(bar.querySelector(".region-hud__slate")).toBeNull();
     await keyDown("r");
-    expect(hudButton("region-hud-capture").textContent).toContain("Record");
+    expect(liveWord()).toEqual(["Record"]);
     expect(bar.querySelector(".region-hud__clap")).not.toBeNull();
     const cells = bar.querySelectorAll(".region-hud__slate .ps-chip--cell");
     expect(Array.from(cells, (cell) => (cell as HTMLElement).dataset.source)).toEqual([

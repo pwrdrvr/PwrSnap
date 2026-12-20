@@ -11,9 +11,10 @@
 // stays while the pointer is on the button, the card, or the gap between
 // (the wrapper's ::before bridges it while the card is open, and both sit
 // inside one wrapper, so `pointerleave` fires only on leaving all three).
-// The bridge must never reach over a control: see region.css. Escape closes it through
-// the focus hooks — in the selector Escape is forwarded from main, and
-// `dismissForwardedEscape` gives it to this card before the selection.
+// The bridge must never reach over a control: see region.css. Escape
+// closes it through the focus hooks — in the selector Escape is forwarded
+// from main, and `dismissForwardedEscape` gives it to this card before the
+// selection.
 //
 // Keyboard: `B` chooses Burst and `F` / `L` step the rate and limit; the
 // card never needs focus. Tab in the selector walks windows, not the HUD.

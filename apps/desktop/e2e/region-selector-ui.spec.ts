@@ -312,7 +312,13 @@ for (const hudStyle of ["shutter", "clapperboard"] as const) {
       // With the card open, every HUD control hit-tests to itself along
       // its top edge — the strip the bridge used to cover.
       const covered = await selector.evaluate(() => {
-        const ids = ["region-hud-mode-snap", "region-hud-mode-burst", "region-hud-mode-record", "region-hud-capture"];
+        const ids = [
+          "region-hud-mode-snap",
+          "region-hud-mode-burst",
+          "region-hud-mode-record",
+          "region-hud-capture",
+          "region-hint-toggle"
+        ];
         const misses: string[] = [];
         for (const id of ids) {
           const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;

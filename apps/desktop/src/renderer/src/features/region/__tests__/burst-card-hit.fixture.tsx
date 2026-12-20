@@ -105,8 +105,8 @@ function Hud({ hudStyle }: { readonly hudStyle: HudStyle }): ReactElement {
           </button>
           <button
             type="button"
-            className="region-hud__help"
-            data-testid="region-hud-help"
+            className="region-hint-toggle region-hud__help"
+            data-testid="region-hint-toggle"
             aria-label="Keyboard shortcuts"
             onClick={() => log("help")}
           >

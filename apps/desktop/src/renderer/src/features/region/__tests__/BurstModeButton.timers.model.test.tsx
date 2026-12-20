@@ -111,8 +111,8 @@ afterEach(async () => {
   root = null;
   container?.remove();
   container = null;
-  // The jsdom default, so later files see a visible document.
-  Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+  // Drop the stub: jsdom's own getter (on the prototype) is back.
+  delete (document as { hidden?: boolean }).hidden;
   vi.useRealTimers();
 });
 

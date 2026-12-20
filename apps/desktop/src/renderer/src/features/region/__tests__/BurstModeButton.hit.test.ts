@@ -24,6 +24,10 @@
 //
 // The page clock is Playwright's, so the 350ms open / 300ms close delays
 // cost nothing.
+//
+// Skipped where Playwright's Chromium is not installed — CI's unit lane
+// among them. CI's guard for this bug is the Electron E2E in
+// e2e/region-selector-ui.spec.ts ("hover Burst, cross the card ...").
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,17 +65,9 @@ const CONTROL_TESTIDS: Record<Control, string> = {
   burst: "region-hud-mode-burst",
   record: "region-hud-mode-record",
   capture: "region-hud-capture",
-  help: "region-hud-help"
+  help: "region-hint-toggle"
 };
 const CONTROLS = Object.keys(CONTROL_TESTIDS) as Control[];
-/** What a click on each control writes to the fixture's log. */
-const CLICK_LOG: Record<Control, string> = {
-  snap: "snap",
-  burst: "burst",
-  record: "record",
-  capture: "capture",
-  help: "help"
-};
 
 /**
  * Runs per style. 40 fits CI; search further locally with
@@ -418,7 +414,8 @@ describe.skipIf(!hasChromium)("Burst card hit testing (headless Chromium)", () =
       } else {
         const control = CONTROLS.find((c) => onShape(now.controls[c], point.x, point.y));
         if (control === undefined) continue;
-        expected = CLICK_LOG[control];
+        // The fixture logs each control's click under its own name.
+        expected = control;
       }
       const before = (await p.evaluate(() => window.__burstHitLog.length)) as number;
       await p.mouse.down();

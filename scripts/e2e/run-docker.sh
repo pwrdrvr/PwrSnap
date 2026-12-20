@@ -46,7 +46,8 @@
 #   --update-snapshots  Run Playwright with --update-snapshots, then copy
 #                       generated baselines back to the source worktree.
 #                       Requires --test and cannot be combined with --ref.
-#   --image <name>      Image tag. Default: pwrsnap-e2e:local.
+#   --image <name>      Override the image tag. By default it is keyed
+#                       to the Dockerfile and Rust toolchain pin.
 #   --build             Force rebuild the image even if it exists.
 #                       Otherwise the image is built on first run
 #                       and reused.
@@ -97,7 +98,7 @@ STAGE="${PWRSNAP_E2E_STAGE:-/tmp/pwrsnap-e2e-stage}"
 TEST_PATTERN=""
 ITERATIONS=1
 UPDATE_SNAPSHOTS=0
-IMAGE="pwrsnap-e2e:local"
+IMAGE=""
 FORCE_BUILD=0
 PLATFORM=""
 KEEP_STAGE=0
@@ -149,6 +150,13 @@ fi
 if [[ "$UPDATE_SNAPSHOTS" -eq 1 && -n "$REF" ]]; then
   echo "--update-snapshots cannot be combined with --ref" >&2
   exit 2
+fi
+
+if [[ -z "$IMAGE" ]]; then
+  # Hash both build inputs so an older local image cannot hide an upgrade.
+  IMAGE_INPUTS_HASH="$(git hash-object --no-filters "$SCRIPT_DIR/Dockerfile.e2e" "$REPO_ROOT/rust-toolchain.toml" |
+    git hash-object --stdin)"
+  IMAGE="pwrsnap-e2e:local-$IMAGE_INPUTS_HASH"
 fi
 
 # Materialize the source to test.

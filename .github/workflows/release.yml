@@ -140,6 +140,10 @@ jobs:
           sha256: ${{ needs.apple-caption.outputs.sha256 }}
           commit: ${{ needs.apple-caption.outputs.commit }}
 
+      # A manual dispatch can select an older tag that predates the pin.
+      - uses: ./.github/actions/setup-rust
+        if: hashFiles('rust-toolchain.toml') != ''
+
       - name: Build native helpers for unit tests
         run: pnpm build:native
 
@@ -485,6 +489,9 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: pnpm release:check
+
+      - uses: ./.github/actions/setup-rust
+        if: hashFiles('rust-toolchain.toml') != ''
 
       - name: Prepare Windows release stage
         run: node apps/desktop/scripts/package-win.mjs --prepare-only

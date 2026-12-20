@@ -72,6 +72,8 @@ jobs:
           sha256: ${{ needs.apple-caption.outputs.sha256 }}
           commit: ${{ needs.apple-caption.outputs.commit }}
 
+      - uses: ./.github/actions/setup-rust
+
       # release.mjs deliberately removes FFmpeg from a newly prepared stage so
       # a stale workspace binary can never slip into a package. Prepare first,
       # then inject the hash-pinned release build artifact below.
@@ -332,6 +334,8 @@ jobs:
             pkg.version = '${{ steps.version.outputs.version }}';
             fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
           "
+
+      - uses: ./.github/actions/setup-rust
 
       # Materializes a flat node_modules stage via `pnpm deploy`, injects
       # sharp's win32-x64 slice, keeps only better-sqlite3's win32-x64

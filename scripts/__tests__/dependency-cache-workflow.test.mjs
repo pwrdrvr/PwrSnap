@@ -180,15 +180,47 @@ describe("CI dependency cache contract", () => {
     }
   });
 
-  test("macOS bootstraps Rust before the explicit native build", () => {
-    const mac = jobs["desktop-e2e-macos"];
-    expect(mac).toContain('RUSTUP_TOOLCHAIN: "1.94.1"');
-    expect(mac).toContain("https://sh.rustup.rs");
-    expect(mac).toContain('rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal');
-    expect(mac).toContain('echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"');
-    expect(mac.indexOf("- name: Install Rust toolchain")).toBeLessThan(
-      mac.indexOf("- name: Build native helpers")
-    );
+  test("native workflows install the checkout's Rust before building or checking the relay", () => {
+    const setup = "uses: ./.github/actions/setup-rust";
+    const build = read(".github/actions/build-ci-native/action.yml");
+    const transport = workflowJobs(read(".github/workflows/mcp-transport.yml")).native;
+    const release = workflowJobs(read(".github/workflows/release.yml"));
+    const preview = workflowJobs(read(".github/workflows/preview-build.yml"));
+    const linux = workflowJobs(read(".github/workflows/linux-packaging.yml")).packages;
+
+    expect(read("rust-toolchain.toml")).toMatch(/^channel = "\d+\.\d+\.\d+"$/m);
+    const action = read(".github/actions/setup-rust/action.yml");
+    expect(action).toContain("https://sh.rustup.rs");
+    expect(action).toMatch(/^        rustup toolchain install --no-self-update$/m);
+
+    for (const [job, command] of [
+      [build, "node scripts/ci/mcp-host-cache.mjs key"],
+      [transport, "rustup component add rustfmt clippy"],
+      [release.prepare, "pnpm build:native"],
+      [release["windows-prepare"], "node apps/desktop/scripts/package-win.mjs --prepare-only"],
+      [preview.preview, "node apps/desktop/scripts/release.mjs --prepare-only"],
+      [preview["preview-windows"], "pnpm --filter @pwrsnap/desktop package:win"],
+      [linux, "pnpm --filter @pwrsnap/desktop package:linux"],
+    ]) {
+      expect(job).toContain(setup);
+      expect(job).toContain(command);
+      expect(job.indexOf(setup)).toBeLessThan(job.indexOf(command));
+      expect(job).not.toMatch(/RUSTUP_TOOLCHAIN:|cargo \+\S+/);
+    }
+
+    for (const job of [release.prepare, release["windows-prepare"], linux]) {
+      expect(job).toContain(`${setup}\n        if: hashFiles('rust-toolchain.toml') != ''`);
+    }
+    for (const job of Object.values(jobs)) {
+      expect(job).not.toContain("RUSTUP_TOOLCHAIN:");
+    }
+  });
+
+  test("Docker installs the checkout's Rust above the mounted worktree for archived refs", () => {
+    const dockerfile = read("scripts/e2e/Dockerfile.e2e");
+    expect(dockerfile).toContain("COPY rust-toolchain.toml /rust-toolchain.toml");
+    expect(dockerfile).toContain("--default-toolchain none");
+    expect(dockerfile).toContain("&& rustup toolchain install --no-self-update");
   });
 
   test("privileged metadata installation remains uncached with scripts disabled", () => {

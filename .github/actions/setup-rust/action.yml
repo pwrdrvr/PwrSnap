@@ -1,0 +1,18 @@
+name: Set up Rust
+description: Install the Rust toolchain pinned by this checkout.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if [[ "$RUNNER_OS" != Windows ]]; then
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+        fi
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/pwrsnap-rustup-init.sh"
+          sh "$RUNNER_TEMP/pwrsnap-rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
+        fi
+        rustup toolchain install --no-self-update
+        cargo --version

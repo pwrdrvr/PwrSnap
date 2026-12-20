@@ -15,16 +15,16 @@ settings substrate, popover sizing gotchas, native modules), read
 
 ## Development Setup
 
-PwrSnap is a pnpm workspace (`apps/desktop` + `packages/*`). It needs the
-Node.js version in `.nvmrc` (currently `v24.21.0`, the Node inside Electron
-44), selected through nvm, and the pnpm version pinned in the root
-`package.json`:
+PwrSnap is a pnpm workspace (`apps/desktop` + `packages/*`). Install nvm
+and rustup for the Node.js and Rust versions pinned in `.nvmrc` and
+`rust-toolchain.toml`. Use the pnpm version pinned in the root `package.json`.
 
 ```bash
 git clone https://github.com/pwrdrvr/PwrSnap.git
 cd PwrSnap
 source ~/.nvm/nvm.sh
 nvm use
+rustup toolchain install
 pnpm install
 pnpm build:native
 pnpm dev

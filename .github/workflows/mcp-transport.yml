@@ -38,11 +38,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - name: Install Rust toolchain
-        run: rustup toolchain install 1.94.1 --profile minimal --component rustfmt --component clippy
+      - uses: ./.github/actions/setup-rust
+      - name: Install Rust checks
+        run: rustup component add rustfmt clippy
       - name: Format
-        run: cargo +1.94.1 fmt --manifest-path crates/pwrsnap-mcp/Cargo.toml --check
+        run: cargo fmt --manifest-path crates/pwrsnap-mcp/Cargo.toml --check
       - name: Check
-        run: cargo +1.94.1 clippy --locked --manifest-path crates/pwrsnap-mcp/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path crates/pwrsnap-mcp/Cargo.toml --all-targets -- -D warnings
       - name: Native security and lifecycle regressions
-        run: cargo +1.94.1 test --locked --manifest-path crates/pwrsnap-mcp/Cargo.toml
+        run: cargo test --locked --manifest-path crates/pwrsnap-mcp/Cargo.toml

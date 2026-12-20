@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.16 - 2026-12-20
+
+- Capture Selector - Fixed the Burst button becoming unclickable after you
+  move the pointer back from its help card. The capture controls now stay in
+  place as you switch between Snap, Burst, and Record.
+
 ## v1.4.15 - 2026-12-16
 
 - Linux Capture - Improved window snapping setup on GNOME Wayland. Quick

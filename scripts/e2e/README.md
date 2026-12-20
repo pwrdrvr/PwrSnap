@@ -2,8 +2,8 @@
 
 A harness for poking at e2e flakes locally without waiting on
 GHA. Builds a Linux container that mirrors the `Desktop E2E`
-job: bookworm-based Node 24.21 image + xvfb + Electron runtime
-libs, executed via `xvfb-run --auto-servernum pnpm run
+job with a Bookworm-based Node image, the pinned Rust toolchain,
+xvfb, and Electron runtime libraries. It runs `xvfb-run --auto-servernum pnpm run
 test:desktop-e2e`.
 
 ## Quick start
@@ -24,6 +24,10 @@ test:desktop-e2e`.
 ```
 
 See `./scripts/e2e/run-docker.sh --help` for the full option list.
+
+The default image tag depends on `Dockerfile.e2e` and `rust-toolchain.toml`,
+so edits to either file automatically trigger an image build. If you use
+`--image` to specify a tag, pass `--build` to refresh that tag.
 
 You can also invoke the same harness through pnpm from the repository root:
 
@@ -85,9 +89,8 @@ and let `-LogPath` perform the tee instead of adding an outer pipeline.
 
 ## Layout
 
-- `Dockerfile.e2e` — Linux image. Bookworm base, Node 24.21
-  pinned, xvfb + Electron runtime libs (matches what GHA's
-  ubuntu-latest pulls in via the bundled Chrome).
+- `Dockerfile.e2e` — Linux image with Node, Rust, xvfb, and Electron
+  runtime libraries (which GHA's ubuntu-latest pulls in via bundled Chrome).
 - `run-docker.sh` — wrapper. Handles the bind-mount + named-volume
   + xvfb-run dance, source staging (rsync to a known-mountable
   path), git-ref checkout, iteration loops.

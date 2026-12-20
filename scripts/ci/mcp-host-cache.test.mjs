@@ -36,7 +36,7 @@ it("accepts the sealed host executable and refuses missing, stale or corrupted c
   }
 });
 
-it("invalidates the production key when either tracked build:native entry point changes", () => {
+it("invalidates the production key when a native entry point or toolchain input changes", () => {
   const dir = mkdtempSync(join(tmpdir(), "pwrsnap-relay-input-"));
   const git = (...args) => execFileSync("git", args, { cwd: dir });
   const cargoHome = join(dir, "isolated cargo");
@@ -56,7 +56,7 @@ it("invalidates the production key when either tracked build:native entry point 
   }
   const key = () => checkoutKey(dir, env, runRust);
   function commit() {
-    git("add", "apps", "crates", "package.json");
+    git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgSign=false", "commit", "-qm", "fixture");
   }
   try {
@@ -77,6 +77,18 @@ it("invalidates the production key when either tracked build:native entry point 
       const manifest = JSON.parse(readFileSync(join(dir, file), "utf8"));
       manifest.scripts["build:native"] += " --fixture";
       writeFileSync(join(dir, file), JSON.stringify(manifest));
+      commit();
+      const next = key();
+      expect(next, file).not.toBe(previous);
+      previous = next;
+    }
+    const setup = ".github/actions/setup-rust";
+    mkdirSync(join(dir, setup), { recursive: true });
+    for (const [file, contents] of [
+      ["rust-toolchain.toml", '[toolchain]\nchannel = "1.100.1"\n'],
+      [`${setup}/action.yml`, "name: fixture Rust setup\n"],
+    ]) {
+      writeFileSync(join(dir, file), contents);
       commit();
       const next = key();
       expect(next, file).not.toBe(previous);

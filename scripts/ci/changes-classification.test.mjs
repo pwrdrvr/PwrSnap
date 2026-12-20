@@ -21,6 +21,8 @@ const matrix = [
   ["apps/desktop/native/verified-file-win/main.cpp", "code windows windows_e2e"],
   ["apps/desktop/src/main/ai/prompts/capture.md", "code windows linux_e2e macos_e2e windows_e2e"],
   ["crates/pwrsnap-mcp/src/main.rs", "code windows linux_e2e macos_e2e windows_e2e transport"],
+  ["rust-toolchain.toml", "code windows linux_e2e macos_e2e windows_e2e transport"],
+  [".github/actions/setup-rust/action.yml", "code windows linux_e2e macos_e2e windows_e2e transport"],
   ["unmapped/input", "code windows linux_e2e macos_e2e windows_e2e transport"],
 ];
 const jobs = ["code", "windows", "linux_e2e", "macos_e2e", "windows_e2e", "transport"];

@@ -9,6 +9,7 @@ const hash = (data) => createHash("sha256").update(data).digest("hex");
 export const buildInputs = [
   "crates", ".cargo", "Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml",
   ".gitattributes", ".github/workflows/ci.yml", ".github/actions/build-ci-native",
+  ".github/actions/setup-rust",
   "apps/desktop/scripts/build-mcp.mjs", "apps/desktop/scripts/build-native.mjs",
   "scripts/lib/rust-environment.mjs", "scripts/ci/mcp-host-cache.mjs",
 ];

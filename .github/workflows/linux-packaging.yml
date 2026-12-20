@@ -9,6 +9,8 @@ on:
     paths:
       - .github/workflows/linux-packaging.yml
       - .github/workflows/release.yml
+      - .github/actions/setup-rust/**
+      - rust-toolchain.toml
       - apps/desktop/electron-builder.yml
       - apps/desktop/scripts/*linux*
       - apps/desktop/scripts/*asar*
@@ -46,6 +48,9 @@ jobs:
       - uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         with:
           node-version: "^24.22.0"
+      # A release can request an older tag that predates the pin.
+      - uses: ./.github/actions/setup-rust
+        if: hashFiles('rust-toolchain.toml') != ''
       - name: Package and verify native payloads
         run: |
           test "$(node -p process.arch)" = "${{ matrix.arch }}"

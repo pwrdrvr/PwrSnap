@@ -3,6 +3,7 @@ description: Reuse a matching host MCP binary from main and build the other plat
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/setup-rust
     - id: inputs
       shell: bash
       run: node scripts/ci/mcp-host-cache.mjs key

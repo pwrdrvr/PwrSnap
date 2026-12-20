@@ -285,3 +285,223 @@ describe.skipIf(!hasChromium)("selector HUD layout shift (headless Chromium)", (
     }
   }, 60_000);
 });
+
+// --- The wider model -------------------------------------------------------
+//
+// Everything that can change the HUD's width, on any screen width, with the
+// HUD measured in the same task as the change wherever the change can be
+// made from inside the page (mode and source keys, clicks), so a pin that
+// waits for a frame fails here exactly as it did in macOS CI.
+//
+// The oracle is the placement rule itself, computed from on-screen rects
+// (the implementation reads layout offsets): the core — rocker to commit —
+// is centred on the screen unless that would push the HUD past the 24px
+// margin, where it stops at the margin; a HUD as wide as the margins allow
+// is simply centred. And when the core is unclamped both before and after a
+// step, it has not moved at all.
+
+const MARGIN = 24;
+
+const WINDOWS = [
+  { windowId: 11, appName: "Crunchy Oat Squares Editor", rect: { x: 20, y: 20, w: 180, h: 140 } },
+  { windowId: 12, appName: "Honey Loops", rect: { x: 220, y: 20, w: 180, h: 140 } },
+  { windowId: 13, appName: "Marshmallow Stars Preview Window", rect: { x: 420, y: 20, w: 180, h: 140 } }
+].map((w) => ({
+  pid: w.windowId,
+  bundleId: `com.example.cereal${w.windowId}`,
+  title: null,
+  ownedByUs: false,
+  zIndex: 0,
+  rawRect: w.rect,
+  ...w
+}));
+
+type ModelOp =
+  | { readonly kind: "click"; readonly target: "snap" | "burst" | "record" | "help" }
+  | { readonly kind: "key"; readonly key: "b" | "r" | "s" | "c" | "m" | "a" | "t" | "k" | "f" | "l"; readonly shift: boolean }
+  | { readonly kind: "pick"; readonly win: 0 | 1 | 2 }
+  | { readonly kind: "hoverBurst" }
+  | { readonly kind: "leave" };
+
+const modelOpArb: fc.Arbitrary<ModelOp> = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ kind: fc.constant("click" as const), target: fc.constantFrom("snap" as const, "burst" as const, "record" as const, "help" as const) }) },
+  { weight: 5, arbitrary: fc.record({ kind: fc.constant("key" as const), key: fc.constantFrom("b" as const, "r" as const, "s" as const, "c" as const, "m" as const, "a" as const, "t" as const, "k" as const, "f" as const, "l" as const), shift: fc.boolean() }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("pick" as const), win: fc.constantFrom(0 as const, 1 as const, 2 as const) }) },
+  { weight: 1, arbitrary: fc.constant({ kind: "hoverBurst" as const }) },
+  { weight: 1, arbitrary: fc.constant({ kind: "leave" as const }) }
+);
+
+type Placement = {
+  readonly vw: number;
+  /** Null while no HUD is shown (the last pick was unpicked). */
+  readonly hud: Box | null;
+  /** Core boxes; null when the rocker is not shown. */
+  readonly core: Record<"snap" | "burst" | "record" | "capture", Box | null> | null;
+};
+
+async function openModel(style: HudStyle, width: number, start: "drag" | "pick"): Promise<Page> {
+  const page = await browser!.newPage({ viewport: { width, height: 900 } });
+  await page.setContent(
+    `<!doctype html><html><head><meta charset="utf-8"><style>${bundle!.css}</style></head>` +
+      `<body><div id="root"></div></body></html>`
+  );
+  await page.addScriptTag({ content: bundle!.js });
+  await page.evaluate(
+    ([s, windows]) => {
+      window.__hud.emit("mode", {
+        mode: "auto",
+        quickCaptureAction: "ask",
+        burstOffered: true,
+        hudStyle: s,
+        cursor: true,
+        sources: { microphone: true, systemAudio: true },
+        cameraOffered: true
+      });
+      window.__hud.emit("snapshot", { windows, displayBounds: { width: innerWidth, height: innerHeight } });
+    },
+    [style, WINDOWS] as const
+  );
+  await settle(page);
+  if (start === "drag") {
+    await page.mouse.move(width * 0.3, 260);
+    await page.mouse.down();
+    await page.mouse.move(width * 0.6, 460, { steps: 6 });
+    await page.mouse.up();
+  } else {
+    const r = WINDOWS[0]!.rect;
+    await page.mouse.click(r.x + r.w / 2, r.y + r.h / 2);
+  }
+  await settle(page);
+  return page;
+}
+
+/**
+ * Runs one in-page step and measures in the same task: React may commit in
+ * a microtask, so the step is followed by microtasks only — no frame.
+ */
+async function stepInPage(p: Page, op: ModelOp | null): Promise<Placement> {
+  return p.evaluate(
+    async ([o, sel]) => {
+      if (o !== null && o.kind === "click") {
+        const id = o.target === "help" ? '[data-testid="region-hint-toggle"]' : sel[o.target];
+        const el = document.querySelector<HTMLElement>(id);
+        if (el !== null && el.getAttribute("aria-disabled") !== "true") el.click();
+      } else if (o !== null && o.kind === "key") {
+        const key = o.shift ? o.key.toUpperCase() : o.key;
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: o.shift, bubbles: true, cancelable: true }));
+        window.dispatchEvent(new KeyboardEvent("keyup", { key, shiftKey: o.shift, bubbles: true, cancelable: true }));
+      }
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      const box = (s: string): { x: number; y: number; w: number; h: number } | null => {
+        const el = document.querySelector(s);
+        if (el === null) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height };
+      };
+      const hasRocker = document.querySelector(".region-hud__mode") !== null;
+      return {
+        vw: window.innerWidth,
+        hud: box(sel.hud),
+        core: hasRocker
+          ? { snap: box(sel.snap), burst: box(sel.burst), record: box(sel.record), capture: box(sel.capture) }
+          : null
+      };
+    },
+    [op, TRACKED] as const
+  ) as Promise<Placement>;
+}
+
+/** Where the rule puts the HUD's left edge, from its own on-screen parts. */
+function expectedHudLeft(pl: Placement & { hud: Box }): { left: number; clamped: boolean } {
+  const { vw, hud } = pl;
+  const centred = (vw - hud.w) / 2;
+  if (pl.core === null || pl.core.snap === null || pl.core.capture === null) return { left: centred, clamped: false };
+  if (hud.w >= vw - 2 * MARGIN - 1) return { left: centred, clamped: true };
+  const coreCentre = (pl.core.snap.x + pl.core.capture.x + pl.core.capture.w) / 2 - hud.x;
+  const ideal = vw / 2 - coreCentre;
+  const lo = MARGIN;
+  const hi = vw - MARGIN - hud.w;
+  const left = Math.max(lo, Math.min(hi, ideal));
+  return { left, clamped: Math.abs(left - ideal) > 1 };
+}
+
+function hasHud(pl: Placement): pl is Placement & { hud: Box } {
+  return pl.hud !== null;
+}
+
+function checkPlacement(prev: Placement | null, now: Placement, where: string): void {
+  if (!hasHud(now)) return;
+  // Within 2px: the pin works in whole layout pixels (offsetLeft, offsetWidth,
+  // a rounded offset) and the rects are fractional. Stillness below is exact.
+  const exp = expectedHudLeft(now);
+  expect(Math.abs(now.hud.x - exp.left), `HUD left after ${where}: ${now.hud.x} vs ${exp.left}`).toBeLessThanOrEqual(2);
+  expect(now.hud.x, `HUD inside the left margin after ${where}`).toBeGreaterThanOrEqual(MARGIN - 1);
+  expect(now.hud.x + now.hud.w, `HUD inside the right margin after ${where}`).toBeLessThanOrEqual(now.vw - MARGIN + 1);
+  if (prev === null || !hasHud(prev) || prev.core === null || now.core === null) return;
+  if (expectedHudLeft(prev).clamped || exp.clamped) return;
+  for (const k of ["snap", "burst", "record", "capture"] as const) {
+    const a: Box | null = prev.core[k];
+    const b: Box | null = now.core[k];
+    if (a === null || b === null) continue;
+    if (Math.abs(a.x - b.x) > 0.5 || Math.abs(a.y - b.y) > 0.5) {
+      expect.fail(`${k} moved after ${where}: ${JSON.stringify(a)} → ${JSON.stringify(b)}`);
+    }
+  }
+}
+
+async function runModel(style: HudStyle, width: number, start: "drag" | "pick", ops: readonly ModelOp[]): Promise<void> {
+  const p = await openModel(style, width, start);
+  try {
+    const trace: string[] = [`${style} @${width} from ${start}`];
+    let prev = await stepInPage(p, null);
+    checkPlacement(null, prev, trace.join(" → "));
+    for (const op of ops) {
+      trace.push(
+        op.kind === "click" ? `click ${op.target}`
+        : op.kind === "key" ? `key ${op.shift ? op.key.toUpperCase() : op.key}`
+        : op.kind === "pick" ? `pick ${op.win}`
+        : op.kind
+      );
+      if (op.kind === "pick") {
+        const r = WINDOWS[op.win]!.rect;
+        await p.mouse.click(r.x + r.w / 2, r.y + r.h / 2);
+      } else if (op.kind === "hoverBurst") {
+        const b = (await boxes(p)).burst;
+        if (b !== null) {
+          await p.mouse.move(b.x + b.w / 2, b.y + b.h / 2, { steps: 3 });
+          await p.waitForTimeout(350);
+        }
+      } else if (op.kind === "leave") {
+        await p.mouse.move(width / 2, 230, { steps: 3 });
+        await p.waitForTimeout(350);
+      }
+      const now = await stepInPage(p, op.kind === "click" || op.kind === "key" ? op : null);
+      checkPlacement(prev, now, trace.join(" → "));
+      // A frame later nothing may have moved either (a late observer).
+      await settle(p);
+      const later = await stepInPage(p, null);
+      checkPlacement(now, later, `${trace.join(" → ")} (next frame)`);
+      prev = later;
+    }
+  } finally {
+    await p.close();
+  }
+}
+
+describe.skipIf(!hasChromium)("selector HUD placement model (headless Chromium)", () => {
+  for (const style of ["shutter", "clapperboard"] as const) {
+    test(`${style}: any HUD change on any screen width keeps the core where the placement rule puts it`, async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.constantFrom(1440, 1024, 800, 640, 520),
+          fc.constantFrom("drag" as const, "pick" as const),
+          fc.array(modelOpArb, { minLength: 1, maxLength: 10 }),
+          async (width, start, ops) => {
+            await runModel(style, width, start, ops);
+          }
+        ),
+        { numRuns: Number(process.env.PWRSNAP_HUD_MODEL_RUNS ?? 12) }
+      );
+    }, 600_000);
+  }
+});

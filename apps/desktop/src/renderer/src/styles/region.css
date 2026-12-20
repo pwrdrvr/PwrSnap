@@ -853,7 +853,13 @@ body[data-stage="region"][data-discarding="true"] .region-rect {
   background: repeating-linear-gradient(-56deg, var(--accent) 0 9px, #0c0b0a 9px 18px);
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.6);
 }
+/* The bar keeps its own width when Record's slate is wider than it: the
+   slate extends the box to the right, and the bar's controls stay where
+   they were. Stretched, the bar's fill grew and threw the commit button
+   111px right (design "PwrSnap HUD No Shift.html", option A; hud-pin.ts
+   keeps the rocker and the commit on the screen's centre line). */
 .region-hud--clapperboard .region-hud__bar {
+  align-self: flex-start;
   gap: 6px;
   row-gap: 6px;
   min-height: 48px;
@@ -931,6 +937,18 @@ body[data-stage="region"][data-discarding="true"] .region-rect {
   opacity: 0.45;
   cursor: not-allowed;
 }
+/* Capture / Burst / Record share one grid cell; only the live word shows,
+   so the button is always as wide as the widest (burst-hud.tsx). */
+.region-hud__go-label {
+  display: inline-grid;
+}
+.region-hud__go-label > span {
+  grid-area: 1 / 1;
+  text-align: center;
+}
+.region-hud__go-label > span[data-on="false"] {
+  visibility: hidden;
+}
 .region-hud__go > kbd {
   padding: 3px 5px;
   border-radius: 5px;
@@ -945,6 +963,19 @@ body[data-stage="region"][data-discarding="true"] .region-rect {
   border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
+}
+/* While the chooser is up, room for the slate is kept below the bar, and
+   the slate drops into it: the HUD is bottom-anchored, so a slate that
+   grew it lifted the whole bar 57px under the pointer that had just
+   chosen Burst or Rec. One row of slate cells is 57px (SourceChip.css
+   `.ps-chip--cell`: 11 + 12 + 8 + 14 + 12); RegionHud.shift.test.ts
+   fails if the two drift apart. Record's clapper stripe grows the HUD
+   upward, above the bar, so it needs no room. */
+.region-hud--clapperboard {
+  --region-slate-h: 57px;
+}
+.region-hud--clapperboard[data-chooser="true"]:not(:has(> .region-hud__slate)) {
+  margin-bottom: var(--region-slate-h);
 }
 .region-hud__slate {
   display: flex;

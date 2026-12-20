@@ -98,7 +98,8 @@ import { containsWindowPoint, windowHitTest } from "./window-hit-test";
 import { CursorChip, SourceChip } from "../shared/SourceChip";
 import { burstPlanSummary, burstSettingsPatch, stepBurstOptions } from "../burst/burst-options";
 import { BurstModeButton } from "./BurstModeButton";
-import { BurstHint, ModeCaption } from "./burst-hud";
+import { BurstHint, CommitLabel, ModeCaption } from "./burst-hud";
+import { useHudPin } from "./hud-pin";
 import {
   microphoneChipState,
   microphoneChipWhy
@@ -583,6 +584,7 @@ export function RegionSelector() {
   // body[data-mode]; see region.css.
   const hLineRef = useRef<HTMLDivElement | null>(null);
   const vLineRef = useRef<HTMLDivElement | null>(null);
+  const hudRef = useRef<HTMLDivElement | null>(null);
   // Guards handleEscape against a double-delivered single Esc press
   // (focused-renderer keydown + forwarded globalShortcut IPC). Armed on
   // the first Escape, expires after ESCAPE_DEDUPE_MS — long enough
@@ -909,6 +911,8 @@ export function RegionSelector() {
   // so choosing Record raises the HUD even in live snap.
   const sourceBar = commitsRecording || commitsBurst;
   const showHud = picks.length > 0 || peerPicks.length > 0 || chooserBar || sourceBar;
+  // The rocker and commit stay put while the HUD changes width (hud-pin.ts).
+  useHudPin(hudRef, `${showHud}:${hudStyle}`);
   // Synced here rather than with the refs above because `showHud` is not
   // known until this point — and before the return, so the hint legend's
   // own `sourceKeysBound()` calls see this render's value.
@@ -3710,8 +3714,12 @@ export function RegionSelector() {
               ? `region-hud region-hud--${hudStyle}`
               : `region-hud region-hud--${hudStyle} region-hud--chooser-only`
           }
+          ref={hudRef}
           data-hud-style={hudStyle}
           data-mode={commitsRecording ? "record" : commitsBurst ? "burst" : "snap"}
+          // Clapperboard: room for the slate is kept below the bar while
+          // the chooser is up, so the slate drops into it (region.css).
+          data-chooser={recordOffered}
           data-region-hud
           data-testid="region-hud"
           // A HUD press deliberately skips preventDefault so the button
@@ -3925,7 +3933,7 @@ export function RegionSelector() {
               <i aria-hidden="true" />
             ) : (
               <>
-                {commitsRecording ? "Record" : commitsBurst ? "Burst" : "Capture"}
+                <CommitLabel action={commitsRecording ? "record" : commitsBurst ? "burst" : "snap"} />
                 <kbd>↵</kbd>
               </>
             )}

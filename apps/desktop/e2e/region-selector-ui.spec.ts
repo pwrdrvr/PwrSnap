@@ -343,6 +343,23 @@ for (const hudStyle of ["shutter", "clapperboard"] as const) {
       await selector.mouse.down();
       await selector.mouse.up();
       await expect(burst).toHaveAttribute("aria-pressed", "true");
+
+      // Choosing a mode brings out its sources; the rocker must not move
+      // under the pointer that chose it (it used to re-centre 38px, and
+      // 161px for Record).
+      const record = selector.getByTestId("region-hud-mode-record");
+      const still = async (label: string): Promise<void> => {
+        const now = await burst.boundingBox();
+        if (now === null) throw new Error("Burst has no bounding box");
+        expect(Math.abs(now.x - b.x), `${label}: Burst x`).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(now.y - b.y), `${label}: Burst y`).toBeLessThanOrEqual(0.5);
+      };
+      await still("after choosing Burst");
+      const r = await record.boundingBox();
+      if (r === null) throw new Error("Record has no bounding box");
+      await selector.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+      await expect(record).toHaveAttribute("aria-pressed", "true");
+      await still("after choosing Record");
     } finally {
       await app.close();
     }

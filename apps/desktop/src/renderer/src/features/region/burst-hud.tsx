@@ -41,6 +41,23 @@ export function ModeCaption({
   );
 }
 
+/**
+ * The Clapperboard commit button's word. All three are laid out in one
+ * grid cell and only the live one is visible, so the button is always as
+ * wide as its widest word: a word swap must not change the bar's width,
+ * or the HUD around it moves (hud-pin.ts). The button's aria-label names
+ * it; the words are decoration.
+ */
+export function CommitLabel({ action }: { readonly action: SelectorTerminalAction }): ReactElement {
+  return (
+    <span className="region-hud__go-label" aria-hidden="true">
+      <span data-on={action === "snap"}>Capture</span>
+      <span data-on={action === "burst"}>Burst</span>
+      <span data-on={action === "record"}>Record</span>
+    </span>
+  );
+}
+
 /** Burst mode's keys in the legend: cursor, rate, limit, and the plan. */
 export function BurstHint({
   captureCursor,

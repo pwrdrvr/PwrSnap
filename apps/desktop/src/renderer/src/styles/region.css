@@ -968,8 +968,10 @@ body[data-stage="region"][data-discarding="true"] .region-rect {
    the slate drops into it: the HUD is bottom-anchored, so a slate that
    grew it lifted the whole bar 57px under the pointer that had just
    chosen Burst or Rec. One row of slate cells is 57px (SourceChip.css
-   `.ps-chip--cell`: 11 + 12 + 8 + 14 + 12); RegionHud.shift.test.ts
-   fails if the two drift apart. Record's clapper stripe grows the HUD
+   `.ps-chip--cell`: 11 + 12 + 8 + 14 + 12). If the two drift apart, CI's
+   guard is region-selector-ui.spec.ts (Burst's y after choosing Burst
+   and Rec); RegionHud.shift.test.ts checks it too, where Chromium is
+   installed. Record's clapper stripe grows the HUD
    upward, above the bar, so it needs no room. */
 .region-hud--clapperboard {
   --region-slate-h: 57px;

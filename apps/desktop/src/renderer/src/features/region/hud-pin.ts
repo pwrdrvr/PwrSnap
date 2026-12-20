@@ -25,6 +25,10 @@
 // for the next frame, and an input event that arrives first (the second
 // click of a quick double-click) hit-tests the unpinned HUD. The observer
 // stays for what React does not commit: fonts loading, the window resizing.
+// The selector's children with state of their own (BurstModeButton's card,
+// the microphone and camera popovers) only open absolutely positioned
+// boxes, so none of them resizes the HUD; a child that ever does would be
+// pinned a frame late, by the observer alone.
 
 import { useLayoutEffect, type RefObject } from "react";
 

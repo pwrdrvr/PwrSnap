@@ -19,9 +19,12 @@
 // Everything is read from LAYOUT measures (offsetLeft / offsetWidth), never
 // getBoundingClientRect, which would include the offset this writes (see
 // docs/agents/renderer-ui.md, "Never mix a post-transform rect with a layout
-// measure"). It writes the DOM directly — no React state, so no re-render —
-// from a layout effect and a ResizeObserver, both of which run before paint:
-// the HUD is never drawn in its unpinned place.
+// measure"). It writes the DOM directly — no React state, so no re-render.
+// It pins inside every commit of the selector (a layout effect), so the
+// HUD's new layout and its pin land together: a ResizeObserver alone waits
+// for the next frame, and an input event that arrives first (the second
+// click of a quick double-click) hit-tests the unpinned HUD. The observer
+// stays for what React does not commit: fonts loading, the window resizing.
 
 import { useLayoutEffect, type RefObject } from "react";
 
@@ -68,20 +71,27 @@ export function hudPinOffset(hud: HTMLElement, viewportWidth: number): number {
   return Math.round(Math.max(-room, Math.min(room, offset)));
 }
 
+function pinHud(hud: HTMLElement): void {
+  const next = `${hudPinOffset(hud, window.innerWidth)}px`;
+  if (hud.style.left !== next) hud.style.left = next;
+}
+
 /**
- * Pin the HUD's core to the screen's centre line. `key` names what can
+ * Pin the HUD's core to the screen's centre line, on every commit of the
+ * component that calls this (whatever it changed may have resized the HUD)
+ * and on every resize the commit did not cause. `key` names what can
  * replace the HUD element (it unmounts with `showHud`, and its style
- * changes with `hudStyle`); size changes inside it are the observer's.
+ * changes with `hudStyle`).
  */
 export function useHudPin(hudRef: RefObject<HTMLElement | null>, key: string): void {
   useLayoutEffect(() => {
     const hud = hudRef.current;
+    if (hud !== null) pinHud(hud);
+  });
+  useLayoutEffect(() => {
+    const hud = hudRef.current;
     if (hud === null) return undefined;
-    const pin = (): void => {
-      const next = `${hudPinOffset(hud, window.innerWidth)}px`;
-      if (hud.style.left !== next) hud.style.left = next;
-    };
-    pin();
+    const pin = (): void => pinHud(hud);
     // The HUD's own box changes with every chip, wing and slate; the bar's
     // with the rocker and the commit button.
     // (jsdom has no ResizeObserver; Chromium always does.)

@@ -232,6 +232,46 @@ describe.skipIf(!hasChromium)("selector HUD layout shift (headless Chromium)", (
     }, 180_000);
   }
 
+  // The pin must hold from the commit itself, not from the next frame: an
+  // input event (the second click of a quick double-click, an E2E's read)
+  // can land between a mode's commit and the frame a ResizeObserver waits
+  // for. Click and measure in one task, with no frame in between.
+  for (const style of ["shutter", "clapperboard"] as const) {
+    test(`${style}: the core is still in the same task as the click that changed the mode`, async () => {
+      const p = await openSelector(style);
+      try {
+        await p.keyboard.press("s");
+        await settle(p);
+        const drift = await p.evaluate(async (sel) => {
+          const rectOf = (s: string): DOMRect => document.querySelector(s)!.getBoundingClientRect();
+          const out: string[] = [];
+          for (const mode of ["burst", "record", "snap"] as const) {
+            const before = rectOf(sel.burst);
+            const button = document.querySelector<HTMLElement>(sel[mode])!;
+            button.click();
+            // React may commit in a microtask; wait for it with microtasks
+            // only, so no frame can run in between.
+            for (let i = 0; i < 100 && button.getAttribute("aria-pressed") !== "true"; i += 1) {
+              await Promise.resolve();
+            }
+            if (button.getAttribute("aria-pressed") !== "true") {
+              out.push(`${mode}: not chosen within the task`);
+              continue;
+            }
+            const after = rectOf(sel.burst);
+            if (Math.abs(after.left - before.left) > 0.5 || Math.abs(after.top - before.top) > 0.5) {
+              out.push(`${mode}: burst ${before.left},${before.top} → ${after.left},${after.top}`);
+            }
+          }
+          return out;
+        }, TRACKED);
+        expect(drift).toEqual([]);
+      } finally {
+        await p.close();
+      }
+    }, 60_000);
+  }
+
   test("the core sits on the screen's centre line", async () => {
     for (const style of ["shutter", "clapperboard"] as const) {
       const p = await openSelector(style);

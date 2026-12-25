@@ -47,7 +47,7 @@ jobs:
           sudo apt-get install -y rpm rpm2cpio cpio libarchive-tools desktop-file-utils sqlite3 xvfb xauth xdotool dbus-x11 gstreamer1.0-tools
       - uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
       # A release can request an older tag that predates the pin.
       - uses: ./.github/actions/setup-rust
         if: hashFiles('rust-toolchain.toml') != ''

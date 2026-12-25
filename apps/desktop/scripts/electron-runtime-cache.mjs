@@ -94,6 +94,11 @@ function atomicWrite(path, bytes) {
   }
 }
 
+const TRANSIENT_LOCK_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
+const LOCK_EXISTENCE_ERRORS = new Set(["ENOTEMPTY", "EEXIST", ...TRANSIENT_LOCK_ERRORS]);
+const LOCK_REMOVE_ERRORS = new Set(["ENOENT", ...LOCK_EXISTENCE_ERRORS]);
+const LOCK_READ_OR_UNLINK_ERRORS = new Set(["ENOENT", ...TRANSIENT_LOCK_ERRORS]);
+
 // Publish a nonempty lock directory atomically. Dead-owner recovery unlinks
 // only that owner's token, then removes an empty directory. It cannot delete
 // a new owner's nonempty lock, even with simultaneous stale-lock recovery.
@@ -107,37 +112,60 @@ async function acquireInstallLock(electronDir) {
     for (;;) {
       try {
         renameSync(candidate, lock);
-        return () => {
-          unlinkSync(join(lock, token));
-          try { rmdirSync(lock); } catch (error) {
-            if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+        return async () => {
+          const tokenPath = join(lock, token);
+          const unlinkDeadline = Date.now() + 5_000;
+          for (;;) {
+            try {
+              unlinkSync(tokenPath);
+              break;
+            } catch (error) {
+              if (error?.code === "ENOENT") break;
+              if (!TRANSIENT_LOCK_ERRORS.has(error?.code) || Date.now() >= unlinkDeadline) throw error;
+              await setTimeout(25);
+            }
+          }
+          const rmdirDeadline = Date.now() + 500;
+          for (;;) {
+            try {
+              rmdirSync(lock);
+              return;
+            } catch (error) {
+              if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error?.code)) return;
+              if (TRANSIENT_LOCK_ERRORS.has(error?.code)) {
+                if (Date.now() >= rmdirDeadline) return;
+                await setTimeout(25);
+                continue;
+              }
+              throw error;
+            }
           }
         };
       } catch (error) {
-        if (!existsSync(lock) && !["ENOTEMPTY", "EEXIST", "EPERM", "EACCES"].includes(error.code)) throw error;
+        if (!existsSync(lock) && !LOCK_EXISTENCE_ERRORS.has(error?.code)) throw error;
       }
       try {
         for (const owner of readdirSync(lock)) {
           const match = /^(\d+)-[a-f0-9-]+$/.exec(owner);
           if (!match) continue;
           try { process.kill(Number(match[1]), 0); } catch (error) {
-            if (error.code !== "ESRCH") continue;
+            if (error?.code !== "ESRCH") continue;
             try { unlinkSync(join(lock, owner)); } catch (unlinkError) {
-              if (unlinkError.code !== "ENOENT") throw unlinkError;
+              if (!LOCK_READ_OR_UNLINK_ERRORS.has(unlinkError?.code)) throw unlinkError;
             }
           }
         }
         try { rmdirSync(lock); } catch (error) {
-          if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+          if (!LOCK_REMOVE_ERRORS.has(error?.code)) throw error;
         }
       } catch (error) {
-        if (error.code !== "ENOENT") throw error;
+        if (!LOCK_READ_OR_UNLINK_ERRORS.has(error?.code)) throw error;
       }
       if (Date.now() >= deadline) throw new Error(`Timed out waiting for Electron installer lock: ${lock}`);
       await setTimeout(50);
     }
   } finally {
-    rmSync(candidate, { recursive: true, force: true });
+    rmSync(candidate, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
   }
 }
 
@@ -271,7 +299,7 @@ export async function ensureRuntime({ electronDir, version, platform, arch, cach
       if (cacheStage) rmSync(cacheStage, { recursive: true, force: true });
       if (downloadStage) rmSync(downloadStage, { recursive: true, force: true });
     } finally {
-      release();
+      await release();
     }
   }
 }

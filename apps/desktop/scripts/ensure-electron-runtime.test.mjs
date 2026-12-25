@@ -461,3 +461,430 @@ it("concurrent processes publish one shared cache and serialize writes to the sa
     expect(metadata.reduce((sum, { privateBytes }) => sum + privateBytes, 0)).toBe(0);
   }
 }, 60_000);
+
+async function exitedPid() {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  const pid = child.pid;
+  await new Promise((resolveExit, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolveExit);
+  });
+  return pid;
+}
+
+it("property: recovers from transient Windows NTFS lock-contention errors across acquire, recovery, and release", async () => {
+  const setup = fixture("44.10.1", randomBytes(8192));
+  const deadPid = await exitedPid();
+  const require = createRequire(import.meta.url);
+  const fcUrl = pathToFileURL(require.resolve("fast-check")).href;
+  const cacheModuleUrl = pathToFileURL(join(here, "electron-runtime-cache.mjs")).href;
+  const script = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    import fc from ${JSON.stringify(fcUrl)};
+    import { ensureRuntime } from ${JSON.stringify(cacheModuleUrl)};
+
+    const origRename = fs.renameSync;
+    const origReaddir = fs.readdirSync;
+    const origUnlink = fs.unlinkSync;
+    const origRmdir = fs.rmdirSync;
+    const lockName = ".pwragent-runtime-lock";
+    const root = ${JSON.stringify(setup.root)};
+    const zip = ${JSON.stringify(setup.zip)};
+    const version = ${JSON.stringify(setup.version)};
+    const expectedBytes = fs.readFileSync(join(root, "payload/Electron.app/Contents/MacOS/Electron"));
+    const deadToken = ${JSON.stringify(`${deadPid}-00000000-0000-4000-8000-000000000001`)};
+
+    let active = null;
+    const makeError = (code, syscall, path) => Object.assign(new Error(\`\${code}: \${syscall} \${path}\`), { code, syscall, path });
+    const maybeFail = (op, path) => {
+      if (!active) return;
+      const queue = active.faults[op];
+      if (queue && queue.length > 0) {
+        const code = queue.shift();
+        active.injected.push([op, code]);
+        throw makeError(code, op, path);
+      }
+    };
+
+    fs.renameSync = (from, to) => {
+      if (active && to === active.lock) {
+        maybeFail("rename", to);
+        // Mirror Windows NTFS: rename cannot replace an existing (even empty) lock directory.
+        if (fs.existsSync(to)) throw makeError("EPERM", "rename", to);
+      }
+      return origRename(from, to);
+    };
+    fs.readdirSync = (path, ...rest) => {
+      if (active && path === active.lock) maybeFail("readdir", path);
+      return origReaddir(path, ...rest);
+    };
+    fs.unlinkSync = (path) => {
+      if (active) {
+        if (path === join(active.lock, deadToken)) maybeFail("recoveryUnlink", path);
+        else if (active.phase === "release" && path.startsWith(active.lock)) maybeFail("releaseUnlink", path);
+      }
+      return origUnlink(path);
+    };
+    fs.rmdirSync = (path, ...rest) => {
+      if (active && path === active.lock) {
+        maybeFail(active.phase === "release" ? "releaseRmdir" : "recoveryRmdir", path);
+      }
+      return origRmdir(path, ...rest);
+    };
+    syncBuiltinESMExports();
+
+    let seq = 0;
+    async function runScenario({ seedDeadLock, faults }) {
+      const electronDir = join(root, \`ntfs-case-\${++seq}\`);
+      const cacheRoot = join(root, "ntfs-cache");
+      fs.mkdirSync(electronDir, { recursive: true });
+      const lock = join(electronDir, lockName);
+      if (seedDeadLock) {
+        fs.mkdirSync(lock);
+        fs.writeFileSync(join(lock, deadToken), "");
+      }
+      const remaining = Object.fromEntries(Object.entries(faults).map(([k, v]) => [k, [...v]]));
+      const expectedCount = Object.values(remaining).reduce((sum, list) => sum + list.length, 0);
+      active = { lock, phase: "acquire", faults: remaining, injected: [] };
+      let injectedCount = 0;
+      try {
+        await ensureRuntime({
+          electronDir, version, platform: "darwin", arch: "arm64", cacheRoot,
+          download: async () => {
+            active.phase = "release";
+            return zip;
+          },
+          log: () => {},
+        });
+        injectedCount = active.injected.length;
+      } finally {
+        active = null;
+      }
+      assert.equal(injectedCount, expectedCount, \`Expected all \${expectedCount} faults to fire, got \${injectedCount}\`);
+      assert.equal(fs.existsSync(lock), false, "lock directory must be removed after recovery and release");
+      const leftover = origReaddir(electronDir).filter((name) => name.startsWith(".runtime-lock-"));
+      assert.deepEqual(leftover, [], "no candidate lock directories may remain");
+      assert.deepEqual(fs.readFileSync(join(electronDir, "dist/Electron.app/Contents/MacOS/Electron")), expectedBytes);
+    }
+
+    try {
+      const codes = ["EPERM", "EACCES", "EBUSY"];
+      for (const code of codes) {
+        // renameSync race when lock does not exist at existsSync(lock) check
+        await runScenario({ seedDeadLock: false, faults: { rename: [code, code] } });
+        for (const op of ["readdir", "recoveryUnlink", "recoveryRmdir", "releaseUnlink", "releaseRmdir"]) {
+          await runScenario({ seedDeadLock: true, faults: { [op]: [code, code] } });
+        }
+      }
+
+      const codeArb = fc.constantFrom("EPERM", "EACCES", "EBUSY");
+      const scheduleArb = fc.record({
+        rename: fc.array(codeArb, { maxLength: 1 }),
+        readdir: fc.array(codeArb, { maxLength: 1 }),
+        recoveryUnlink: fc.array(codeArb, { maxLength: 1 }),
+        recoveryRmdir: fc.array(codeArb, { maxLength: 1 }),
+        releaseUnlink: fc.array(codeArb, { maxLength: 1 }),
+        releaseRmdir: fc.array(codeArb, { maxLength: 1 }),
+      }).filter((schedule) => Object.values(schedule).some((list) => list.length > 0));
+
+      await fc.assert(fc.asyncProperty(scheduleArb, async (faults) => {
+        await runScenario({ seedDeadLock: true, faults });
+      }), { numRuns: 10 });
+    } finally {
+      fs.renameSync = origRename;
+      fs.readdirSync = origReaddir;
+      fs.unlinkSync = origUnlink;
+      fs.rmdirSync = origRmdir;
+      syncBuiltinESMExports();
+    }
+  `;
+  await execAsync(process.execPath, ["--input-type=module", "-e", script]);
+}, 60_000);
+
+it("preserves a live owner lock under transient NTFS errors, enforces the deadline, and fails fast on non-transient errors", async () => {
+  const setup = fixture("44.10.1", randomBytes(8192));
+  const deadPid = await exitedPid();
+  const cacheModuleUrl = pathToFileURL(join(here, "electron-runtime-cache.mjs")).href;
+  const script = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    import { ensureRuntime } from ${JSON.stringify(cacheModuleUrl)};
+
+    const origRename = fs.renameSync;
+    const origReaddir = fs.readdirSync;
+    const origUnlink = fs.unlinkSync;
+    const origRmdir = fs.rmdirSync;
+    const origNow = Date.now;
+    const root = ${JSON.stringify(setup.root)};
+    const zip = ${JSON.stringify(setup.zip)};
+    const version = ${JSON.stringify(setup.version)};
+    const deadToken = ${JSON.stringify(`${deadPid}-00000000-0000-4000-8000-000000000002`)};
+    const liveToken = \`\${process.pid}-11111111-1111-4111-8111-111111111111\`;
+    const makeError = (code, syscall, path) => Object.assign(new Error(\`\${code}: \${syscall} \${path}\`), { code, syscall, path });
+
+    let hook = null;
+    fs.renameSync = (from, to) => hook?.rename ? hook.rename(from, to) : origRename(from, to);
+    fs.readdirSync = (path, ...rest) => hook?.readdir ? hook.readdir(path, ...rest) : origReaddir(path, ...rest);
+    fs.unlinkSync = (path) => hook?.unlink ? hook.unlink(path) : origUnlink(path);
+    fs.rmdirSync = (path, ...rest) => hook?.rmdir ? hook.rmdir(path, ...rest) : origRmdir(path, ...rest);
+    syncBuiltinESMExports();
+
+    try {
+      // 1. Mid-recovery successor takeover + transient errors: never unlink live token or delete nonempty lock.
+      {
+        const electronDir = join(root, "takeover-case");
+        const cacheRoot = join(root, "takeover-cache");
+        fs.mkdirSync(electronDir, { recursive: true });
+        const lock = join(electronDir, ".pwragent-runtime-lock");
+        fs.mkdirSync(lock);
+        fs.writeFileSync(join(lock, deadToken), "");
+
+        let takeoverDone = false;
+        let liveOwnerActive = false;
+        let liveObservations = 0;
+        let downloadStarted = false;
+        let unlinkFaults = 1;
+        const rmdirFaults = ["EPERM", "EBUSY"];
+        const readdirFaults = ["EACCES"];
+
+        hook = {
+          readdir(path, ...rest) {
+            if (path === lock && liveOwnerActive) {
+              if (readdirFaults.length > 0) throw makeError(readdirFaults.shift(), "scandir", path);
+              liveObservations++;
+              const entries = origReaddir(path, ...rest);
+              assert.deepEqual(entries, [liveToken], "live owner token must remain intact");
+              if (liveObservations >= 3) {
+                // Simulated live owner releases its lock cleanly.
+                origUnlink(join(lock, liveToken));
+                origRmdir(lock);
+                liveOwnerActive = false;
+                return [];
+              }
+              return entries;
+            }
+            return origReaddir(path, ...rest);
+          },
+          unlink(path) {
+            if (path === join(lock, liveToken)) {
+              throw new Error("BUG: recovery attempted to unlink a live owner token");
+            }
+            if (path === join(lock, deadToken)) {
+              if (unlinkFaults > 0) {
+                unlinkFaults--;
+                throw makeError("EBUSY", "unlink", path);
+              }
+              origUnlink(path);
+              if (!takeoverDone) {
+                takeoverDone = true;
+                // Concurrent successor removes empty lock and installs its own live lock before our rmdirSync runs.
+                origRmdir(lock);
+                fs.mkdirSync(lock);
+                fs.writeFileSync(join(lock, liveToken), "");
+                liveOwnerActive = true;
+              }
+              return;
+            }
+            return origUnlink(path);
+          },
+          rmdir(path, ...rest) {
+            if (path === lock && liveOwnerActive) {
+              assert.equal(downloadStarted, false, "waiter must not enter download while live owner holds lock");
+              assert.equal(fs.existsSync(join(lock, liveToken)), true, "live owner token must exist before rmdir");
+              if (rmdirFaults.length > 0) throw makeError(rmdirFaults.shift(), "rmdir", path);
+              // Delegate to real rmdirSync — OS must reject nonempty live owner lock.
+              return origRmdir(path, ...rest);
+            }
+            return origRmdir(path, ...rest);
+          },
+        };
+
+        await ensureRuntime({
+          electronDir, version, platform: "darwin", arch: "arm64", cacheRoot,
+          download: async () => {
+            assert.equal(liveOwnerActive, false, "must not acquire lock while live owner is active");
+            downloadStarted = true;
+            return zip;
+          },
+          log: () => {},
+        });
+        hook = null;
+        assert.equal(takeoverDone, true);
+        assert.equal(liveObservations >= 3, true);
+        assert.equal(fs.existsSync(lock), false);
+      }
+
+      // 2. Release rmdirSync persistent EPERM when a new owner already took over the lock:
+      // must return cleanly without throwing, hanging, or damaging the new owner's lock.
+      {
+        const electronDir = join(root, "release-takeover-case");
+        const cacheRoot = join(root, "release-takeover-cache");
+        fs.mkdirSync(electronDir, { recursive: true });
+        const lock = join(electronDir, ".pwragent-runtime-lock");
+        let inRelease = false;
+        let newOwnerInstalled = false;
+        let rmdirAttempts = 0;
+
+        hook = {
+          unlink(path) {
+            origUnlink(path);
+            if (inRelease && path.startsWith(lock) && !newOwnerInstalled) {
+              newOwnerInstalled = true;
+              origRmdir(lock);
+              fs.mkdirSync(lock);
+              fs.writeFileSync(join(lock, liveToken), "");
+            }
+          },
+          rmdir(path, ...rest) {
+            if (inRelease && path === lock) {
+              rmdirAttempts++;
+              throw makeError("EPERM", "rmdir", path);
+            }
+            return origRmdir(path, ...rest);
+          },
+        };
+
+        await ensureRuntime({
+          electronDir, version, platform: "darwin", arch: "arm64", cacheRoot,
+          download: async () => {
+            inRelease = true;
+            return zip;
+          },
+          log: () => {},
+        });
+        hook = null;
+        assert.equal(newOwnerInstalled, true);
+        assert.equal(rmdirAttempts > 1, true, "release should retry transient rmdir errors before yielding");
+        assert.deepEqual(origReaddir(lock), [liveToken], "new owner lock must remain intact");
+        origUnlink(join(lock, liveToken));
+        origRmdir(lock);
+      }
+
+      // 3. Persistent transient errors respect the lock deadline and clean up candidate directories.
+      for (const [faultOp, code, seedDeadLock] of [
+        ["rename", "EBUSY", false],
+        ["readdir", "EACCES", true],
+        ["unlink", "EPERM", true],
+        ["rmdir", "EPERM", true],
+      ]) {
+        const electronDir = join(root, \`deadline-\${faultOp}-\${code}\`);
+        const cacheRoot = join(root, "deadline-cache");
+        fs.mkdirSync(electronDir, { recursive: true });
+        const lock = join(electronDir, ".pwragent-runtime-lock");
+        if (seedDeadLock) {
+          fs.mkdirSync(lock);
+          fs.writeFileSync(join(lock, deadToken), "");
+        }
+        let clock = origNow();
+        let faultCount = 0;
+        Date.now = () => clock;
+        hook = {
+          rename(from, to) {
+            if (to === lock) {
+              if (faultOp === "rename") {
+                faultCount++;
+                clock += 65_000;
+                throw makeError(code, "rename", to);
+              }
+              // Mirror Windows NTFS: rename cannot replace an existing (even empty) lock directory.
+              if (fs.existsSync(to)) throw makeError("EPERM", "rename", to);
+            }
+            return origRename(from, to);
+          },
+          readdir(path, ...rest) {
+            if (faultOp === "readdir" && path === lock) {
+              faultCount++;
+              clock += 65_000;
+              throw makeError(code, "scandir", path);
+            }
+            return origReaddir(path, ...rest);
+          },
+          unlink(path) {
+            if (faultOp === "unlink" && path === join(lock, deadToken)) {
+              faultCount++;
+              clock += 65_000;
+              throw makeError(code, "unlink", path);
+            }
+            return origUnlink(path);
+          },
+          rmdir(path, ...rest) {
+            if (faultOp === "rmdir" && path === lock) {
+              faultCount++;
+              clock += 65_000;
+              throw makeError(code, "rmdir", path);
+            }
+            return origRmdir(path, ...rest);
+          },
+        };
+        try {
+          await assert.rejects(
+            ensureRuntime({
+              electronDir, version, platform: "darwin", arch: "arm64", cacheRoot,
+              download: async () => zip, log: () => {},
+            }),
+            /Timed out waiting for Electron installer lock/,
+          );
+          assert.equal(faultCount, 2, \`expected retries up to deadline for \${faultOp}/\${code}, got \${faultCount}\`);
+          assert.deepEqual(origReaddir(electronDir).filter((name) => name.startsWith(".runtime-lock-")), []);
+        } finally {
+          hook = null;
+          Date.now = origNow;
+        }
+      }
+
+      // 4. Non-transient errors still fail fast on the first attempt without spinning to deadline.
+      for (const faultOp of ["readdir", "rmdir"]) {
+        const electronDir = join(root, \`fatal-\${faultOp}\`);
+        const cacheRoot = join(root, "fatal-cache");
+        fs.mkdirSync(electronDir, { recursive: true });
+        const lock = join(electronDir, ".pwragent-runtime-lock");
+        fs.mkdirSync(lock);
+        fs.writeFileSync(join(lock, deadToken), "");
+        let calls = 0;
+        hook = {
+          readdir(path, ...rest) {
+            if (faultOp === "readdir" && path === lock) {
+              calls++;
+              throw makeError("EIO", "scandir", path);
+            }
+            return origReaddir(path, ...rest);
+          },
+          rmdir(path, ...rest) {
+            if (faultOp === "rmdir" && path === lock) {
+              calls++;
+              throw makeError("EIO", "rmdir", path);
+            }
+            return origRmdir(path, ...rest);
+          },
+        };
+        try {
+          await assert.rejects(
+            ensureRuntime({
+              electronDir, version, platform: "darwin", arch: "arm64", cacheRoot,
+              download: async () => zip, log: () => {},
+            }),
+            /EIO/,
+          );
+          assert.equal(calls, 1, \`non-transient EIO on \${faultOp} must fail immediately\`);
+          assert.deepEqual(origReaddir(electronDir).filter((name) => name.startsWith(".runtime-lock-")), []);
+        } finally {
+          hook = null;
+        }
+      }
+    } finally {
+      hook = null;
+      Date.now = origNow;
+      fs.renameSync = origRename;
+      fs.readdirSync = origReaddir;
+      fs.unlinkSync = origUnlink;
+      fs.rmdirSync = origRmdir;
+      syncBuiltinESMExports();
+    }
+  `;
+  await execAsync(process.execPath, ["--input-type=module", "-e", script]);
+}, 60_000);

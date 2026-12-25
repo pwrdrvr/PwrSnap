@@ -2813,13 +2813,19 @@ export function prepareWindowListPayload(args: {
   // helper) or the snapshot is empty.
   if (frontmostPid !== null && snapshot.length > 0) {
     const topWindow = snapshot[0]!;
-    // An elevated full-display window (layer > 0) on another display
-    // legitimately sorts ahead of the active layer-0 app in CGWindowList;
-    // only warn when neither the overall top window nor the topmost
-    // layer-0 window matches the OS frontmost app.
+    // Elevated full-display windows (layer > 0) on other displays
+    // legitimately sort ahead of both other elevated windows and the
+    // active layer-0 app in CGWindowList; only warn when frontmostPid
+    // matches neither an elevated window nor the topmost layer-0 window.
     const topNormalWindow =
       topWindow.layer > 0 ? (snapshot.find((w) => w.layer === 0) ?? null) : null;
-    if (topWindow.pid !== frontmostPid && topNormalWindow?.pid !== frontmostPid) {
+    const hasElevatedMatch =
+      topWindow.layer > 0 && snapshot.some((w) => w.layer > 0 && w.pid === frontmostPid);
+    if (
+      topWindow.pid !== frontmostPid &&
+      topNormalWindow?.pid !== frontmostPid &&
+      !hasElevatedMatch
+    ) {
       log.warn(
         `snap candidates: CGWindowList z=0 (pid=${topWindow.pid} app=${topWindow.appName ?? "?"}` +
           ` window=${topWindow.windowId}) disagrees with NSWorkspace.frontmostApplication` +
@@ -2876,6 +2882,12 @@ function isSelectorOverlayWindow(
   selectorWindow: BrowserWindow
 ): boolean {
   if (!ourPids.has(windowInfo.pid)) return false;
+  // Every PwrSnap window above layer 0 is an always-on-top chrome/overlay
+  // surface (recording frame, HUD, float-over dock, tray popover, selector)
+  // rather than a user document window (Library / Editor / Settings sit at
+  // layer 0). Drop them here too so dev builds (com.github.Electron) can
+  // never treat an elevated overlay as a snap target or previous app.
+  if (windowInfo.layer > 0) return true;
   if (windowInfo.title === SELECTOR_WINDOW_TITLE) return true;
   if (windowInfo.title !== null && windowInfo.title.trim() !== "") return false;
   return (

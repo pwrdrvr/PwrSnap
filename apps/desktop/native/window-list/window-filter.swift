@@ -57,6 +57,21 @@ let bundleBlocklist: Set<String> = [
     "com.apple.ScreenSaver.Engine"
 ]
 
+/// Bundle ids whose elevated (`layer > 0`) windows are always overlay chrome
+/// (recording frame, HUD, float-over dock, tray popover, selector) rather than
+/// capturable full-display app content. Their normal `layer == 0` windows
+/// (Library, Editor, Settings) remain capturable.
+let elevatedOverlayBundleBlocklist: Set<String> = [
+    "com.pwrdrvr.pwrsnap"
+]
+
+/// Titles of PwrSnap's elevated overlay windows so dev builds (whose bundle id
+/// is `com.github.Electron` rather than `com.pwrdrvr.pwrsnap`) are excluded too.
+let elevatedOverlayTitleBlocklist: Set<String> = [
+    "PwrSnap Recording Frame",
+    "PwrSnap Region Selector"
+]
+
 /// Allowed edge drift (in points) when matching an elevated full-display
 /// window against a display's `CGDisplayBounds` or checking whether a
 /// same-PID Space anchor sits inside that full-display window. Matches
@@ -68,26 +83,28 @@ private let displayMatchTolerance: CGFloat = 2.0
 private let maxCoordinateMagnitude: CGFloat = 1_000_000_000.0
 
 private func isValidFiniteRect(_ rect: CGRect) -> Bool {
+    // Check `rect.size.width` / `rect.size.height` (NOT `CGRect.width` / `height`,
+    // which return `abs(size.*)` and would admit negative-sized rects).
     rect.origin.x.isFinite
         && rect.origin.y.isFinite
-        && rect.width.isFinite
-        && rect.height.isFinite
+        && rect.size.width.isFinite
+        && rect.size.height.isFinite
         && abs(rect.origin.x) <= maxCoordinateMagnitude
         && abs(rect.origin.y) <= maxCoordinateMagnitude
-        && rect.width >= 0
-        && rect.height >= 0
-        && rect.width <= maxCoordinateMagnitude
-        && rect.height <= maxCoordinateMagnitude
+        && rect.size.width >= 0
+        && rect.size.height >= 0
+        && rect.size.width <= maxCoordinateMagnitude
+        && rect.size.height <= maxCoordinateMagnitude
 }
 
 private func rectMatchesDisplay(_ rect: CGRect, display: CGRect) -> Bool {
-    guard isValidFiniteRect(display), display.width > 0, display.height > 0 else {
+    guard isValidFiniteRect(display), display.size.width > 0, display.size.height > 0 else {
         return false
     }
     return abs(rect.origin.x - display.origin.x) <= displayMatchTolerance
         && abs(rect.origin.y - display.origin.y) <= displayMatchTolerance
-        && abs(rect.width - display.width) <= displayMatchTolerance
-        && abs(rect.height - display.height) <= displayMatchTolerance
+        && abs(rect.size.width - display.size.width) <= displayMatchTolerance
+        && abs(rect.size.height - display.size.height) <= displayMatchTolerance
 }
 
 private func rectContainedIn(_ inner: CGRect, outer: CGRect) -> Bool {
@@ -141,11 +158,11 @@ func filterOnScreenWindows(
 
     for win in candidates {
         guard win.alpha.isFinite, win.alpha > 0 else { continue }
-        // Drop non-finite or sub-pixel dimensions — typical menu strips are 1×1
-        // tracking shadows.
+        // Drop non-finite, negative-size, or sub-pixel dimensions — typical
+        // menu strips are 1×1 tracking shadows.
         guard isValidFiniteRect(win.bounds),
-              win.bounds.width >= 4,
-              win.bounds.height >= 4
+              win.bounds.size.width >= 4,
+              win.bounds.size.height >= 4
         else { continue }
         // Window Server owns the menu bar and compositor surfaces (bundleId == nil).
         if win.appName == "Window Server" { continue }
@@ -169,9 +186,12 @@ func filterOnScreenWindows(
             }
         } else if win.layer > normalLayer && win.layer <= maxElevatedFullscreenLayer {
             // Only opaque full-display app windows qualify at elevated layers;
-            // translucent dimmers, floating toolbars/docks, and menu-bar status
-            // items are rejected here.
+            // PwrSnap's own elevated overlay chrome (e.g. transparent click-through
+            // recording frame at layer 3), translucent dimmers, floating docks,
+            // and menu-bar status items are rejected here.
             guard win.alpha >= 0.99 else { continue }
+            if let bid = win.bundleId, elevatedOverlayBundleBlocklist.contains(bid) { continue }
+            if let title = win.title, elevatedOverlayTitleBlocklist.contains(title) { continue }
             guard let matchedDisplayIdx = displays.indices.first(where: {
                 rectMatchesDisplay(win.bounds, display: displays[$0])
             }) else {
@@ -199,8 +219,8 @@ func filterOnScreenWindows(
                 bounds: WindowBounds(
                     x: Int(win.bounds.origin.x),
                     y: Int(win.bounds.origin.y),
-                    width: Int(win.bounds.width),
-                    height: Int(win.bounds.height)
+                    width: Int(win.bounds.size.width),
+                    height: Int(win.bounds.size.height)
                 ),
                 layer: win.layer,
                 alpha: win.alpha,

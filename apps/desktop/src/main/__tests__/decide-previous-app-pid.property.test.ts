@@ -277,6 +277,89 @@ describe("decidePreviousAppPid and prepareWindowListPayload with elevated fullsc
     expect(h.warnCalls).toHaveLength(0);
   });
 
+  test("named regression: multiple elevated full-display windows do not trigger a false z-order warning", async () => {
+    const { prepareWindowListPayload } = await import("../capture/region-selector");
+    const elevatedDisplay1 = makeWin({
+      windowId: 34563,
+      pid: 700,
+      bundleId: "com.pwrdrvr.dormer",
+      appName: "Dormer",
+      bounds: { x: 0, y: 0, width: 1496, height: 967 },
+      layer: 25
+    });
+    const elevatedDisplay2 = makeWin({
+      windowId: 34564,
+      pid: 800,
+      bundleId: "com.example.viewer",
+      appName: "Viewer2",
+      bounds: { x: 1496, y: 0, width: 2560, height: 1440 },
+      layer: 1
+    });
+    const backgroundNormal = makeWin({
+      windowId: 202,
+      pid: 900,
+      bundleId: "com.apple.Terminal",
+      appName: "Terminal",
+      bounds: { x: 1700, y: 120, width: 900, height: 640 },
+      layer: 0
+    });
+    const fakeSelector = { getBounds: () => DISPLAYS[1]!.bounds, getContentBounds: () => DISPLAYS[1]!.bounds, isSimpleFullScreen: () => false };
+
+    h.warnCalls.length = 0;
+    const result = prepareWindowListPayload({
+      rawSnapshot: [elevatedDisplay1, elevatedDisplay2, backgroundNormal],
+      targetDisplay: DISPLAYS[1]! as unknown as Display,
+      displayCursor: { x: 100, y: 100 },
+      ourPids: new Set([4242]),
+      excludeWindowBounds: [],
+      selectorWindow: fakeSelector as never,
+      frontmostPid: 800,
+      frontmostBundleId: "com.example.viewer"
+    });
+
+    expect(result.previousAppPid).toBe(800);
+    expect(h.warnCalls).toHaveLength(0);
+  });
+
+  test("named regression: PwrSnap elevated overlay window (layer > 0) is dropped from snapshot and candidates", async () => {
+    const { prepareWindowListPayload } = await import("../capture/region-selector");
+    const recordingFrame = makeWin({
+      windowId: 9301,
+      pid: 4242,
+      bundleId: "com.github.Electron",
+      appName: "Electron",
+      title: "PwrSnap Recording Frame",
+      bounds: { x: 0, y: 0, width: 1496, height: 967 },
+      layer: 3
+    });
+    const terminal = makeWin({
+      windowId: 202,
+      pid: 8080,
+      bundleId: "com.apple.Terminal",
+      appName: "Terminal",
+      bounds: { x: 100, y: 100, width: 900, height: 640 },
+      layer: 0
+    });
+    const fakeSelector = { getBounds: () => DISPLAYS[0]!.bounds, getContentBounds: () => DISPLAYS[0]!.bounds, isSimpleFullScreen: () => false };
+
+    h.warnCalls.length = 0;
+    const result = prepareWindowListPayload({
+      rawSnapshot: [recordingFrame, terminal],
+      targetDisplay: DISPLAYS[0]! as unknown as Display,
+      displayCursor: { x: 200, y: 200 },
+      ourPids: new Set([4242]),
+      excludeWindowBounds: [],
+      selectorWindow: fakeSelector as never,
+      frontmostPid: 8080,
+      frontmostBundleId: "com.apple.Terminal"
+    });
+
+    expect(result.snapshot.map((w) => w.windowId)).toEqual([202]);
+    expect(result.payload.windows.map((w) => w.windowId)).toEqual([202]);
+    expect(result.previousAppPid).toBe(8080);
+    expect(h.warnCalls).toHaveLength(0);
+  });
+
   test("property: multi-display stacks with elevated fullscreen windows always agree with oracle", async () => {
     const { decidePreviousAppPid, prepareWindowListPayload } = await import("../capture/region-selector");
     const ourPids = new Set([4242]);
@@ -323,14 +406,19 @@ describe("decidePreviousAppPid and prepareWindowListPayload with elevated fullsc
             frontmostPid,
             frontmostBundleId: frontmostPid === null ? null : `com.example.app${frontmostPid}`
           });
-          expect(prepared.previousAppPid).toBe(expected);
+          // No false z-order warning when an elevated window precedes another
+          // elevated window or the topmost layer-0 window matching frontmostPid.
+          const filteredSnapshot = snapshot.filter((w) => !(ourPids.has(w.pid) && w.layer > 0));
+          const expectedForFiltered = oraclePreviousAppPid(filteredSnapshot, ourPids, frontmostPid);
+          expect(prepared.previousAppPid).toBe(expectedForFiltered);
 
-          // No false z-order warning when an elevated window precedes the
-          // topmost layer-0 window that matches frontmostPid.
-          if (frontmostPid !== null && snapshot.length > 0) {
-            const top = snapshot[0]!;
-            const topNormal = top.layer > 0 ? snapshot.find((w) => w.layer === 0) : undefined;
-            const matches = top.pid === frontmostPid || topNormal?.pid === frontmostPid;
+          if (frontmostPid !== null && filteredSnapshot.length > 0) {
+            const top = filteredSnapshot[0]!;
+            const topNormal = top.layer > 0 ? filteredSnapshot.find((w) => w.layer === 0) : undefined;
+            const hasElevated =
+              top.layer > 0 && filteredSnapshot.some((w) => w.layer > 0 && w.pid === frontmostPid);
+            const matches =
+              top.pid === frontmostPid || topNormal?.pid === frontmostPid || hasElevated;
             expect(h.warnCalls.length > 0).toBe(!matches);
           } else {
             expect(h.warnCalls).toHaveLength(0);

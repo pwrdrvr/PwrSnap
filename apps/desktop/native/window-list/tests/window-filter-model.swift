@@ -70,6 +70,10 @@ private func oracleFilter(
             }
         } else if c.layer > normalLayer && c.layer <= maxElevatedLayer {
             guard c.alpha >= 0.99 else { continue }
+            guard c.bundleId != "com.pwrdrvr.pwrsnap" else { continue }
+            guard c.title != "PwrSnap Recording Frame" && c.title != "PwrSnap Region Selector" else {
+                continue
+            }
             guard displays.contains(where: { oracleRectMatchesDisplay(c.bounds, $0) }) else {
                 continue
             }
@@ -263,6 +267,67 @@ private func runNamedRegressions() {
     check(
         nonFiniteOut.map(\.windowId) == [9105],
         "non-finite alpha/bounds must be dropped safely, got \(nonFiniteOut.map(\.windowId))"
+    )
+
+    // Negative CGRect size dimensions must be rejected (CGRect.width/height
+    // returns abs(size.*), which would otherwise shift the rect onto the wrong
+    // side of origin).
+    let negativeSizeCandidates: [RawWindowCandidate] = [
+        RawWindowCandidate(
+            windowId: 9201, pid: 403, bundleId: "com.example.neg",
+            appName: "NegApp", title: "Negative width",
+            bounds: CGRect(x: 500, y: 100, width: -400, height: 300), layer: 0, alpha: 1.0
+        ),
+        RawWindowCandidate(
+            windowId: 9202, pid: 403, bundleId: "com.example.neg",
+            appName: "NegApp", title: "Negative height",
+            bounds: CGRect(x: 100, y: 500, width: 400, height: -300), layer: 0, alpha: 1.0
+        ),
+        RawWindowCandidate(
+            windowId: 9203, pid: 404, bundleId: "com.example.pos",
+            appName: "PosApp", title: "Valid",
+            bounds: CGRect(x: 100, y: 100, width: 400, height: 300), layer: 0, alpha: 1.0
+        )
+    ]
+    let negativeSizeOut = filterOnScreenWindows(candidates: negativeSizeCandidates, displays: displays)
+    check(
+        negativeSizeOut.map(\.windowId) == [9203],
+        "negative rect.size dimensions must be rejected, got \(negativeSizeOut.map(\.windowId))"
+    )
+
+    // PwrSnap's transparent click-through recording-frame overlay sits at
+    // layer 3 with alpha 1.0 and bounds == display.bounds during full-display
+    // recordings when workArea matches display bounds (auto-hidden menu bar/Dock
+    // or fullscreen Space). It must never be admitted (in packaged OR dev builds)
+    // and must never suppress PwrSnap's own layer-0 Library window.
+    let recordingFrameInterference: [RawWindowCandidate] = [
+        RawWindowCandidate(
+            windowId: 9301, pid: 500, bundleId: "com.pwrdrvr.pwrsnap",
+            appName: "PwrSnap", title: "PwrSnap Recording Frame",
+            bounds: notchedDisplay, layer: 3, alpha: 1.0
+        ),
+        RawWindowCandidate(
+            windowId: 9302, pid: 501, bundleId: "com.github.Electron",
+            appName: "Electron", title: "PwrSnap Recording Frame",
+            bounds: externalDisplay, layer: 3, alpha: 1.0
+        ),
+        RawWindowCandidate(
+            windowId: 9303, pid: 500, bundleId: "com.pwrdrvr.pwrsnap",
+            appName: "PwrSnap", title: "PwrSnap",
+            bounds: CGRect(x: 80, y: 80, width: 1100, height: 760), layer: 0, alpha: 1.0
+        ),
+        RawWindowCandidate(
+            windowId: 9304, pid: 700, bundleId: "com.pwrdrvr.dormer",
+            appName: "Dormer", title: "Remote Mac",
+            bounds: notchedDisplay, layer: 1, alpha: 1.0
+        )
+    ]
+    let recordingFrameOut = filterOnScreenWindows(
+        candidates: recordingFrameInterference, displays: displays
+    )
+    check(
+        recordingFrameOut.map(\.windowId) == [9303, 9304],
+        "PwrSnap recording-frame overlays must be excluded without suppressing PwrSnap layer-0 windows, got \(recordingFrameOut.map(\.windowId))"
     )
 }
 

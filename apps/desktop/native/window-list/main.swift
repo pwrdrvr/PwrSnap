@@ -16,7 +16,7 @@
 //     Electron major version. This binary is ABI-stable forever.
 //   - It's tiny: < 1MB compiled, no runtime cost at idle.
 //
-// Build: `swiftc -O -o build/native/window-list main.swift`
+// Build: `swiftc -O -o build/native/window-list main.swift window-filter.swift`
 // (compiled by apps/desktop/scripts/build-native.mjs at install time;
 // shipped under Contents/Resources/PwrSnapWindowList in the .app).
 //
@@ -31,9 +31,12 @@
 // Coordinates are in the global virtual coord space (top-left origin),
 // matching `screen.getDisplay*()` in Electron — no remap needed.
 //
-// Filtering: we drop windows with layer != 0 (menu bar, dock, status
-// items, screen savers all sit at non-zero layers) and windows with
-// alpha == 0 (invisible). The caller can re-filter further if needed.
+// Filtering (see window-filter.swift): we keep normal layer-0 app
+// windows plus opaque, non-system full-display windows at elevated
+// levels up through `kCGStatusWindowLevel` (e.g. over-notch fullscreen
+// viewers that sit above a native Space anchor), while still dropping
+// menu bars, status items, floating docks/HUDs, dimmers, and screen
+// savers.
 
 import AppKit
 import CoreGraphics
@@ -41,29 +44,6 @@ import Foundation
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
-
-struct WindowBounds: Encodable {
-    let x: Int
-    let y: Int
-    let width: Int
-    let height: Int
-}
-
-struct WindowInfo: Encodable {
-    let windowId: Int
-    let pid: Int
-    let bundleId: String?
-    let appName: String?
-    let title: String?
-    let bounds: WindowBounds
-    let layer: Int
-    let alpha: Double
-    /// True when this window is the frontmost on-screen of its app
-    /// (best-effort — first hit per pid in z-order). The selector
-    /// uses this to skip an app's auxiliary panels that sit at
-    /// layer 0 alongside the user-visible main window.
-    let isFrontmostInApp: Bool
-}
 
 /// Payload for the `--write-clipboard` subcommand, read as a single
 /// JSON object from stdin (NOT argv — the PNG/UTI bodies are multi-MB
@@ -83,17 +63,17 @@ struct ClipboardWriteRequest: Decodable {
     let pngBase64: String?
 }
 
-/// Bundle ids whose windows must NEVER appear as snap targets — they
-/// are system chrome (status bar items, accessibility prompts) or
-/// helpers that the user can't sensibly capture.
-let bundleBlocklist: Set<String> = [
-    "com.apple.controlcenter",
-    "com.apple.accessibility.universalAccessAuthWarn",
-    "com.apple.WindowManager",
-    "com.apple.dock",
-    "com.apple.notificationcenterui",
-    "com.apple.systemuiserver"
-]
+func activeDisplayBounds() -> [CGRect] {
+    var count: UInt32 = 0
+    guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+        return []
+    }
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    guard CGGetActiveDisplayList(count, &ids, &count) == .success else {
+        return []
+    }
+    return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+}
 
 func collectWindows() -> [WindowInfo] {
     let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
@@ -110,65 +90,37 @@ func collectWindows() -> [WindowInfo] {
         }
     }
 
-    var out: [WindowInfo] = []
-    out.reserveCapacity(raw.count)
-    var seenFrontmostByPid: Set<pid_t> = []
+    var candidates: [RawWindowCandidate] = []
+    candidates.reserveCapacity(raw.count)
     for win in raw {
         guard
             let layer = win[kCGWindowLayer as String] as? Int,
-            layer == 0
-        else { continue }
-
-        let alpha = (win[kCGWindowAlpha as String] as? Double) ?? 1.0
-        if alpha == 0 { continue }
-
-        guard
             let windowId = win[kCGWindowNumber as String] as? Int,
             let ownerPid = win[kCGWindowOwnerPID as String] as? pid_t,
             let boundsDict = win[kCGWindowBounds as String] as? [String: CGFloat],
             let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary)
         else { continue }
 
-        // Drop sub-pixel dimensions — typical menu strips are 1×1
-        // tracking shadows.
-        if cgRect.width < 4 || cgRect.height < 4 { continue }
-
+        let alpha = (win[kCGWindowAlpha as String] as? Double) ?? 1.0
         let appName = win[kCGWindowOwnerName as String] as? String
         let title = win[kCGWindowName as String] as? String
         let bundleId = bundleByPid[ownerPid]
 
-        // Drop blocklisted system bundles (control center pieces,
-        // accessibility prompts, etc.) — they have layer 0 windows
-        // but should never be capture targets.
-        if let bid = bundleId, bundleBlocklist.contains(bid) { continue }
-
-        // First entry per pid (in z-order) is the user-visible main
-        // window of that app. Subsequent entries are panels /
-        // toolbars / popovers that share the pid — usually not what
-        // a user means by "snap to that app's window."
-        let isFrontmost = !seenFrontmostByPid.contains(ownerPid)
-        seenFrontmostByPid.insert(ownerPid)
-
-        out.append(
-            WindowInfo(
+        candidates.append(
+            RawWindowCandidate(
                 windowId: windowId,
                 pid: Int(ownerPid),
                 bundleId: bundleId,
                 appName: appName,
                 title: title,
-                bounds: WindowBounds(
-                    x: Int(cgRect.origin.x),
-                    y: Int(cgRect.origin.y),
-                    width: Int(cgRect.width),
-                    height: Int(cgRect.height)
-                ),
+                bounds: cgRect,
                 layer: layer,
-                alpha: alpha,
-                isFrontmostInApp: isFrontmost
+                alpha: alpha
             )
         )
     }
-    return out
+
+    return filterOnScreenWindows(candidates: candidates, displays: activeDisplayBounds())
 }
 
 // Subcommand dispatch. Default (no args) → emit the window list.

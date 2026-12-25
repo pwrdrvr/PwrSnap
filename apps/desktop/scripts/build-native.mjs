@@ -81,7 +81,10 @@ if (process.env.PWRSNAP_PREBUILT_APPLE_CAPTION !== "1") {
 const targets = [
   {
     name: "window-list",
-    sources: [join(nativeRoot, "window-list", "main.swift")],
+    sources: [
+      join(nativeRoot, "window-list", "main.swift"),
+      join(nativeRoot, "window-list", "window-filter.swift")
+    ],
     output: join(buildRoot, "window-list")
   },
   {

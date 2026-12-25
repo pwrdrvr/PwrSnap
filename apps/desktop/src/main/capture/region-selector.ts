@@ -2583,9 +2583,20 @@ function applyPicksReport(
  */
 export function decidePreviousAppPid(
   snapshot: readonly WindowInfo[],
-  ourPids: ReadonlySet<number>
+  ourPids: ReadonlySet<number>,
+  frontmostPid: number | null = null
 ): number | null {
   if (snapshot.length === 0) return null;
+  // When the OS reports the active app (`NSWorkspace.frontmostApplication`
+  // on macOS, `GetForegroundWindow` on Windows), honor it ahead of global
+  // layer z-order. An inactive elevated full-display window (e.g. a
+  // lowered layer-1 over-notch viewer on Display 1) sorts ahead of every
+  // layer-0 window in CGWindowList even while the user is actively
+  // working in PwrSnap's Library or another app on Display 2.
+  if (frontmostPid !== null) {
+    if (ourPids.has(frontmostPid)) return null;
+    if (snapshot.some((w) => w.pid === frontmostPid)) return frontmostPid;
+  }
   // Topmost overall window in the filtered snapshot. If it's ours,
   // the user was inside PwrSnap and there's no "previous app" to
   // restore.
@@ -2692,7 +2703,7 @@ export function prepareWindowListPayload(args: {
   // which strips the Dock icon and orphans the Library. See
   // capture-handlers.ts for the matching dock-reclaim guard on the
   // OTHER branch (when previousAppPid IS set legitimately).
-  const previousAppPid = decidePreviousAppPid(snapshot, ourPids);
+  const previousAppPid = decidePreviousAppPid(snapshot, ourPids, frontmostPid);
 
   // Candidate list: drop content-protected windows (absent from the
   // picker image, so not pickable) before the display/area filters.
@@ -2802,7 +2813,19 @@ export function prepareWindowListPayload(args: {
   // helper) or the snapshot is empty.
   if (frontmostPid !== null && snapshot.length > 0) {
     const topWindow = snapshot[0]!;
-    if (topWindow.pid !== frontmostPid) {
+    // Elevated full-display windows (layer > 0) on other displays
+    // legitimately sort ahead of both other elevated windows and the
+    // active layer-0 app in CGWindowList; only warn when frontmostPid
+    // matches neither an elevated window nor the topmost layer-0 window.
+    const topNormalWindow =
+      topWindow.layer > 0 ? (snapshot.find((w) => w.layer === 0) ?? null) : null;
+    const hasElevatedMatch =
+      topWindow.layer > 0 && snapshot.some((w) => w.layer > 0 && w.pid === frontmostPid);
+    if (
+      topWindow.pid !== frontmostPid &&
+      topNormalWindow?.pid !== frontmostPid &&
+      !hasElevatedMatch
+    ) {
       log.warn(
         `snap candidates: CGWindowList z=0 (pid=${topWindow.pid} app=${topWindow.appName ?? "?"}` +
           ` window=${topWindow.windowId}) disagrees with NSWorkspace.frontmostApplication` +
@@ -2859,6 +2882,12 @@ function isSelectorOverlayWindow(
   selectorWindow: BrowserWindow
 ): boolean {
   if (!ourPids.has(windowInfo.pid)) return false;
+  // Every PwrSnap window above layer 0 is an always-on-top chrome/overlay
+  // surface (recording frame, HUD, float-over dock, tray popover, selector)
+  // rather than a user document window (Library / Editor / Settings sit at
+  // layer 0). Drop them here too so dev builds (com.github.Electron) can
+  // never treat an elevated overlay as a snap target or previous app.
+  if (windowInfo.layer > 0) return true;
   if (windowInfo.title === SELECTOR_WINDOW_TITLE) return true;
   if (windowInfo.title !== null && windowInfo.title.trim() !== "") return false;
   return (

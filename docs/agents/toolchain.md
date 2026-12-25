@@ -99,8 +99,8 @@ Still pass explicit flags and env caps when invoking raw `cargo`, `vitest`,
 
 ## Dependencies and tooling
 
-- Node version pinned in `.nvmrc` (currently `v24.22.0`, the Node inside
-  Electron 44). Every GitHub Actions job asks for `^24.22.0`, the same range,
+- Node version pinned in `.nvmrc` (currently `v24.24.0`, Node 24 LTS matching
+  Electron 44's Node 24 major). Every GitHub Actions job asks for `^24.24.0`, the same range,
   so a runner uses the 24.x already in its tool cache. Move `.nvmrc` and the
   workflow pins together.
 - Package manager: `pnpm@12.13.0` (set in root `package.json`'s

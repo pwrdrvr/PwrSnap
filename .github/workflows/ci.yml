@@ -107,7 +107,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: populate
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -136,7 +136,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with: &windows-populate-inputs
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: populate
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -177,7 +177,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -205,7 +205,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -231,7 +231,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -302,7 +302,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
 
       - name: Install Ubuntu FFmpeg 6.1.1
         timeout-minutes: 5
@@ -345,7 +345,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -452,7 +452,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           cache-electron: "true"
 
       - name: Build native helpers
@@ -563,7 +563,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}
@@ -718,7 +718,7 @@ jobs:
         uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
         timeout-minutes: 10
         with:
-          node-version: "^24.22.0"
+          node-version: "^24.24.0"
           dependency-cache: node-modules
           cache-mode: restore
           cache-key-suffix: ${{ env.PWRSNAP_DEPENDENCY_CACHE_POLICY }}

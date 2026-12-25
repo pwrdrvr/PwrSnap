@@ -12,7 +12,7 @@
 # The image supports linux/amd64 and linux/arm64. On Apple Silicon it
 # runs natively. Use `--platform linux/amd64` to match GHA's architecture.
 
-FROM node:24.22-bookworm
+FROM node:24.24-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC

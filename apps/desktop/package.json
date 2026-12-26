@@ -54,7 +54,7 @@
     "@pwrsnap/shared": "workspace:*",
     "@shutterstock/p-map-iterable": "^1.2.0",
     "@tanstack/react-virtual": "^3.14.22",
-    "better-sqlite3": "^13.0.3",
+    "better-sqlite3": "^13.2.0",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.11",
     "express": "^5.3.0",

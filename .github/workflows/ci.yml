@@ -104,7 +104,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -133,7 +133,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with: &windows-populate-inputs
           node-version: "^24.24.0"
@@ -174,7 +174,7 @@ jobs:
         run: node ./scripts/check-nested-agent-instructions-size.mjs
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -202,7 +202,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -228,7 +228,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -299,7 +299,7 @@ jobs:
 
       # This job installs its own dependencies using the pnpm store cache.
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -342,7 +342,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -449,7 +449,7 @@ jobs:
           lfs: true
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -554,13 +554,13 @@ jobs:
       - name: Populate dependencies for a single Windows job
         id: local-deps
         if: needs.windows-install-deps.result == 'skipped'
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with: *windows-populate-inputs
 
       - name: Install Node.js and dependencies
         if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -709,13 +709,13 @@ jobs:
       - name: Populate dependencies for a single Windows job
         id: local-deps
         if: needs.windows-install-deps.result == 'skipped'
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with: *windows-populate-inputs
 
       - name: Install Node.js and dependencies
         if: steps.local-deps.outcome == 'skipped' || steps.local-deps.outputs.cache-hit == 'true'
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"

@@ -115,7 +115,7 @@ MIT
 - aggregate-error@3.1.0 | sindresorhus/aggregate-error
 - ajv@8.20.0 | ajv-validator/ajv
 - ajv-formats@3.0.1 | https://github.com/ajv-validator/ajv-formats
-- better-sqlite3@13.0.3 | https://github.com/WiseLibs/better-sqlite3
+- better-sqlite3@13.2.0 | https://github.com/WiseLibs/better-sqlite3
 - body-parser@2.4.0 | expressjs/body-parser
 - buffer-crc32@1.0.0 | https://github.com/brianloveswords/buffer-crc32
 - builder-util-runtime@9.7.0 | https://github.com/electron-userland/electron-builder
@@ -2450,13 +2450,13 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-better-sqlite3@13.0.3 (MIT)
+better-sqlite3@13.2.0 (MIT)
 ---------------------------
 
 Applies to:
-- better-sqlite3@13.0.3 (MIT)
+- better-sqlite3@13.2.0 (MIT)
 
-Representative file: better-sqlite3@13.0.3/LICENSE
+Representative file: better-sqlite3@13.2.0/LICENSE
 
 The MIT License (MIT)
 

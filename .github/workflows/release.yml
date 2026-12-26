@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"
@@ -475,7 +475,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Node.js and dependencies
-        uses: pwrdrvr/configure-nodejs@d416c1c78119b25fe03ee3ef78b75af0d69b10a7 # v1.7.1
+        uses: pwrdrvr/configure-nodejs@2b052650176a940c4aaf67b88ba87b4f58ed5c46 # v1.8.0
         timeout-minutes: 10
         with:
           node-version: "^24.24.0"

@@ -31,7 +31,7 @@ concurrency:
 # ImageOS, Node major/ABI and its own implementation. Hash lifecycle inputs too.
 # The policy suffix binds the reviewed action and portable pnpm import policy.
 env:
-  PWRSNAP_DEPENDENCY_CACHE_POLICY: pwrsnap-install-v1-d416c1c78119b25fe03ee3ef78b75af0d69b10a7
+  PWRSNAP_DEPENDENCY_CACHE_POLICY: pwrsnap-install-v1-2b052650176a940c4aaf67b88ba87b4f58ed5c46
   PWRSNAP_DEPENDENCY_CACHE_INPUTS: |
     .nvmrc
     .pnpmfile-global.cjs

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.17 - 2026-12-26
+
+- macOS Capture - Fixed window snapping for fullscreen apps that extend
+  behind the notch. After capture, focus returns to the app you were using
+  even when a fullscreen window is open on another display.
+
 ## v1.4.16 - 2026-12-20
 
 - Capture Selector - Fixed the Burst button becoming unclickable after you

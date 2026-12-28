@@ -187,7 +187,8 @@ fi
 # Build the image if missing, --build forced, or the caller requests
 # a platform that does not match the existing tagged image. Docker
 # cache layers do the rest.
-BUILD_ARGS=()
+# Bash 3.2 treats an empty array as unset under set -u.
+BUILD_ARGS=(build)
 if [[ -n "$PLATFORM" ]]; then BUILD_ARGS+=(--platform "$PLATFORM"); fi
 IMAGE_ID="$(docker images -q "$IMAGE" 2>/dev/null || true)"
 IMAGE_PLATFORM_MISMATCH=0
@@ -207,7 +208,7 @@ if [[ -n "$IMAGE_ID" && -n "$TARGET_PLATFORM" ]]; then
 fi
 if [[ "$FORCE_BUILD" -eq 1 || -z "$IMAGE_ID" || "$IMAGE_PLATFORM_MISMATCH" -eq 1 ]]; then
   echo "[run-docker] building $IMAGE" >&2
-  docker build "${BUILD_ARGS[@]}" -f "$SCRIPT_DIR/Dockerfile.e2e" -t "$IMAGE" "$REPO_ROOT"
+  docker "${BUILD_ARGS[@]}" -f "$SCRIPT_DIR/Dockerfile.e2e" -t "$IMAGE" "$REPO_ROOT"
 fi
 
 # Stage the source where Docker can mount it. rsync handles the

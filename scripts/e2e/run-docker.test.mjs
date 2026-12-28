@@ -1,11 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 const wrapper = fileURLToPath(new URL("./run-docker.sh", import.meta.url));
+// Exercise macOS's Bash 3.2 even when a newer Bash is on PATH.
+const wrapperBash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const legacyImage = "pwrsnap-e2e:local";
 const testTitle = "one-shot failure probe";
 const diagnostic = "Playwright diagnostic before the summary";
@@ -18,6 +20,7 @@ function withDockerFixture(check) {
     const bin = join(dir, "bin");
     const stage = join(dir, "stage");
     const imageLog = join(dir, "images");
+    const buildLog = join(dir, "build-args");
     const shellEnv = join(dir, "container-env");
     const dockerfile = join(repo, "scripts/e2e/Dockerfile.e2e");
     const pin = join(repo, "rust-toolchain.toml");
@@ -32,7 +35,7 @@ function withDockerFixture(check) {
     // Model the image tags Docker has locally and execute the wrapper's
     // actual container command, mapping its /work mount to the staged tree.
     writeFileSync(join(bin, "docker"), `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const log = process.env.FIXTURE_IMAGES;
@@ -48,6 +51,7 @@ switch (args[0]) {
     console.log({ "{{.Os}}": "linux", "{{.Architecture}}": "arm64", "{{.Variant}}": "" }[args[3]]);
     break;
   case "build":
+    writeFileSync(process.env.FIXTURE_BUILD_ARGS, JSON.stringify(args));
     appendFileSync(log, args[args.indexOf("-t") + 1] + "\\n");
     break;
   case "run": {
@@ -86,13 +90,14 @@ esac
 `, { mode: 0o755 });
 
     function run(testExit = 0, args = []) {
-      const result = spawnSync("bash", [wrapper, "--stage", stage, "--test", testTitle, ...args], {
+      const result = spawnSync(wrapperBash, [wrapper, "--stage", stage, "--test", testTitle, ...args], {
         cwd: repo,
         encoding: "utf8",
         env: {
           ...process.env,
           PATH: [bin, process.env.PATH].join(delimiter),
           FIXTURE_IMAGES: imageLog,
+          FIXTURE_BUILD_ARGS: buildLog,
           FIXTURE_STAGE: stage,
           FIXTURE_SHELL_ENV: shellEnv,
           FIXTURE_TEST_EXIT: String(testExit),
@@ -101,13 +106,33 @@ esac
       expect(result.error).toBeUndefined();
       return result;
     }
-    check({ run, dockerfile, pin, images: () => readFileSync(imageLog, "utf8").trim().split("\n") });
+    check({
+      run,
+      repo,
+      dockerfile,
+      pin,
+      images: () => readFileSync(imageLog, "utf8").trim().split("\n"),
+      buildArgs: () => JSON.parse(readFileSync(buildLog, "utf8")),
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 describe.skipIf(process.platform === "win32")("Docker E2E wrapper", () => {
+  test.each([
+    ["without --platform", []],
+    ["with --platform", ["--platform", "linux/arm64"]],
+  ])("forwards the Docker build arguments %s", (_label, platformArgs) => {
+    withDockerFixture(({ run, repo, dockerfile, buildArgs }) => {
+      const result = run(0, ["--build", "--image", legacyImage, ...platformArgs]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(buildArgs()).toEqual([
+        "build", ...platformArgs, "-f", realpathSync(dockerfile), "-t", legacyImage, realpathSync(repo),
+      ]);
+    });
+  });
+
   test("builds a fresh default image for each Dockerfile or toolchain change", () => {
     withDockerFixture(({ run, dockerfile, pin, images }) => {
       function expectImages(count) {

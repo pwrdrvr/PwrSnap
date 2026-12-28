@@ -6,13 +6,16 @@
 // (fullWindow), so a plain click on Claude attributed "Unknown App".
 
 import { describe, expect, test } from "vitest";
+import fc from "fast-check";
 import type { WindowInfo } from "../capture/window-list";
+import { rectIntersectsBounds } from "../capture/rect-overlap";
 import {
   findWindowById,
+  resolveRecordingFocusReturnPid,
   resolveSelectedWindowTitle,
   resolveSelectionSourceApp,
   resolveSourceAppByRect,
-  shouldConsiderRaisingOurWindows
+  selectOurWindowsToRaise
 } from "../capture/source-app";
 
 function win(
@@ -182,71 +185,211 @@ describe("resolveSelectedWindowTitle", () => {
   });
 });
 
-describe("shouldConsiderRaisingOurWindows", () => {
-  // PwrSnap = pid 1234; Claude = pid 5678.
+describe("selectOurWindowsToRaise", () => {
+  // PwrSnap = pid 1234; Claude/Dormer = pid 5678.
   const OUR_PID = 1234;
-  const CLAUDE_PID = 5678;
+  const OTHER_PID = 5678;
   const ourPids = new Set<number>([OUR_PID]);
+  const FULL_RECT = { x: 0, y: 0, w: 800, h: 600 };
 
   const ourLibrary = win({
     windowId: 10,
     pid: OUR_PID,
     appName: "PwrSnap",
-    bundleId: "com.pwrdrvr.pwrsnap"
+    bundleId: "com.pwrdrvr.pwrsnap",
+    bounds: { x: 0, y: 0, width: 800, height: 600 }
   });
-  const claudeWindow = win({
+  const ourReview = win({
+    windowId: 11,
+    pid: OUR_PID,
+    appName: "PwrSnap",
+    bundleId: "com.pwrdrvr.pwrsnap",
+    bounds: { x: 40, y: 40, width: 700, height: 500 }
+  });
+  const otherWindow = win({
     windowId: 20,
-    pid: CLAUDE_PID,
-    appName: "Claude",
-    bundleId: "com.anthropic.claudefordesktop"
-  });
-  const snapshot = [claudeWindow, ourLibrary];
-
-  test("free-region drag (no snap) → consider raising", () => {
-    // The user drew a region without snapping. If it happens to
-    // overlap one of our windows, we want to honor that — see the
-    // outer caller's intersection check.
-    expect(shouldConsiderRaisingOurWindows(undefined, snapshot, ourPids)).toBe(true);
+    pid: OTHER_PID,
+    appName: "Dormer",
+    bundleId: "com.pwrdrvr.dormer",
+    bounds: { x: 0, y: 0, width: 800, height: 600 }
   });
 
-  test("snapped to one of our windows → consider raising", () => {
-    // User clicked the Library. We explicitly want it on top so the
-    // recording captures live PwrSnap pixels.
-    expect(shouldConsiderRaisingOurWindows(10, snapshot, ourPids)).toBe(true);
+  test("free-region drag when our window is frontmost → returns our window", () => {
+    expect(selectOurWindowsToRaise(FULL_RECT, undefined, [ourLibrary, otherWindow], ourPids)).toEqual([
+      ourLibrary
+    ]);
   });
 
-  test("snapped to another app's window → DO NOT raise — the bug fix", () => {
-    // User shift-clicked Claude (or just clicked it). Even if the
-    // Library is sitting partially behind Claude (overlap-true under
-    // the bounds intersection check), we must NOT raise the Library —
-    // doing so would obscure the recording subject the user actually
-    // picked.
-    expect(shouldConsiderRaisingOurWindows(20, snapshot, ourPids)).toBe(false);
+  test("free-region drag when another app sits above our window in rect → returns empty", () => {
+    // Another app covers the selection on the same Space: raising our
+    // Library would yank it on top of what the user is trying to capture.
+    expect(selectOurWindowsToRaise(FULL_RECT, undefined, [otherWindow, ourLibrary], ourPids)).toEqual([]);
   });
 
-  test("snap id not found in snapshot → consider raising (defensive)", () => {
-    // The snapped window disappeared between the selector show and
-    // the post-commit lookup. We've got no signal about whose window
-    // it was; fall back to the overlap-driven raise (which may end
-    // up not raising anything either, depending on what intersects).
-    expect(shouldConsiderRaisingOurWindows(999, snapshot, ourPids)).toBe(true);
+  test("free-region drag on a full-screen Space (no PwrSnap window in snapshot) → returns empty", () => {
+    expect(selectOurWindowsToRaise(FULL_RECT, undefined, [otherWindow], ourPids)).toEqual([]);
   });
 
-  test("empty snapshot is treated like 'unknown' regardless of snap id", () => {
-    expect(shouldConsiderRaisingOurWindows(20, [], ourPids)).toBe(true);
-    expect(shouldConsiderRaisingOurWindows(undefined, [], ourPids)).toBe(true);
+  test("free-region drag over our window on Display 2 ignores elevated fullscreen app on Display 1", () => {
+    const dormerDisplay1 = win({
+      windowId: 20,
+      pid: OTHER_PID,
+      appName: "Dormer",
+      bounds: { x: 0, y: 0, width: 1512, height: 982 }
+    });
+    const libraryDisplay2 = win({
+      windowId: 10,
+      pid: OUR_PID,
+      appName: "PwrSnap",
+      bounds: { x: 1600, y: 100, width: 1200, height: 800 }
+    });
+    expect(
+      selectOurWindowsToRaise(
+        { x: 1700, y: 200, w: 600, h: 400 },
+        undefined,
+        [dormerDisplay1, libraryDisplay2],
+        ourPids
+      )
+    ).toEqual([libraryDisplay2]);
+  });
+
+  test("snapped to one of our windows → returns ONLY that snapped window", () => {
+    expect(
+      selectOurWindowsToRaise(FULL_RECT, ourReview.windowId, [otherWindow, ourReview, ourLibrary], ourPids)
+    ).toEqual([ourReview]);
+  });
+
+  test("snapped to another app's window → returns empty", () => {
+    expect(
+      selectOurWindowsToRaise(FULL_RECT, otherWindow.windowId, [otherWindow, ourLibrary], ourPids)
+    ).toEqual([]);
+  });
+
+  test("snap id not found in snapshot or empty snapshot → returns empty (never guess across Spaces)", () => {
+    expect(selectOurWindowsToRaise(FULL_RECT, 999, [otherWindow, ourLibrary], ourPids)).toEqual([]);
+    expect(selectOurWindowsToRaise(FULL_RECT, 20, [], ourPids)).toEqual([]);
+    expect(selectOurWindowsToRaise(FULL_RECT, undefined, [], ourPids)).toEqual([]);
   });
 
   test("multiple our-pids — any match treats the snap target as ours", () => {
-    // Defensive — `selfPidSet()` is single-pid today but the API
-    // signature accepts a set; renderer pids might be added later.
     const multiPid = new Set<number>([OUR_PID, 9999]);
-    const claudeFromOurSecondPid = win({
+    const ourSecondPid = win({
       windowId: 30,
       pid: 9999,
       appName: "PwrSnap (renderer)"
     });
-    const richSnapshot = [claudeFromOurSecondPid, ...snapshot];
-    expect(shouldConsiderRaisingOurWindows(30, richSnapshot, multiPid)).toBe(true);
+    expect(
+      selectOurWindowsToRaise(FULL_RECT, 30, [ourSecondPid, otherWindow, ourLibrary], multiPid)
+    ).toEqual([ourSecondPid]);
+  });
+
+  test("property: free-region selection only raises our on-screen windows ahead of any other app intersecting rect", () => {
+    const boxArb = fc.record({
+      x: fc.integer({ min: 0, max: 500 }),
+      y: fc.integer({ min: 0, max: 500 }),
+      width: fc.integer({ min: 20, max: 400 }),
+      height: fc.integer({ min: 20, max: 400 })
+    });
+    const winArb = fc
+      .record({
+        windowId: fc.integer({ min: 1, max: 10_000 }),
+        ours: fc.boolean(),
+        bounds: boxArb
+      })
+      .map((item) =>
+        win({
+          windowId: item.windowId,
+          pid: item.ours ? OUR_PID : OTHER_PID,
+          bounds: item.bounds
+        })
+      );
+    const rectArb = fc.record({
+      x: fc.integer({ min: 0, max: 500 }),
+      y: fc.integer({ min: 0, max: 500 }),
+      w: fc.integer({ min: 20, max: 400 }),
+      h: fc.integer({ min: 20, max: 400 })
+    });
+
+    fc.assert(
+      fc.property(rectArb, fc.array(winArb, { maxLength: 12 }), (rect, snapshot) => {
+        const chosen = selectOurWindowsToRaise(rect, undefined, snapshot, ourPids);
+        // Every chosen window must be ours, present in snapshot, intersecting rect,
+        // and strictly ahead of the first non-ours window intersecting rect.
+        const firstOtherIdx = snapshot.findIndex(
+          (w) => !ourPids.has(w.pid) && rectIntersectsBounds(rect, w.bounds)
+        );
+        const expected = snapshot.filter(
+          (w, idx) =>
+            ourPids.has(w.pid) &&
+            rectIntersectsBounds(rect, w.bounds) &&
+            (firstOtherIdx === -1 || idx < firstOtherIdx)
+        );
+        expect(chosen).toEqual(expected);
+      }),
+      { numRuns: 100 }
+    );
+  });
+});
+
+describe("resolveRecordingFocusReturnPid", () => {
+  const OUR_PID = 1234;
+  const DORMER_PID = 5678;
+  const TERMINAL_PID = 9012;
+  const ourPids = new Set<number>([OUR_PID]);
+  const FULL_RECT = { x: 0, y: 0, w: 800, h: 600 };
+
+  const dormer = win({
+    windowId: 20,
+    pid: DORMER_PID,
+    appName: "Dormer",
+    bounds: { x: 0, y: 0, width: 800, height: 600 }
+  });
+  const terminal = win({
+    windowId: 30,
+    pid: TERMINAL_PID,
+    appName: "Terminal",
+    bounds: { x: 900, y: 0, width: 600, height: 600 }
+  });
+  const library = win({
+    windowId: 10,
+    pid: OUR_PID,
+    appName: "PwrSnap",
+    bounds: { x: 0, y: 0, width: 800, height: 600 }
+  });
+
+  test("returns target app PID even when previousAppPid is null (tray-triggered capture)", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [dormer], null, ourPids)
+    ).toBe(DORMER_PID);
+  });
+
+  test("prefers selected target app over a previousAppPid on another window/display", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [dormer, terminal], TERMINAL_PID, ourPids)
+    ).toBe(DORMER_PID);
+  });
+
+  test("falls back to previousAppPid when selection is over empty desktop beside an active-Space app", () => {
+    expect(
+      resolveRecordingFocusReturnPid(
+        { x: 1600, y: 0, w: 200, h: 200 },
+        undefined,
+        [terminal],
+        TERMINAL_PID,
+        ourPids
+      )
+    ).toBe(TERMINAL_PID);
+  });
+
+  test("never returns an off-Space previousAppPid absent from snapshot", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [], DORMER_PID, ourPids)
+    ).toBeNull();
+  });
+
+  test("never returns our own PID", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [library], OUR_PID, ourPids)
+    ).toBeNull();
   });
 });

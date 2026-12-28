@@ -18,8 +18,9 @@ import { RECORDING_MEDIA_DEFAULTS } from "@pwrsnap/shared";
 import type { RecordingOutput, RecordingState, RecordingSubject, Settings } from "@pwrsnap/shared";
 import { bus } from "../command-bus";
 import { releaseFloatOverDock, setFloatOverState } from "../float-over";
+import { releaseFocusSinkKey } from "../focus-sink";
 import { getMainLogger } from "../log";
-import { appWindowsOverlappingGlobalRect } from "../capture/rect-overlap";
+import { appWindowsMatchingSnapshot } from "../capture/rect-overlap";
 import {
   hideSelector,
   type SelectorResult,
@@ -27,8 +28,9 @@ import {
 import { releaseSnapshot } from "../capture/screen-snapshot";
 import {
   findWindowById,
+  resolveRecordingFocusReturnPid,
   resolveSelectionSourceApp,
-  shouldConsiderRaisingOurWindows,
+  selectOurWindowsToRaise,
 } from "../capture/source-app";
 import { activateApp, selfPidSet } from "../capture/window-list";
 import {
@@ -36,6 +38,7 @@ import {
   reclaimDockIconIfLibraryAlive,
   scheduleDockReclaim,
 } from "../window";
+import { setLeadInRaisedWindows } from "./recording-controller";
 import { getRecordingState } from "./recording-state";
 import { attachTrustedRecordingWindowIdentity } from "./recording-service";
 
@@ -67,55 +70,26 @@ export type RecordingDefaults = Pick<
 export const FALLBACK_RECORDING_DEFAULTS: RecordingDefaults = RECORDING_MEDIA_DEFAULTS;
 
 /**
- * Choose which of the overlapping PwrSnap windows to give keyboard
- * focus when we raise them for a recording. Prefer the Library (the
- * primary user-facing window in this app); fall back to the first
- * entry in the overlap set. `BrowserWindow.getAllWindows()` ordering
- * isn't documented as z-order, so a stable tie-breaker beats letting
- * implementation order decide.
- *
- * Caller invariant: `overlapping` is the result of
- * `appWindowsOverlappingGlobalRect` BEFORE the recording HUD has been
- * created. The HUD is only constructed when the state machine enters
- * preflight, which happens *after* this call (inside the awaited
- * `bus.dispatch("recording:start", ...)`), so the HUD can't appear
- * here and we don't need to filter it out. If a future caller invokes
- * this from a code path where the HUD is live, pass `excludeWindow`
- * to `appWindowsOverlappingGlobalRect` first.
- *
- * `scheduleLeadInReraise` DOES run while the HUD is live, and stays
- * inside this invariant only because it reuses the commit-time array
- * instead of recomputing the overlap. Keep it that way: a fresh overlap
- * set would contain the HUD, which `fillRect`s itself to the recorded
- * rect and so matches by construction.
- */
-function pickFocusTargetForRecording(
-  overlapping: BrowserWindow[],
-): BrowserWindow {
-  const library = findMainLibraryWindow();
-  if (library !== null && overlapping.includes(library)) {
-    return library;
-  }
-  return overlapping[0]!;
-}
-
-/**
- * Order the given PwrSnap windows to the front and focus one of them.
+ * Order the given PwrSnap windows (front-to-back z-order) to the front
+ * and focus the frontmost one.
  *
  * Shared by the commit-time raise and the lead-in re-raise so the two
  * cannot drift. Skips windows destroyed since the caller collected
  * them: the commit path awaits a native helper between computing the
  * overlap and getting here, and the lead-in path runs from a timer.
+ * Raising back-to-front preserves relative z-order so the frontmost
+ * window (`live[0]`) stays on top and receives focus.
  */
 function orderFrontAndFocus(windows: BrowserWindow[]): void {
   const live = windows.filter((win) => !win.isDestroyed());
   if (live.length === 0) return;
-  for (const win of live) {
+  for (let i = live.length - 1; i >= 0; i -= 1) {
+    const win = live[i]!;
     if (win.isMinimized()) win.restore();
     if (!win.isVisible()) win.show();
     win.moveTop();
   }
-  pickFocusTargetForRecording(live).focus();
+  live[0]!.focus();
 }
 
 /**
@@ -207,15 +181,20 @@ let selectionGeneration = 0;
  *     window itself is key answers the question we actually care about,
  *     and the common case (it still is) spawns no helper at all.
  */
-function scheduleLeadInReraise(overlapping: BrowserWindow[]): void {
-  if (process.platform !== "darwin") return;
+function scheduleLeadInReraise(
+  overlapping: BrowserWindow[],
+  generation: number,
+): () => void {
+  if (process.platform !== "darwin") return () => undefined;
   const log = getMainLogger("pwrsnap:shortcut");
-  const generation = selectionGeneration;
+  let cancelled = false;
+  const timers: ReturnType<typeof setTimeout>[] = [];
   const stillWanted = (): boolean =>
+    !cancelled &&
     generation === selectionGeneration &&
     LEAD_IN_PHASES.has(getRecordingState().phase);
   for (const delayMs of LEAD_IN_RERAISE_DELAYS_MS) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!stillWanted()) return;
       // Re-filter rather than trusting the captured array: a window can
       // be closed or hidden during the countdown. Do NOT recompute the
@@ -234,12 +213,38 @@ function scheduleLeadInReraise(overlapping: BrowserWindow[]): void {
       // to the commit path, and by the time these timers fire the Dock
       // reclaim spread has normally already restored it.
       reclaimDockIconIfLibraryAlive();
-      void activateApp(process.pid).then(() => {
-        if (!stillWanted()) return;
-        orderFrontAndFocus(live);
-      });
+      void activateApp(process.pid)
+        .then(() => {
+          if (!stillWanted()) return;
+          const stillLive = live.filter((win) => !win.isDestroyed() && win.isVisible());
+          if (stillLive.length === 0) return;
+          orderFrontAndFocus(stillLive);
+        })
+        .catch((cause: unknown) => {
+          log.debug("video-record lead-in re-raise activateApp failed", {
+            delayMs,
+            message: cause instanceof Error ? cause.message : String(cause),
+          });
+        });
     }, delayMs);
+    timers.push(timer);
   }
+  return () => {
+    cancelled = true;
+    for (const timer of timers) clearTimeout(timer);
+    timers.length = 0;
+  };
+}
+
+function isSessionActiveForFocusReturn(sessionId: string): boolean {
+  const current = getRecordingState();
+  if (!("sessionId" in current) || current.sessionId !== sessionId) return false;
+  return (
+    current.phase === "preflight" ||
+    current.phase === "countdown" ||
+    current.phase === "starting" ||
+    current.phase === "recording"
+  );
 }
 
 /**
@@ -259,8 +264,16 @@ export async function startRecordingFromSelection(
 ): Promise<void> {
   const log = getMainLogger("pwrsnap:shortcut");
   const { screenSnapshotId, previousAppPid } = selection;
-  // Retire any lead-in re-raise still pending from a previous take.
-  selectionGeneration += 1;
+  // Retire any lead-in re-raise or in-flight commit still pending from a
+  // previous take. Every await below checks `isCurrentGeneration()` before
+  // touching window focus, controller lead-in state, recording:start, or
+  // the float-over dock hold.
+  const generation = ++selectionGeneration;
+  const isCurrentGeneration = (): boolean => generation === selectionGeneration;
+  let previousLeadInWindows: BrowserWindow[] = [];
+  let leadInSet = false;
+  let recordingStarted = false;
+  let cancelLeadInReraise: (() => void) | null = null;
   // Teardown is unconditional. With two entry points — one of them
   // fire-and-forget — a throw anywhere below must not be able to strand
   // a screen-saver-level overlay on top of the user's desktop with no
@@ -318,20 +331,22 @@ export async function startRecordingFromSelection(
     // floating panel at top-center; the in-area overlay (when added)
     // is also outside the selector's lifecycle.
     tearDown();
+    if (!isCurrentGeneration()) return;
 
-    // Focus / z-order policy. Three cases:
+    // Focus / z-order policy. Only raise PwrSnap windows that were
+    // ACTUALLY on-screen on the active Space in `cachedSnapshot` and
+    // unoccluded in the selection:
     //
-    //   • Snap to one of OUR windows, OR free-region drag whose rect
-    //     overlaps one of ours → raise our window(s). The user clearly
-    //     wants PwrSnap visible in the recording.
-    //   • Snap to ANOTHER app's window → leave our windows alone and run
-    //     activateApp(previousAppPid). Raising the Library here would
-    //     obscure the very window the user picked (e.g. Library sitting
-    //     partially behind Claude on screen — overlap detection would
-    //     match, but the recording subject is Claude, not us).
-    //   • Snap to one of ours but the rect doesn't actually intersect
-    //     any visible BrowserWindow (e.g. that window just closed) →
-    //     fall through to the previous-app activation; nothing to raise.
+    //   • Snap to one of OUR on-screen windows → raise ONLY that window.
+    //   • Free-region / whole-display selection where our on-screen
+    //     window(s) sit ahead of any other app intersecting `rect` →
+    //     raise ONLY those on-screen windows.
+    //   • Snap to ANOTHER app's window, free-region over another app's
+    //     window, empty Space, or full-screen Space of another app (e.g.
+    //     Dormer) → leave our windows alone. Matching `BrowserWindow`s
+    //     without proving active-Space membership via `cachedSnapshot`
+    //     would pick up Library/Review windows living on Desktop 1 and
+    //     force macOS to Space-switch back to Desktop 1 at capture start.
     const cachedSnapshot = selection.windowListSnapshot;
     const selectedWindow = selection.snappedWindowId === undefined
       ? null
@@ -339,26 +354,40 @@ export async function startRecordingFromSelection(
     const trustedWindowIdentity = selectedWindow === null
       ? null
       : { windowId: selectedWindow.windowId, pid: selectedWindow.pid };
-    const shouldRaise = shouldConsiderRaisingOurWindows(
+    const ourPids = selfPidSet();
+    const qualifyingOurWindows = selectOurWindowsToRaise(
+      selection.rect,
       selection.snappedWindowId,
       cachedSnapshot,
-      selfPidSet(),
+      ourPids,
     );
     // `SelectorResult.rect` is GLOBAL, so this must be the global
     // entry point — its display-local sibling would add the display
     // origin a second time and match nothing off the primary display.
     // That double-add shipped here once; see the coordinate-space
     // note at the head of capture/rect-overlap.ts.
-    const overlapping = shouldRaise
-      ? appWindowsOverlappingGlobalRect(selection.rect)
-      : [];
+    const overlapping = appWindowsMatchingSnapshot(
+      selection.rect,
+      qualifyingOurWindows,
+    );
+    const focusReturnPid =
+      overlapping.length > 0
+        ? null
+        : resolveRecordingFocusReturnPid(
+            selection.rect,
+            selection.snappedWindowId,
+            cachedSnapshot,
+            previousAppPid,
+            ourPids,
+          );
     // Debug-only — useful when triaging "Library hid / dove under"
     // reports. Turn on with `electron-log` debug; default level keeps
     // this out of the dev terminal on every video recording.
     log.debug("video-record post-commit focus policy", {
       snappedWindowId: selection.snappedWindowId ?? null,
       previousAppPid,
-      shouldRaise,
+      focusReturnPid,
+      shouldRaise: qualifyingOurWindows.length > 0,
       overlappingCount: overlapping.length,
       overlappingTitles: overlapping.map((w) => w.getTitle()),
       dockVisibleBefore: app.dock?.isVisible() ?? null,
@@ -383,6 +412,7 @@ export async function startRecordingFromSelection(
       //      (focus-sink + HUD) in the window list.
       reclaimDockIconIfLibraryAlive();
       await activateApp(process.pid);
+      if (!isCurrentGeneration()) return;
       orderFrontAndFocus(overlapping);
       log.debug("video-record raised our windows", {
         ownPid: process.pid,
@@ -393,18 +423,30 @@ export async function startRecordingFromSelection(
       // the Dock reclaim that catches the demotion does not give
       // activation back. Nothing after this point re-raises us, so the
       // rest of the countdown records whatever ended up on top.
-      scheduleLeadInReraise(overlapping);
+      cancelLeadInReraise = scheduleLeadInReraise(overlapping, generation);
+    } else if (focusReturnPid !== null) {
+      // Return active + key focus to the active-Space target app so
+      // full-screen windows (e.g. Dormer) accept scrolling/input right
+      // away without requiring a click. `focusReturnPid` is verified
+      // against `cachedSnapshot` (active Space only), so activating it
+      // never switches Spaces. Release the focus-sink key AFTER
+      // activating the target app so blurring it can never cascade to
+      // our Library window, then schedule Dock reclaim for any async
+      // Accessory demotion.
+      await activateApp(focusReturnPid);
+      if (!isCurrentGeneration()) return;
+      releaseFocusSinkKey();
+      scheduleDockReclaim();
+      log.debug("video-record restored target app focus", {
+        focusReturnPid,
+        previousAppPid,
+      });
     } else if (previousAppPid !== null) {
-      // No activateApp(previousAppPid): the non-activating selector never
-      // deactivated the previously-frontmost app, so it stays frontmost as
-      // the selector hides. Dropping the re-activation removes the AppKit
-      // Accessory-demotion (Dock flash + Library hide). Mirrors the image
-      // commit path; the raise-our-windows branch above is the deliberate
-      // exception — there we DO want PwrSnap forward to record our window.
-      // Spread reclaim to catch the async demotion (see cancel branch).
       scheduleDockReclaim();
       log.debug("video-record left previous app frontmost", { previousAppPid });
     }
+    previousLeadInWindows = setLeadInRaisedWindows(overlapping) ?? [];
+    leadInSet = true;
     // The selector's source chips are the authority when they were
     // shown: settings SEED them per show, the user decides for this
     // take, and nothing writes back. Falling back to the persisted
@@ -474,9 +516,21 @@ export async function startRecordingFromSelection(
       },
       { principal: "ipc" },
     );
+    if (result.ok) {
+      recordingStarted = true;
+    } else {
+      cancelLeadInReraise?.();
+      cancelLeadInReraise = null;
+      if (isCurrentGeneration()) {
+        setLeadInRaisedWindows(
+          result.error.code === "already_recording" ? previousLeadInWindows : []
+        );
+        leadInSet = false;
+      }
+    }
     if (result.ok && trustedWindowIdentity !== null) {
       attachTrustedRecordingWindowIdentity(result.value.sessionId, trustedWindowIdentity);
-    } else if (!result.ok && trustedWindowIdentity !== null) {
+    } else if (!result.ok && isCurrentGeneration() && trustedWindowIdentity !== null) {
       const failed = getRecordingState();
       // Only a new failure from this attempt can inherit the selection.
       // Permission rejection or an already-open failure must not claim it.
@@ -485,7 +539,26 @@ export async function startRecordingFromSelection(
         attachTrustedRecordingWindowIdentity(failed.sessionId, trustedWindowIdentity);
       }
     }
-    if (!result.ok && result.error.code !== "cancelled") {
+    if (
+      result.ok &&
+      isBurst &&
+      focusReturnPid !== null &&
+      isCurrentGeneration() &&
+      isSessionActiveForFocusReturn(result.value.sessionId)
+    ) {
+      // Burst starts immediately (`countdownSeconds: 0`) right after
+      // preflight constructs the HUD and frame panels (each calling
+      // `setVisibleOnAllWorkspaces`, which triggers Electron's macOS
+      // TransformProcessType transition). Re-assert target-app focus
+      // once preflight has settled so scrolling/input works on frame 1,
+      // but only while this exact burst session is still running.
+      await activateApp(focusReturnPid);
+      if (isCurrentGeneration() && isSessionActiveForFocusReturn(result.value.sessionId)) {
+        releaseFocusSinkKey();
+        scheduleDockReclaim();
+      }
+    }
+    if (!result.ok && result.error.code !== "cancelled" && isCurrentGeneration()) {
       log.warn("recording:start failed", {
         code: result.error.code,
         message: result.error.message,
@@ -521,6 +594,15 @@ export async function startRecordingFromSelection(
     }
   } finally {
     tearDown();
-    releaseFloatOverDock();
+    if (!recordingStarted || !isCurrentGeneration()) {
+      cancelLeadInReraise?.();
+      cancelLeadInReraise = null;
+    }
+    if (isCurrentGeneration()) {
+      if (leadInSet && !recordingStarted) {
+        setLeadInRaisedWindows([]);
+      }
+      releaseFloatOverDock();
+    }
   }
 }

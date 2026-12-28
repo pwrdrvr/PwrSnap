@@ -656,4 +656,50 @@ describe("recording HUD must not intrude on the take", () => {
       action: "restart"
     });
   });
+
+  test("lead-in moveTop only touches windows explicitly approved for this take and clears on idle", async () => {
+    const {
+      applyRecordingStateToController,
+      setLeadInRaisedWindows
+    } = await import("../recording-controller");
+    const offSpaceLibrary = makeWindowSpy();
+    offSpaceLibrary.isVisible.mockReturnValue(true);
+    const activeReview = makeWindowSpy();
+    activeReview.isVisible.mockReturnValue(true);
+    mocks.overlappingWindows.push(offSpaceLibrary, activeReview);
+
+    // Without explicit approval (e.g. capturing Dormer on another Space),
+    // lead-in must never moveTop any overlapping PwrSnap window.
+    applyRecordingStateToController({
+      phase: "preflight",
+      sessionId: "rec-offspace",
+      rect: { x: 0, y: 0, w: 1440, h: 900 },
+      displayId: 1
+    });
+    expect(offSpaceLibrary.moveTop).not.toHaveBeenCalled();
+    expect(activeReview.moveTop).not.toHaveBeenCalled();
+
+    // When a take explicitly approves activeReview, only activeReview is raised.
+    setLeadInRaisedWindows([activeReview as never]);
+    applyRecordingStateToController({
+      phase: "countdown",
+      sessionId: "rec-ours",
+      secondsRemaining: 3,
+      rect: { x: 0, y: 0, w: 1440, h: 900 },
+      displayId: 1
+    });
+    expect(activeReview.moveTop).toHaveBeenCalledTimes(1);
+    expect(offSpaceLibrary.moveTop).not.toHaveBeenCalled();
+
+    // Returning to idle clears the approved list so the next take never inherits it.
+    activeReview.moveTop.mockClear();
+    applyRecordingStateToController({ phase: "idle" });
+    applyRecordingStateToController({
+      phase: "preflight",
+      sessionId: "rec-next",
+      rect: { x: 0, y: 0, w: 1440, h: 900 },
+      displayId: 1
+    });
+    expect(activeReview.moveTop).not.toHaveBeenCalled();
+  });
 });

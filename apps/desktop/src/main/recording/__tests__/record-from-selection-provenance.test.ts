@@ -4,6 +4,7 @@ import type { WindowInfo } from "../../capture/window-list";
 const mocks = vi.hoisted(() => ({
   currentWindowList: [] as WindowInfo[],
   overlapping: vi.fn(),
+  setLeadInRaisedWindows: vi.fn(),
   activateApp: vi.fn(),
   attachIdentity: vi.fn(),
   dispatch: vi.fn(),
@@ -21,10 +22,19 @@ vi.mock("../../capture/window-list", () => ({
   activateApp: mocks.activateApp,
   findWindowAt: () => null
 }));
-vi.mock("../../capture/rect-overlap", () => ({ appWindowsOverlappingGlobalRect: mocks.overlapping }));
+vi.mock("../../capture/rect-overlap", () => ({
+  appWindowsMatchingSnapshot: (_rect: unknown, snapshotWindows: readonly unknown[]) =>
+    snapshotWindows.length > 0 ? mocks.overlapping() : [],
+  appWindowsOverlappingGlobalRect: mocks.overlapping,
+  rectIntersectsBounds: () => true
+}));
+vi.mock("../recording-controller", () => ({
+  setLeadInRaisedWindows: mocks.setLeadInRaisedWindows
+}));
 vi.mock("../../capture/screen-snapshot", () => ({ releaseSnapshot: mocks.releaseSnapshot }));
 vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../float-over", () => ({ setFloatOverState: () => undefined, releaseFloatOverDock: () => undefined }));
+vi.mock("../../focus-sink", () => ({ releaseFocusSinkKey: () => undefined }));
 vi.mock("../../window", () => ({
   findMainLibraryWindow: () => null,
   reclaimDockIconIfLibraryAlive: () => undefined,
@@ -74,8 +84,11 @@ test.each(["cleared", "replaced"])("committed recording retains focus policy, at
   await vi.advanceTimersByTimeAsync(50);
   await started;
   expect(mocks.overlapping).not.toHaveBeenCalled();
+  expect(mocks.setLeadInRaisedWindows).toHaveBeenCalledWith([]);
   expect(library.focus).not.toHaveBeenCalled();
-  expect(mocks.activateApp).not.toHaveBeenCalled();
+  // Never activates PwrSnap; returns focus to the committed external app (7001).
+  expect(mocks.activateApp).not.toHaveBeenCalledWith(process.pid);
+  expect(mocks.activateApp).toHaveBeenCalledWith(7001);
   expect(mocks.dispatch).toHaveBeenCalledWith("recording:start", expect.objectContaining({
     subject: expect.objectContaining({ kind: "window", windowId: 42, appName: "Original App", appBundleId: "example.original" })
   }), { principal: "ipc" });

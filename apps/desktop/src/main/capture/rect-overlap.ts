@@ -38,6 +38,7 @@
 
 import { BrowserWindow, screen } from "electron";
 import type { Rect } from "@pwrsnap/shared";
+import { boundsApproxEqual, type WindowInfo } from "./window-list";
 
 /**
  * Pure rect intersection. `a` follows the `Rect` shape; `b` follows
@@ -89,6 +90,128 @@ export function appWindowsOverlappingGlobalRect(
     if (excludeWindow !== undefined && win === excludeWindow) return false;
     return rectIntersectsBounds(globalRect, win.getBounds());
   });
+}
+
+/**
+ * Extract the native OS window handle (macOS `CGWindowID` or Windows
+ * `HWND`) from `BrowserWindow.getMediaSourceId()` (`"window:<id>:<n>"`).
+ * Returns `null` when unavailable or malformed (e.g. Linux or test doubles).
+ */
+export function nativeWindowIdOf(window: BrowserWindow): number | null {
+  if (typeof window.getMediaSourceId !== "function") return null;
+  let sourceId: string;
+  try {
+    sourceId = window.getMediaSourceId();
+  } catch {
+    return null;
+  }
+  const match = /^window:(\d+):\d+$/.exec(sourceId);
+  if (match === null) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * Visible, non-destroyed PwrSnap windows intersecting `globalRect` that
+ * also correspond to an on-screen entry in `snapshotWindows` (returned in
+ * `snapshotWindows`'s front-to-back z-order).
+ *
+ * Why this exists alongside `appWindowsOverlappingGlobalRect`:
+ * On macOS, `BrowserWindow.isVisible()` returns `true` for windows on
+ * INACTIVE Spaces (e.g. Library and Burst Review sitting on Desktop 1
+ * while the user is on a full-screen Space), and their `getBounds()` sit
+ * in the same display coordinate space. Matching against the active-Space
+ * `windowListSnapshot` by native `CGWindowID` (on macOS/Windows) ensures
+ * we never raise or focus an off-Space window — which would cause macOS
+ * to Space-switch the user back to Desktop 1.
+ *
+ * When a window reports a valid native ID on macOS/Windows, matching is
+ * strictly by ID (never falling back to bounds, so an off-Space Library
+ * sharing identical bounds with an on-Space Burst Review cannot match).
+ * When no native ID is available (Linux X11 or minimal test doubles),
+ * bounds matching is used instead.
+ */
+export function appWindowsMatchingSnapshot(
+  globalRect: Rect,
+  snapshotWindows: readonly WindowInfo[],
+  excludeWindow?: BrowserWindow
+): BrowserWindow[] {
+  if (snapshotWindows.length === 0) return [];
+  const candidates = appWindowsOverlappingGlobalRect(globalRect, excludeWindow);
+  if (candidates.length === 0) return [];
+
+  const useStrictNativeId =
+    process.platform === "darwin" || process.platform === "win32";
+  const byNativeId = new Map<number, BrowserWindow>();
+  // Spatial bucket cell size > 2 * boundsApproxEqual tolerance (tol = 2), so
+  // any candidate within tolerance is guaranteed to reside in the 3x3 cell
+  // neighborhood around (floor(x / cell), floor(y / cell)). Preserving each
+  // candidate's original index keeps exact deterministic parity with a linear
+  // `.find()` while bounding total matching work to O(N + M).
+  const FALLBACK_CELL_PX = 5;
+  type FallbackEntry = {
+    order: number;
+    win: BrowserWindow;
+    bounds: ReturnType<BrowserWindow["getBounds"]>;
+  };
+  const fallbackBuckets = new Map<string, FallbackEntry[]>();
+  let fallbackRemaining = 0;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const win = candidates[i]!;
+    const nativeId = useStrictNativeId ? nativeWindowIdOf(win) : null;
+    if (nativeId !== null) {
+      byNativeId.set(nativeId, win);
+    } else {
+      const bounds = win.getBounds();
+      const key = `${Math.floor(bounds.x / FALLBACK_CELL_PX)},${Math.floor(bounds.y / FALLBACK_CELL_PX)}`;
+      let bucket = fallbackBuckets.get(key);
+      if (bucket === undefined) {
+        bucket = [];
+        fallbackBuckets.set(key, bucket);
+      }
+      bucket.push({ order: i, win, bounds });
+      fallbackRemaining += 1;
+    }
+  }
+
+  const matched: BrowserWindow[] = [];
+  const seen = new Set<BrowserWindow>();
+  for (const info of snapshotWindows) {
+    if (seen.size === candidates.length) break;
+    const exact = byNativeId.get(info.windowId);
+    if (exact !== undefined) {
+      if (!seen.has(exact)) {
+        seen.add(exact);
+        matched.push(exact);
+      }
+      continue;
+    }
+    if (fallbackRemaining === 0) continue;
+
+    const gx = Math.floor(info.bounds.x / FALLBACK_CELL_PX);
+    const gy = Math.floor(info.bounds.y / FALLBACK_CELL_PX);
+    let best: FallbackEntry | null = null;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = fallbackBuckets.get(`${gx + dx},${gy + dy}`);
+        if (bucket === undefined) continue;
+        for (const entry of bucket) {
+          if (seen.has(entry.win)) continue;
+          if (best !== null && entry.order >= best.order) continue;
+          if (boundsApproxEqual(entry.bounds, info.bounds)) {
+            best = entry;
+          }
+        }
+      }
+    }
+    if (best !== null) {
+      seen.add(best.win);
+      matched.push(best.win);
+      fallbackRemaining -= 1;
+    }
+  }
+  return matched;
 }
 
 /**

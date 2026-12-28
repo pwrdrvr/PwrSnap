@@ -26,10 +26,7 @@ import {
   type RecordingControllerArmEvent,
   type RecordingState
 } from "@pwrsnap/shared";
-import {
-  appWindowsOverlappingRect,
-  displayLocalRectToGlobal
-} from "../capture/rect-overlap";
+import { displayLocalRectToGlobal } from "../capture/rect-overlap";
 import { bus } from "../command-bus";
 import { hotkeyRecorderSuspension } from "../hotkeys/hotkey-recorder-suspension-instance";
 import { getMainLogger } from "../log";
@@ -68,6 +65,22 @@ let resizeChannelWired = false;
 let closeCancelPending: BrowserWindow | null = null;
 let normalWindowRecreateTimer: ReturnType<typeof setTimeout> | null = null;
 let lastRecordingDisplayId: number | null = null;
+/**
+ * PwrSnap app windows that `startRecordingFromSelection` explicitly
+ * approved for raising during the current take's lead-in. Empty when the
+ * user is capturing another app, another macOS Space, or a headless take.
+ * Keeping this explicit prevents the lead-in tick from calling `moveTop()`
+ * on off-Space or occluded PwrSnap windows.
+ */
+let leadInRaisedWindows: BrowserWindow[] = [];
+
+export function setLeadInRaisedWindows(
+  windows: readonly BrowserWindow[]
+): BrowserWindow[] {
+  const previous = leadInRaisedWindows;
+  leadInRaisedWindows = [...windows];
+  return previous;
+}
 /**
  * Has the current HUD renderer finished loading, i.e. has it had the
  * chance to register its `EVENT_CHANNELS.recordingControllerArm`
@@ -739,30 +752,18 @@ export function applyRecordingStateToController(state: RecordingState): void {
       } else {
         win.moveTop();
       }
-      // Re-assert the user's PwrSnap window on TOP of the
-      // normal-level z-order on every pre-roll tick. The
-      // showInactive() above adds the HUD to the window list at
-      // floating level (above Library at normal level) — that's
-      // fine, the HUD IS supposed to overlay the recording rect.
-      // What's NOT fine: between ticks, Cocoa can let another
-      // app's normal-level window (e.g. Claude, Terminal) float
-      // back above the Library at normal level. Empirically the
-      // user sees this as "the Library got pushed under during
-      // the lead-in." moveTop here is per-window-level — it
-      // doesn't fight the HUD's higher floating level, it just
-      // keeps the Library top of normal-level windows for the
-      // duration of the countdown.
-      //
-      // Pass `win` (the HUD) as `excludeWindow`: it just
-      // `fillRect`-ed itself to the recording rect, so its bounds
-      // match by design — we don't want to moveTop ourselves.
-      const ourOverlapping = appWindowsOverlappingRect(
-        state.rect,
-        state.displayId,
-        win
+      // Re-assert ONLY the PwrSnap windows that `startRecordingFromSelection`
+      // explicitly raised for this take (on-screen on the active Space and
+      // unoccluded in the selection). Recomputing overlap from
+      // `BrowserWindow.getAllWindows()` here would match off-Space windows
+      // (whose `isVisible()` is still true on macOS) and occluded windows
+      // behind another app, ordering them to the front via `moveTop()`.
+      const ourOverlapping = leadInRaisedWindows.filter(
+        (otherWin) =>
+          !otherWin.isDestroyed() && otherWin.isVisible() && otherWin !== win
       );
-      for (const otherWin of ourOverlapping) {
-        otherWin.moveTop();
+      for (let i = ourOverlapping.length - 1; i >= 0; i -= 1) {
+        ourOverlapping[i]!.moveTop();
       }
       // Debug-only companion to `video-record post-commit focus policy`
       // in record-from-selection.ts. That line says the commit-time
@@ -794,6 +795,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
       break;
     }
     case "recording": {
+      leadInRaisedWindows = [];
       const win = ensureWindow();
       lastRecordingDisplayId = state.displayId;
       disarmLeadInEscapeShortcut();
@@ -834,6 +836,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
     }
     case "stopping":
     case "processing": {
+      leadInRaisedWindows = [];
       const win = ensureWindow();
       disarmLeadInEscapeShortcut();
       win.setFocusable(false);
@@ -854,6 +857,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
       break;
     }
     case "failed": {
+      leadInRaisedWindows = [];
       // The stream ended while the pinned renderer was waiting to reload.
       // A dead WebContents cannot display the failure or accept Retry.
       if (normalWindowRecreateTimer !== null) {
@@ -887,6 +891,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
       normalRecreateAttempts = 0;
       disarmLeadInEscapeShortcut();
       lastRecordingDisplayId = null;
+      leadInRaisedWindows = [];
       if (window !== null && !window.isDestroyed()) {
         window.hide();
         // Destroying releases the renderer process; the next session
@@ -927,6 +932,7 @@ export function disposeRecordingController(): void {
   clearFailedWindowRecreateTimer();
   clearNormalWindowRecreateTimer();
   lastRecordingDisplayId = null;
+  leadInRaisedWindows = [];
   resetFailedWindowRecovery();
   normalRecreateSessionId = null;
   pinnedSessionId = null;

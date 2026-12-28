@@ -197,6 +197,8 @@ const mocks = vi.hoisted(() => {
     releaseSnapshot: vi.fn(async () => undefined),
     reclaimDock: vi.fn(),
     scheduleDockReclaim: vi.fn(),
+    showMessageBox: vi.fn(async () => ({ response: 1 })),
+    attachTrustedWindowIdentity: vi.fn(),
     dispatch: vi.fn(async (_channel: string, _payload?: unknown) => ({
       ok: true as const,
       value: { sessionId: "session-1" }
@@ -211,7 +213,7 @@ vi.mock("electron", () => ({
     getFocusedWindow: () =>
       mocks.allWindows.find((w) => !w.isDestroyed() && w.isFocused()) ?? null
   },
-  dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
+  dialog: { showMessageBox: mocks.showMessageBox },
   globalShortcut: { register: vi.fn(() => true), unregister: vi.fn() },
   ipcMain: { on: vi.fn(), removeListener: vi.fn() },
   screen: {
@@ -276,7 +278,7 @@ vi.mock("../recording-state", () => ({
   subscribeToRecordingState: vi.fn(() => vi.fn())
 }));
 vi.mock("../recording-service", () => ({
-  attachTrustedRecordingWindowIdentity: vi.fn()
+  attachTrustedRecordingWindowIdentity: mocks.attachTrustedWindowIdentity
 }));
 
 const originalPlatform = process.platform;
@@ -327,6 +329,8 @@ beforeEach(() => {
   mocks.releaseSnapshot.mockClear();
   mocks.reclaimDock.mockClear();
   mocks.scheduleDockReclaim.mockClear();
+  mocks.showMessageBox.mockClear();
+  mocks.attachTrustedWindowIdentity.mockClear();
   mocks.dispatch.mockReset();
   mocks.dispatch.mockResolvedValue({ ok: true as const, value: { sessionId: "session-1" } });
 });
@@ -572,8 +576,13 @@ describe("DST: overlapping startRecordingFromSelection and async completion inte
     await run;
 
     library.moveTop.mockClear();
+    library.focus.mockClear();
+    library.focused = false;
+    mocks.activateApp.mockClear();
 
-    // Later, an unrelated headless/MCP take starts on another Space.
+    // Later, an unrelated headless/MCP take starts on another Space within
+    // the 1000ms lead-in re-raise window. Neither `leadInRaisedWindows` nor
+    // leaked `scheduleLeadInReraise` timers may raise or focus Library.
     const preflight: RecordingState = {
       phase: "preflight",
       sessionId: "mcp-take-2",
@@ -582,8 +591,275 @@ describe("DST: overlapping startRecordingFromSelection and async completion inte
     };
     mocks.recordingState = preflight;
     applyRecordingStateToController(preflight);
+    await vi.advanceTimersByTimeAsync(1100);
 
     expect(library.moveTop).not.toHaveBeenCalled();
+    expect(library.focus).not.toHaveBeenCalled();
+    expect(mocks.activateApp).not.toHaveBeenCalled();
+  });
+
+  test("already_recording rejection preserves the active take's leadInRaisedWindows and cancels colliding lead-in timers", async () => {
+    const { startRecordingFromSelection } = await import("../record-from-selection");
+    const {
+      applyRecordingStateToController,
+      setLeadInRaisedWindows
+    } = await import("../recording-controller");
+
+    const rect = { x: 0, y: 0, w: 1200, h: 800 };
+    const activeWin = makeFakeWindow({
+      id: 1,
+      cgWindowId: 101,
+      bounds: { x: 0, y: 0, width: 1200, height: 800 },
+      title: "PwrSnap Active"
+    });
+    const collidingWin = makeFakeWindow({
+      id: 2,
+      cgWindowId: 102,
+      bounds: { x: 20, y: 20, width: 1000, height: 700 },
+      title: "PwrSnap Colliding"
+    });
+    mocks.libraryWindow = activeWin;
+    mocks.allWindows.push(activeWin, collidingWin);
+
+    // An existing take is already in countdown with `activeWin` approved.
+    setLeadInRaisedWindows([activeWin]);
+    const activeCountdown: RecordingState = {
+      phase: "countdown",
+      sessionId: "active-session",
+      secondsRemaining: 2,
+      rect,
+      displayId: DISPLAY.id
+    };
+    mocks.recordingState = activeCountdown;
+
+    const collidingInfo = makeWindowInfo({
+      windowId: 102,
+      pid: process.pid,
+      bounds: { x: 20, y: 20, width: 1000, height: 700 },
+      appName: "PwrSnap Colliding"
+    });
+
+    mocks.dispatch.mockResolvedValueOnce({
+      ok: false as const,
+      error: {
+        kind: "state",
+        code: "already_recording",
+        message: "A recording is already in progress"
+      }
+    } as never);
+
+    const run = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 35,
+        rect,
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-already-recording",
+        windowListSnapshot: [collidingInfo],
+        snappedWindowId: 102,
+        previousAppPid: null
+      },
+      { includeSystemAudio: false, includeMicrophone: false, videoCaptureCursor: true },
+      "video"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await run;
+
+    activeWin.moveTop.mockClear();
+    collidingWin.moveTop.mockClear();
+    collidingWin.focus.mockClear();
+    collidingWin.focused = false;
+    mocks.activateApp.mockClear();
+
+    // Active take's next countdown tick MUST still raise `activeWin` (not
+    // wiped by `finally` or overwritten with `collidingWin`), and advancing
+    // past 1000ms must not let colliding timers raise `collidingWin`.
+    const nextTick: RecordingState = {
+      phase: "countdown",
+      sessionId: "active-session",
+      secondsRemaining: 1,
+      rect,
+      displayId: DISPLAY.id
+    };
+    mocks.recordingState = nextTick;
+    applyRecordingStateToController(nextTick);
+    await vi.advanceTimersByTimeAsync(1100);
+
+    expect(activeWin.moveTop).toHaveBeenCalledTimes(1);
+    expect(collidingWin.moveTop).not.toHaveBeenCalled();
+    expect(collidingWin.focus).not.toHaveBeenCalled();
+    expect(mocks.activateApp).not.toHaveBeenCalled();
+  });
+
+  test("superseded recording:start failure never opens a modal dialog over a newer take or attaches stale provenance", async () => {
+    const { startRecordingFromSelection } = await import("../record-from-selection");
+
+    const rect = { x: 0, y: 0, w: 1200, h: 800 };
+    const dormer1 = makeWindowInfo({
+      windowId: 501,
+      pid: 9001,
+      bounds: { x: 0, y: 0, width: 1200, height: 800 },
+      appName: "Dormer-1"
+    });
+    const dormer2 = makeWindowInfo({
+      windowId: 502,
+      pid: 9002,
+      bounds: { x: 0, y: 0, width: 1200, height: 800 },
+      appName: "Dormer-2"
+    });
+
+    const take1Dispatch = deferred<{
+      ok: false;
+      error: { kind: "permission"; code: string; message: string };
+    }>();
+
+    let call = 0;
+    mocks.dispatch.mockImplementation(async () => {
+      call += 1;
+      if (call === 1) {
+        return (await take1Dispatch.promise) as never;
+      }
+      // Take 2 enters a new failed state with its own sessionId.
+      mocks.recordingState = {
+        phase: "failed",
+        sessionId: "take-2-failed",
+        code: "recorder_spawn_failed",
+        canRetry: true,
+        displayId: DISPLAY.id
+      };
+      return {
+        ok: false as const,
+        error: {
+          kind: "capture",
+          code: "recorder_spawn_failed",
+          message: "Recorder failed"
+        }
+      } as never;
+    });
+
+    // Take 1 reaches `bus.dispatch("recording:start")` and awaits.
+    const take1 = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 40,
+        rect,
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-superseded-1",
+        windowListSnapshot: [dormer1],
+        snappedWindowId: 501,
+        previousAppPid: null
+      },
+      { includeSystemAudio: false, includeMicrophone: true, videoCaptureCursor: true },
+      "video"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Take 2 supersedes Take 1 and fails with sessionId "take-2-failed".
+    const take2 = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 41,
+        rect,
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-superseded-2",
+        windowListSnapshot: [dormer2],
+        snappedWindowId: 502,
+        previousAppPid: null
+      },
+      { includeSystemAudio: false, includeMicrophone: false, videoCaptureCursor: true },
+      "video"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await take2;
+    expect(mocks.attachTrustedWindowIdentity).toHaveBeenCalledWith("take-2-failed", {
+      windowId: 502,
+      pid: 9002
+    });
+    mocks.attachTrustedWindowIdentity.mockClear();
+    mocks.showMessageBox.mockClear();
+
+    // Now Take 1's stale dispatch finally fails while Take 2 is active/failed.
+    // Case A: Take 2 is in `failed` -> Take 1 MUST NOT overwrite Take 2's
+    // trusted window identity with windowId 501.
+    take1Dispatch.resolve({
+      ok: false,
+      error: {
+        kind: "permission",
+        code: "microphone_not_granted",
+        message: "Microphone permission required"
+      }
+    });
+    await take1;
+
+    expect(mocks.attachTrustedWindowIdentity).not.toHaveBeenCalled();
+    expect(mocks.showMessageBox).not.toHaveBeenCalled();
+
+    // Case B: Take 2 is actively `recording` when Take 1's stale preflight
+    // fails -> Take 1 MUST NOT open a modal error dialog over Take 2!
+    const take1bDispatch = deferred<{
+      ok: false;
+      error: { kind: "permission"; code: string; message: string };
+    }>();
+    let callB = 0;
+    mocks.recordingState = { phase: "idle" };
+    mocks.dispatch.mockImplementation(async () => {
+      callB += 1;
+      if (callB === 1) return (await take1bDispatch.promise) as never;
+      mocks.recordingState = {
+        phase: "recording",
+        sessionId: "take-2b-recording",
+        startedAt: "2026-12-28T00:00:00.000Z",
+        rect,
+        displayId: DISPLAY.id,
+        capabilities: { systemAudio: false, microphone: false }
+      };
+      return { ok: true as const, value: { sessionId: "take-2b-recording" } };
+    });
+
+    const take1b = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 42,
+        rect,
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-superseded-1b",
+        windowListSnapshot: [dormer1],
+        snappedWindowId: 501,
+        previousAppPid: null
+      },
+      { includeSystemAudio: false, includeMicrophone: true, videoCaptureCursor: true },
+      "video"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+
+    const take2b = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 43,
+        rect,
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-superseded-2b",
+        windowListSnapshot: [dormer2],
+        snappedWindowId: 502,
+        previousAppPid: null
+      },
+      { includeSystemAudio: false, includeMicrophone: false, videoCaptureCursor: true },
+      "video"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await take2b;
+
+    take1bDispatch.resolve({
+      ok: false,
+      error: {
+        kind: "permission",
+        code: "microphone_not_granted",
+        message: "Microphone permission required"
+      }
+    });
+    await take1b;
+
+    expect(mocks.showMessageBox).not.toHaveBeenCalled();
   });
 
   test("DST fault injection: rejected activateApp inside lead-in re-raise produces no unhandled rejection", async () => {

@@ -184,14 +184,17 @@ let selectionGeneration = 0;
 function scheduleLeadInReraise(
   overlapping: BrowserWindow[],
   generation: number,
-): void {
-  if (process.platform !== "darwin") return;
+): () => void {
+  if (process.platform !== "darwin") return () => undefined;
   const log = getMainLogger("pwrsnap:shortcut");
+  let cancelled = false;
+  const timers: ReturnType<typeof setTimeout>[] = [];
   const stillWanted = (): boolean =>
+    !cancelled &&
     generation === selectionGeneration &&
     LEAD_IN_PHASES.has(getRecordingState().phase);
   for (const delayMs of LEAD_IN_RERAISE_DELAYS_MS) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!stillWanted()) return;
       // Re-filter rather than trusting the captured array: a window can
       // be closed or hidden during the countdown. Do NOT recompute the
@@ -224,7 +227,13 @@ function scheduleLeadInReraise(
           });
         });
     }, delayMs);
+    timers.push(timer);
   }
+  return () => {
+    cancelled = true;
+    for (const timer of timers) clearTimeout(timer);
+    timers.length = 0;
+  };
 }
 
 function isSessionActiveForFocusReturn(sessionId: string): boolean {
@@ -261,8 +270,10 @@ export async function startRecordingFromSelection(
   // the float-over dock hold.
   const generation = ++selectionGeneration;
   const isCurrentGeneration = (): boolean => generation === selectionGeneration;
+  let previousLeadInWindows: BrowserWindow[] = [];
   let leadInSet = false;
   let recordingStarted = false;
+  let cancelLeadInReraise: (() => void) | null = null;
   // Teardown is unconditional. With two entry points — one of them
   // fire-and-forget — a throw anywhere below must not be able to strand
   // a screen-saver-level overlay on top of the user's desktop with no
@@ -412,7 +423,7 @@ export async function startRecordingFromSelection(
       // the Dock reclaim that catches the demotion does not give
       // activation back. Nothing after this point re-raises us, so the
       // rest of the countdown records whatever ended up on top.
-      scheduleLeadInReraise(overlapping, generation);
+      cancelLeadInReraise = scheduleLeadInReraise(overlapping, generation);
     } else if (focusReturnPid !== null) {
       // Return active + key focus to the active-Space target app so
       // full-screen windows (e.g. Dormer) accept scrolling/input right
@@ -434,7 +445,7 @@ export async function startRecordingFromSelection(
       scheduleDockReclaim();
       log.debug("video-record left previous app frontmost", { previousAppPid });
     }
-    setLeadInRaisedWindows(overlapping);
+    previousLeadInWindows = setLeadInRaisedWindows(overlapping) ?? [];
     leadInSet = true;
     // The selector's source chips are the authority when they were
     // shown: settings SEED them per show, the user decides for this
@@ -507,13 +518,19 @@ export async function startRecordingFromSelection(
     );
     if (result.ok) {
       recordingStarted = true;
-    } else if (isCurrentGeneration() && result.error.code !== "already_recording") {
-      setLeadInRaisedWindows([]);
-      leadInSet = false;
+    } else {
+      cancelLeadInReraise?.();
+      cancelLeadInReraise = null;
+      if (isCurrentGeneration()) {
+        setLeadInRaisedWindows(
+          result.error.code === "already_recording" ? previousLeadInWindows : []
+        );
+        leadInSet = false;
+      }
     }
     if (result.ok && trustedWindowIdentity !== null) {
       attachTrustedRecordingWindowIdentity(result.value.sessionId, trustedWindowIdentity);
-    } else if (!result.ok && trustedWindowIdentity !== null) {
+    } else if (!result.ok && isCurrentGeneration() && trustedWindowIdentity !== null) {
       const failed = getRecordingState();
       // Only a new failure from this attempt can inherit the selection.
       // Permission rejection or an already-open failure must not claim it.
@@ -541,7 +558,7 @@ export async function startRecordingFromSelection(
         scheduleDockReclaim();
       }
     }
-    if (!result.ok && result.error.code !== "cancelled") {
+    if (!result.ok && result.error.code !== "cancelled" && isCurrentGeneration()) {
       log.warn("recording:start failed", {
         code: result.error.code,
         message: result.error.message,
@@ -577,6 +594,10 @@ export async function startRecordingFromSelection(
     }
   } finally {
     tearDown();
+    if (!recordingStarted || !isCurrentGeneration()) {
+      cancelLeadInReraise?.();
+      cancelLeadInReraise = null;
+    }
     if (isCurrentGeneration()) {
       if (leadInSet && !recordingStarted) {
         setLeadInRaisedWindows([]);

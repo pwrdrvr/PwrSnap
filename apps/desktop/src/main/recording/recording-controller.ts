@@ -74,8 +74,12 @@ let lastRecordingDisplayId: number | null = null;
  */
 let leadInRaisedWindows: BrowserWindow[] = [];
 
-export function setLeadInRaisedWindows(windows: readonly BrowserWindow[]): void {
+export function setLeadInRaisedWindows(
+  windows: readonly BrowserWindow[]
+): BrowserWindow[] {
+  const previous = leadInRaisedWindows;
   leadInRaisedWindows = [...windows];
+  return previous;
 }
 /**
  * Has the current HUD renderer finished loading, i.e. has it had the

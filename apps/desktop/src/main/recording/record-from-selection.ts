@@ -181,10 +181,12 @@ let selectionGeneration = 0;
  *     window itself is key answers the question we actually care about,
  *     and the common case (it still is) spawns no helper at all.
  */
-function scheduleLeadInReraise(overlapping: BrowserWindow[]): void {
+function scheduleLeadInReraise(
+  overlapping: BrowserWindow[],
+  generation: number,
+): void {
   if (process.platform !== "darwin") return;
   const log = getMainLogger("pwrsnap:shortcut");
-  const generation = selectionGeneration;
   const stillWanted = (): boolean =>
     generation === selectionGeneration &&
     LEAD_IN_PHASES.has(getRecordingState().phase);
@@ -208,12 +210,32 @@ function scheduleLeadInReraise(overlapping: BrowserWindow[]): void {
       // to the commit path, and by the time these timers fire the Dock
       // reclaim spread has normally already restored it.
       reclaimDockIconIfLibraryAlive();
-      void activateApp(process.pid).then(() => {
-        if (!stillWanted()) return;
-        orderFrontAndFocus(live);
-      });
+      void activateApp(process.pid)
+        .then(() => {
+          if (!stillWanted()) return;
+          const stillLive = live.filter((win) => !win.isDestroyed() && win.isVisible());
+          if (stillLive.length === 0) return;
+          orderFrontAndFocus(stillLive);
+        })
+        .catch((cause: unknown) => {
+          log.debug("video-record lead-in re-raise activateApp failed", {
+            delayMs,
+            message: cause instanceof Error ? cause.message : String(cause),
+          });
+        });
     }, delayMs);
   }
+}
+
+function isSessionActiveForFocusReturn(sessionId: string): boolean {
+  const current = getRecordingState();
+  if (!("sessionId" in current) || current.sessionId !== sessionId) return false;
+  return (
+    current.phase === "preflight" ||
+    current.phase === "countdown" ||
+    current.phase === "starting" ||
+    current.phase === "recording"
+  );
 }
 
 /**
@@ -233,8 +255,14 @@ export async function startRecordingFromSelection(
 ): Promise<void> {
   const log = getMainLogger("pwrsnap:shortcut");
   const { screenSnapshotId, previousAppPid } = selection;
-  // Retire any lead-in re-raise still pending from a previous take.
-  selectionGeneration += 1;
+  // Retire any lead-in re-raise or in-flight commit still pending from a
+  // previous take. Every await below checks `isCurrentGeneration()` before
+  // touching window focus, controller lead-in state, recording:start, or
+  // the float-over dock hold.
+  const generation = ++selectionGeneration;
+  const isCurrentGeneration = (): boolean => generation === selectionGeneration;
+  let leadInSet = false;
+  let recordingStarted = false;
   // Teardown is unconditional. With two entry points — one of them
   // fire-and-forget — a throw anywhere below must not be able to strand
   // a screen-saver-level overlay on top of the user's desktop with no
@@ -292,6 +320,7 @@ export async function startRecordingFromSelection(
     // floating panel at top-center; the in-area overlay (when added)
     // is also outside the selector's lifecycle.
     tearDown();
+    if (!isCurrentGeneration()) return;
 
     // Focus / z-order policy. Only raise PwrSnap windows that were
     // ACTUALLY on-screen on the active Space in `cachedSnapshot` and
@@ -340,7 +369,6 @@ export async function startRecordingFromSelection(
             previousAppPid,
             ourPids,
           );
-    setLeadInRaisedWindows(overlapping);
     // Debug-only — useful when triaging "Library hid / dove under"
     // reports. Turn on with `electron-log` debug; default level keeps
     // this out of the dev terminal on every video recording.
@@ -373,6 +401,7 @@ export async function startRecordingFromSelection(
       //      (focus-sink + HUD) in the window list.
       reclaimDockIconIfLibraryAlive();
       await activateApp(process.pid);
+      if (!isCurrentGeneration()) return;
       orderFrontAndFocus(overlapping);
       log.debug("video-record raised our windows", {
         ownPid: process.pid,
@@ -383,7 +412,7 @@ export async function startRecordingFromSelection(
       // the Dock reclaim that catches the demotion does not give
       // activation back. Nothing after this point re-raises us, so the
       // rest of the countdown records whatever ended up on top.
-      scheduleLeadInReraise(overlapping);
+      scheduleLeadInReraise(overlapping, generation);
     } else if (focusReturnPid !== null) {
       // Return active + key focus to the active-Space target app so
       // full-screen windows (e.g. Dormer) accept scrolling/input right
@@ -394,6 +423,7 @@ export async function startRecordingFromSelection(
       // our Library window, then schedule Dock reclaim for any async
       // Accessory demotion.
       await activateApp(focusReturnPid);
+      if (!isCurrentGeneration()) return;
       releaseFocusSinkKey();
       scheduleDockReclaim();
       log.debug("video-record restored target app focus", {
@@ -404,6 +434,8 @@ export async function startRecordingFromSelection(
       scheduleDockReclaim();
       log.debug("video-record left previous app frontmost", { previousAppPid });
     }
+    setLeadInRaisedWindows(overlapping);
+    leadInSet = true;
     // The selector's source chips are the authority when they were
     // shown: settings SEED them per show, the user decides for this
     // take, and nothing writes back. Falling back to the persisted
@@ -473,6 +505,12 @@ export async function startRecordingFromSelection(
       },
       { principal: "ipc" },
     );
+    if (result.ok) {
+      recordingStarted = true;
+    } else if (isCurrentGeneration() && result.error.code !== "already_recording") {
+      setLeadInRaisedWindows([]);
+      leadInSet = false;
+    }
     if (result.ok && trustedWindowIdentity !== null) {
       attachTrustedRecordingWindowIdentity(result.value.sessionId, trustedWindowIdentity);
     } else if (!result.ok && trustedWindowIdentity !== null) {
@@ -484,15 +522,24 @@ export async function startRecordingFromSelection(
         attachTrustedRecordingWindowIdentity(failed.sessionId, trustedWindowIdentity);
       }
     }
-    if (result.ok && isBurst && focusReturnPid !== null) {
+    if (
+      result.ok &&
+      isBurst &&
+      focusReturnPid !== null &&
+      isCurrentGeneration() &&
+      isSessionActiveForFocusReturn(result.value.sessionId)
+    ) {
       // Burst starts immediately (`countdownSeconds: 0`) right after
       // preflight constructs the HUD and frame panels (each calling
       // `setVisibleOnAllWorkspaces`, which triggers Electron's macOS
       // TransformProcessType transition). Re-assert target-app focus
-      // once preflight has settled so scrolling/input works on frame 1.
+      // once preflight has settled so scrolling/input works on frame 1,
+      // but only while this exact burst session is still running.
       await activateApp(focusReturnPid);
-      releaseFocusSinkKey();
-      scheduleDockReclaim();
+      if (isCurrentGeneration() && isSessionActiveForFocusReturn(result.value.sessionId)) {
+        releaseFocusSinkKey();
+        scheduleDockReclaim();
+      }
     }
     if (!result.ok && result.error.code !== "cancelled") {
       log.warn("recording:start failed", {
@@ -530,6 +577,11 @@ export async function startRecordingFromSelection(
     }
   } finally {
     tearDown();
-    releaseFloatOverDock();
+    if (isCurrentGeneration()) {
+      if (leadInSet && !recordingStarted) {
+        setLeadInRaisedWindows([]);
+      }
+      releaseFloatOverDock();
+    }
   }
 }

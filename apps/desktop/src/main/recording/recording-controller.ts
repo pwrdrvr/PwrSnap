@@ -791,6 +791,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
       break;
     }
     case "recording": {
+      leadInRaisedWindows = [];
       const win = ensureWindow();
       lastRecordingDisplayId = state.displayId;
       disarmLeadInEscapeShortcut();
@@ -831,6 +832,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
     }
     case "stopping":
     case "processing": {
+      leadInRaisedWindows = [];
       const win = ensureWindow();
       disarmLeadInEscapeShortcut();
       win.setFocusable(false);
@@ -851,6 +853,7 @@ export function applyRecordingStateToController(state: RecordingState): void {
       break;
     }
     case "failed": {
+      leadInRaisedWindows = [];
       // The stream ended while the pinned renderer was waiting to reload.
       // A dead WebContents cannot display the failure or accept Retry.
       if (normalWindowRecreateTimer !== null) {

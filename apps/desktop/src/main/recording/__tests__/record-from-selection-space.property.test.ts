@@ -644,6 +644,18 @@ describe("recording/burst startup never drags macOS back to an off-Space PwrSnap
       layer: 25
     });
 
+    mocks.dispatch.mockImplementationOnce(async () => {
+      mocks.recordingState = {
+        phase: "recording",
+        sessionId: "session-tray-burst",
+        startedAt: "2026-12-28T00:00:00.000Z",
+        rect,
+        displayId: DISPLAY.id,
+        capabilities: { systemAudio: false, microphone: false }
+      };
+      return { ok: true as const, value: { sessionId: "session-tray-burst" } };
+    });
+
     const run = startRecordingFromSelection(
       {
         ok: true,

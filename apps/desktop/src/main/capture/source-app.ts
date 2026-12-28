@@ -173,12 +173,17 @@ export function selectOurWindowsToRaise(
  *     visible window on the CURRENT active Space — never an off-Space app.
  *
  * Priority:
- *   1. Selected target app (`resolveSelectionSourceApp`) when not ours —
- *      handles tray-triggered captures (`previousAppPid === null`) and
- *      multi-display selections.
- *   2. `previousAppPid` when not ours and present in `snapshot` — handles
- *      selections over empty desktop beside an active-Space app.
- *   3. `null` otherwise (empty Space or no active-Space target app).
+ *   1. Explicitly snapped non-PwrSnap window in `snapshot`.
+ *   2. For free-region / stale-snap selections:
+ *      a. Center-hit window (`resolveSourceAppByRect`) when not ours.
+ *      b. Topmost non-PwrSnap window intersecting `rect` in `snapshot` —
+ *         handles partial-occlusion selections (e.g. Dormer covering the
+ *         left side of `rect` ahead of PwrSnap's Library at center) even
+ *         on tray-triggered captures where `previousAppPid === null`.
+ *   3. `previousAppPid` when not ours and present in `snapshot` — handles
+ *      selections over empty desktop beside an active-Space app, or when a
+ *      snapped PwrSnap window vanished before commit.
+ *   4. `null` otherwise (empty Space or no active-Space target app).
  */
 export function resolveRecordingFocusReturnPid(
   rect: Rect,
@@ -187,9 +192,22 @@ export function resolveRecordingFocusReturnPid(
   previousAppPid: number | null,
   ourPids: ReadonlySet<number>
 ): number | null {
-  const sourceApp = resolveSelectionSourceApp(rect, snappedWindowId, snapshot);
-  if (sourceApp !== null && !ourPids.has(sourceApp.pid)) {
-    return sourceApp.pid;
+  const snapped =
+    snappedWindowId === undefined ? null : findWindowById(snapshot, snappedWindowId);
+  if (snapped !== null && !ourPids.has(snapped.pid)) {
+    return snapped.pid;
+  }
+  if (snapped === null) {
+    const centerApp = resolveSourceAppByRect(rect, snapshot);
+    if (centerApp !== null && !ourPids.has(centerApp.pid)) {
+      return centerApp.pid;
+    }
+    const topmostIntersecting = snapshot.find(
+      (w) => !ourPids.has(w.pid) && rectIntersectsBounds(rect, w.bounds)
+    );
+    if (topmostIntersecting !== undefined) {
+      return topmostIntersecting.pid;
+    }
   }
   if (
     previousAppPid !== null &&

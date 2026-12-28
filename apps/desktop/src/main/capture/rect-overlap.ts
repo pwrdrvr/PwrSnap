@@ -143,19 +143,42 @@ export function appWindowsMatchingSnapshot(
   const useStrictNativeId =
     process.platform === "darwin" || process.platform === "win32";
   const byNativeId = new Map<number, BrowserWindow>();
-  const fallbackPool: Array<{ win: BrowserWindow; bounds: ReturnType<BrowserWindow["getBounds"]> }> = [];
-  for (const win of candidates) {
+  // Spatial bucket cell size > 2 * boundsApproxEqual tolerance (tol = 2), so
+  // any candidate within tolerance is guaranteed to reside in the 3x3 cell
+  // neighborhood around (floor(x / cell), floor(y / cell)). Preserving each
+  // candidate's original index keeps exact deterministic parity with a linear
+  // `.find()` while bounding total matching work to O(N + M).
+  const FALLBACK_CELL_PX = 5;
+  type FallbackEntry = {
+    order: number;
+    win: BrowserWindow;
+    bounds: ReturnType<BrowserWindow["getBounds"]>;
+  };
+  const fallbackBuckets = new Map<string, FallbackEntry[]>();
+  let fallbackRemaining = 0;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const win = candidates[i]!;
     const nativeId = useStrictNativeId ? nativeWindowIdOf(win) : null;
     if (nativeId !== null) {
       byNativeId.set(nativeId, win);
     } else {
-      fallbackPool.push({ win, bounds: win.getBounds() });
+      const bounds = win.getBounds();
+      const key = `${Math.floor(bounds.x / FALLBACK_CELL_PX)},${Math.floor(bounds.y / FALLBACK_CELL_PX)}`;
+      let bucket = fallbackBuckets.get(key);
+      if (bucket === undefined) {
+        bucket = [];
+        fallbackBuckets.set(key, bucket);
+      }
+      bucket.push({ order: i, win, bounds });
+      fallbackRemaining += 1;
     }
   }
 
   const matched: BrowserWindow[] = [];
   const seen = new Set<BrowserWindow>();
   for (const info of snapshotWindows) {
+    if (seen.size === candidates.length) break;
     const exact = byNativeId.get(info.windowId);
     if (exact !== undefined) {
       if (!seen.has(exact)) {
@@ -164,12 +187,28 @@ export function appWindowsMatchingSnapshot(
       }
       continue;
     }
-    const fallback = fallbackPool.find(
-      (entry) => !seen.has(entry.win) && boundsApproxEqual(entry.bounds, info.bounds)
-    );
-    if (fallback !== undefined) {
-      seen.add(fallback.win);
-      matched.push(fallback.win);
+    if (fallbackRemaining === 0) continue;
+
+    const gx = Math.floor(info.bounds.x / FALLBACK_CELL_PX);
+    const gy = Math.floor(info.bounds.y / FALLBACK_CELL_PX);
+    let best: FallbackEntry | null = null;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = fallbackBuckets.get(`${gx + dx},${gy + dy}`);
+        if (bucket === undefined) continue;
+        for (const entry of bucket) {
+          if (seen.has(entry.win)) continue;
+          if (best !== null && entry.order >= best.order) continue;
+          if (boundsApproxEqual(entry.bounds, info.bounds)) {
+            best = entry;
+          }
+        }
+      }
+    }
+    if (best !== null) {
+      seen.add(best.win);
+      matched.push(best.win);
+      fallbackRemaining -= 1;
     }
   }
   return matched;

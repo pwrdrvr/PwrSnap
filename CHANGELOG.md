@@ -1,10 +1,12 @@
 # Changelog
 
-## v1.4.17 - 2026-12-26
+## v1.4.17 - 2026-12-28
 
 - macOS Capture - Fixed window snapping for fullscreen apps that extend
   behind the notch. After capture, focus returns to the app you were using
   even when a fullscreen window is open on another display.
+- macOS Burst and Recording - Fixed unexpected Space switches and focus loss
+  when a burst or recording starts.
 
 ## v1.4.16 - 2026-12-20
 

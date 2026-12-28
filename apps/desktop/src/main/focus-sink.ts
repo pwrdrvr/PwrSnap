@@ -131,6 +131,23 @@ export function isFocusSinkWindow(window: BrowserWindow): boolean {
   return sink !== null && !sink.isDestroyed() && window === sink;
 }
 
+/**
+ * Relinquish key-window focus from the invisible focus-sink panel when it
+ * absorbed Cocoa's key cascade after a non-activating selector hid.
+ *
+ * Call ONLY after transferring activation to another app (`activateApp`) so
+ * blurring the sink cannot cascade key focus to PwrSnap's Library window.
+ * Because the sink lives at `floating` level, `blur()` drops key status
+ * while keeping the sink ordered above normal-level windows for future
+ * cascades.
+ */
+export function releaseFocusSinkKey(): void {
+  if (sink === null || sink.isDestroyed()) return;
+  if (sink.isFocused()) {
+    sink.blur();
+  }
+}
+
 export function disposeFocusSink(): void {
   if (sink !== null && !sink.isDestroyed()) {
     sink.destroy();

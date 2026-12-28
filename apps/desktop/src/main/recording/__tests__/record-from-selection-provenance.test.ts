@@ -34,6 +34,7 @@ vi.mock("../recording-controller", () => ({
 vi.mock("../../capture/screen-snapshot", () => ({ releaseSnapshot: mocks.releaseSnapshot }));
 vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../float-over", () => ({ setFloatOverState: () => undefined, releaseFloatOverDock: () => undefined }));
+vi.mock("../../focus-sink", () => ({ releaseFocusSinkKey: () => undefined }));
 vi.mock("../../window", () => ({
   findMainLibraryWindow: () => null,
   reclaimDockIconIfLibraryAlive: () => undefined,
@@ -85,7 +86,9 @@ test.each(["cleared", "replaced"])("committed recording retains focus policy, at
   expect(mocks.overlapping).not.toHaveBeenCalled();
   expect(mocks.setLeadInRaisedWindows).toHaveBeenCalledWith([]);
   expect(library.focus).not.toHaveBeenCalled();
-  expect(mocks.activateApp).not.toHaveBeenCalled();
+  // Never activates PwrSnap; returns focus to the committed external app (7001).
+  expect(mocks.activateApp).not.toHaveBeenCalledWith(process.pid);
+  expect(mocks.activateApp).toHaveBeenCalledWith(7001);
   expect(mocks.dispatch).toHaveBeenCalledWith("recording:start", expect.objectContaining({
     subject: expect.objectContaining({ kind: "window", windowId: 42, appName: "Original App", appBundleId: "example.original" })
   }), { principal: "ipc" });

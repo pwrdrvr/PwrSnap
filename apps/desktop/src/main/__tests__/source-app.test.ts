@@ -11,6 +11,7 @@ import type { WindowInfo } from "../capture/window-list";
 import { rectIntersectsBounds } from "../capture/rect-overlap";
 import {
   findWindowById,
+  resolveRecordingFocusReturnPid,
   resolveSelectedWindowTitle,
   resolveSelectionSourceApp,
   resolveSourceAppByRect,
@@ -327,5 +328,68 @@ describe("selectOurWindowsToRaise", () => {
       }),
       { numRuns: 100 }
     );
+  });
+});
+
+describe("resolveRecordingFocusReturnPid", () => {
+  const OUR_PID = 1234;
+  const DORMER_PID = 5678;
+  const TERMINAL_PID = 9012;
+  const ourPids = new Set<number>([OUR_PID]);
+  const FULL_RECT = { x: 0, y: 0, w: 800, h: 600 };
+
+  const dormer = win({
+    windowId: 20,
+    pid: DORMER_PID,
+    appName: "Dormer",
+    bounds: { x: 0, y: 0, width: 800, height: 600 }
+  });
+  const terminal = win({
+    windowId: 30,
+    pid: TERMINAL_PID,
+    appName: "Terminal",
+    bounds: { x: 900, y: 0, width: 600, height: 600 }
+  });
+  const library = win({
+    windowId: 10,
+    pid: OUR_PID,
+    appName: "PwrSnap",
+    bounds: { x: 0, y: 0, width: 800, height: 600 }
+  });
+
+  test("returns target app PID even when previousAppPid is null (tray-triggered capture)", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [dormer], null, ourPids)
+    ).toBe(DORMER_PID);
+  });
+
+  test("prefers selected target app over a previousAppPid on another window/display", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [dormer, terminal], TERMINAL_PID, ourPids)
+    ).toBe(DORMER_PID);
+  });
+
+  test("falls back to previousAppPid when selection is over empty desktop beside an active-Space app", () => {
+    expect(
+      resolveRecordingFocusReturnPid(
+        { x: 1600, y: 0, w: 200, h: 200 },
+        undefined,
+        [terminal],
+        TERMINAL_PID,
+        ourPids
+      )
+    ).toBe(TERMINAL_PID);
+  });
+
+  test("never returns an off-Space previousAppPid absent from snapshot", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [], DORMER_PID, ourPids)
+    ).toBeNull();
+  });
+
+  test("never returns our own PID", () => {
+    expect(
+      resolveRecordingFocusReturnPid(FULL_RECT, undefined, [library], OUR_PID, ourPids)
+    ).toBeNull();
   });
 });

@@ -154,3 +154,49 @@ export function selectOurWindowsToRaise(
   }
   return eligible;
 }
+
+/**
+ * Pick the active-Space non-PwrSnap app PID to re-activate after the
+ * selector hides for a video or burst recording when we are NOT raising
+ * one of PwrSnap's own windows.
+ *
+ * Why this is needed even though the selector is an `NSPanel`:
+ *   - Clicking the tray icon activates PwrSnap via `NSStatusItem` (and
+ *     sets `previousAppPid = null`), while showing/focusing the selector
+ *     resigns key status from the target window and lets PwrSnap's
+ *     `focus-sink` absorb key when the selector hides. Full-screen apps
+ *     like Dormer gate scrolling and input on `NSApp.isActive &&
+ *     window.isKeyWindow`, so without returning activation the captured
+ *     window ignores scrolling until clicked.
+ *   - Both candidates are checked against `snapshot` (`CGWindowListCopyWindowInfo`
+ *     `.optionOnScreenOnly`), so we ONLY ever activate an app that has a
+ *     visible window on the CURRENT active Space — never an off-Space app.
+ *
+ * Priority:
+ *   1. Selected target app (`resolveSelectionSourceApp`) when not ours —
+ *      handles tray-triggered captures (`previousAppPid === null`) and
+ *      multi-display selections.
+ *   2. `previousAppPid` when not ours and present in `snapshot` — handles
+ *      selections over empty desktop beside an active-Space app.
+ *   3. `null` otherwise (empty Space or no active-Space target app).
+ */
+export function resolveRecordingFocusReturnPid(
+  rect: Rect,
+  snappedWindowId: number | undefined,
+  snapshot: readonly WindowInfo[],
+  previousAppPid: number | null,
+  ourPids: ReadonlySet<number>
+): number | null {
+  const sourceApp = resolveSelectionSourceApp(rect, snappedWindowId, snapshot);
+  if (sourceApp !== null && !ourPids.has(sourceApp.pid)) {
+    return sourceApp.pid;
+  }
+  if (
+    previousAppPid !== null &&
+    !ourPids.has(previousAppPid) &&
+    snapshot.some((w) => w.pid === previousAppPid)
+  ) {
+    return previousAppPid;
+  }
+  return null;
+}

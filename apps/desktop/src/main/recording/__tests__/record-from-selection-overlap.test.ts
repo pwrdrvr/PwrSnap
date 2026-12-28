@@ -103,6 +103,9 @@ vi.mock("../../float-over", () => ({
   setFloatOverState: () => undefined,
   releaseFloatOverDock: () => undefined
 }));
+vi.mock("../../focus-sink", () => ({
+  releaseFocusSinkKey: () => undefined
+}));
 vi.mock("../../log", () => ({
   getMainLogger: () => ({ debug: () => undefined, info: () => undefined, warn: () => undefined })
 }));
@@ -113,6 +116,7 @@ vi.mock("../../capture/region-selector", () => ({
 vi.mock("../../capture/screen-snapshot", () => ({ releaseSnapshot }));
 vi.mock("../../capture/source-app", () => ({
   findWindowById: (_windows: unknown, id: number) => id === 42 ? { windowId: 42, pid: 123 } : null,
+  resolveRecordingFocusReturnPid: () => null,
   resolveSelectionSourceApp: () => null,
   selectOurWindowsToRaise: () =>
     shouldRaise

@@ -18,6 +18,7 @@ import { RECORDING_MEDIA_DEFAULTS } from "@pwrsnap/shared";
 import type { RecordingOutput, RecordingState, RecordingSubject, Settings } from "@pwrsnap/shared";
 import { bus } from "../command-bus";
 import { releaseFloatOverDock, setFloatOverState } from "../float-over";
+import { releaseFocusSinkKey } from "../focus-sink";
 import { getMainLogger } from "../log";
 import { appWindowsMatchingSnapshot } from "../capture/rect-overlap";
 import {
@@ -27,6 +28,7 @@ import {
 import { releaseSnapshot } from "../capture/screen-snapshot";
 import {
   findWindowById,
+  resolveRecordingFocusReturnPid,
   resolveSelectionSourceApp,
   selectOurWindowsToRaise,
 } from "../capture/source-app";
@@ -312,11 +314,12 @@ export async function startRecordingFromSelection(
     const trustedWindowIdentity = selectedWindow === null
       ? null
       : { windowId: selectedWindow.windowId, pid: selectedWindow.pid };
+    const ourPids = selfPidSet();
     const qualifyingOurWindows = selectOurWindowsToRaise(
       selection.rect,
       selection.snappedWindowId,
       cachedSnapshot,
-      selfPidSet(),
+      ourPids,
     );
     // `SelectorResult.rect` is GLOBAL, so this must be the global
     // entry point — its display-local sibling would add the display
@@ -327,6 +330,16 @@ export async function startRecordingFromSelection(
       selection.rect,
       qualifyingOurWindows,
     );
+    const focusReturnPid =
+      overlapping.length > 0
+        ? null
+        : resolveRecordingFocusReturnPid(
+            selection.rect,
+            selection.snappedWindowId,
+            cachedSnapshot,
+            previousAppPid,
+            ourPids,
+          );
     setLeadInRaisedWindows(overlapping);
     // Debug-only — useful when triaging "Library hid / dove under"
     // reports. Turn on with `electron-log` debug; default level keeps
@@ -334,6 +347,7 @@ export async function startRecordingFromSelection(
     log.debug("video-record post-commit focus policy", {
       snappedWindowId: selection.snappedWindowId ?? null,
       previousAppPid,
+      focusReturnPid,
       shouldRaise: qualifyingOurWindows.length > 0,
       overlappingCount: overlapping.length,
       overlappingTitles: overlapping.map((w) => w.getTitle()),
@@ -370,14 +384,23 @@ export async function startRecordingFromSelection(
       // activation back. Nothing after this point re-raises us, so the
       // rest of the countdown records whatever ended up on top.
       scheduleLeadInReraise(overlapping);
+    } else if (focusReturnPid !== null) {
+      // Return active + key focus to the active-Space target app so
+      // full-screen windows (e.g. Dormer) accept scrolling/input right
+      // away without requiring a click. `focusReturnPid` is verified
+      // against `cachedSnapshot` (active Space only), so activating it
+      // never switches Spaces. Release the focus-sink key AFTER
+      // activating the target app so blurring it can never cascade to
+      // our Library window, then schedule Dock reclaim for any async
+      // Accessory demotion.
+      await activateApp(focusReturnPid);
+      releaseFocusSinkKey();
+      scheduleDockReclaim();
+      log.debug("video-record restored target app focus", {
+        focusReturnPid,
+        previousAppPid,
+      });
     } else if (previousAppPid !== null) {
-      // No activateApp(previousAppPid): the non-activating selector never
-      // deactivated the previously-frontmost app, so it stays frontmost as
-      // the selector hides. Dropping the re-activation removes the AppKit
-      // Accessory-demotion (Dock flash + Library hide). Mirrors the image
-      // commit path; the raise-our-windows branch above is the deliberate
-      // exception — there we DO want PwrSnap forward to record our window.
-      // Spread reclaim to catch the async demotion (see cancel branch).
       scheduleDockReclaim();
       log.debug("video-record left previous app frontmost", { previousAppPid });
     }
@@ -460,6 +483,16 @@ export async function startRecordingFromSelection(
           (stateBeforeStart.phase !== "failed" || stateBeforeStart.sessionId !== failed.sessionId)) {
         attachTrustedRecordingWindowIdentity(failed.sessionId, trustedWindowIdentity);
       }
+    }
+    if (result.ok && isBurst && focusReturnPid !== null) {
+      // Burst starts immediately (`countdownSeconds: 0`) right after
+      // preflight constructs the HUD and frame panels (each calling
+      // `setVisibleOnAllWorkspaces`, which triggers Electron's macOS
+      // TransformProcessType transition). Re-assert target-app focus
+      // once preflight has settled so scrolling/input works on frame 1.
+      await activateApp(focusReturnPid);
+      releaseFocusSinkKey();
+      scheduleDockReclaim();
     }
     if (!result.ok && result.error.code !== "cancelled") {
       log.warn("recording:start failed", {

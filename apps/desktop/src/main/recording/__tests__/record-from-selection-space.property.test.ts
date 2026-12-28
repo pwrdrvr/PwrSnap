@@ -120,6 +120,7 @@ const mocks = vi.hoisted(() => ({
   libraryWindow: null as FakeWindow | null,
   hudWindow: null as FakeWindow | null,
   activateApp: vi.fn(async (_pid: number) => undefined),
+  releaseFocusSinkKey: vi.fn(),
   hideSelector: vi.fn(),
   releaseSnapshot: vi.fn(),
   reclaimDock: vi.fn(),
@@ -150,6 +151,9 @@ vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../float-over", () => ({
   setFloatOverState: () => undefined,
   releaseFloatOverDock: () => undefined
+}));
+vi.mock("../../focus-sink", () => ({
+  releaseFocusSinkKey: mocks.releaseFocusSinkKey
 }));
 vi.mock("../../log", () => ({
   getMainLogger: () => ({
@@ -211,6 +215,7 @@ beforeEach(() => {
   mocks.libraryWindow = null;
   mocks.hudWindow = null;
   mocks.activateApp.mockClear();
+  mocks.releaseFocusSinkKey.mockClear();
   mocks.hideSelector.mockClear();
   mocks.releaseSnapshot.mockClear();
   mocks.reclaimDock.mockClear();
@@ -272,6 +277,7 @@ describe("recording/burst startup never drags macOS back to an off-Space PwrSnap
         async (rect, output, spaceKind, snapKind) => {
           mocks.allWindows.length = 0;
           mocks.activateApp.mockClear();
+          mocks.releaseFocusSinkKey.mockClear();
           mocks.dispatch.mockClear();
           mocks.recordingState = { phase: "idle" };
 
@@ -354,13 +360,27 @@ describe("recording/burst startup never drags macOS back to an off-Space PwrSnap
           await run;
           await vi.advanceTimersByTimeAsync(1100);
 
-          expect(mocks.activateApp).not.toHaveBeenCalled();
+          // Never activate PwrSnap or focus/moveTop off-Space PwrSnap windows.
+          expect(mocks.activateApp).not.toHaveBeenCalledWith(process.pid);
           expect(library.focus).not.toHaveBeenCalled();
           expect(library.show).not.toHaveBeenCalled();
           expect(library.moveTop).not.toHaveBeenCalled();
           expect(review.focus).not.toHaveBeenCalled();
           expect(review.show).not.toHaveBeenCalled();
           expect(review.moveTop).not.toHaveBeenCalled();
+
+          if (spaceKind === "fullscreen-dormer") {
+            // Focus must return to Dormer (active-Space target) so scrolling
+            // works immediately without clicking; burst also re-asserts after
+            // preflight HUD/frame creation.
+            expect(mocks.activateApp).toHaveBeenCalledWith(dormerWindow.pid);
+            expect(mocks.activateApp).toHaveBeenCalledTimes(output === "burst" ? 2 : 1);
+            expect(mocks.releaseFocusSinkKey).toHaveBeenCalledTimes(output === "burst" ? 2 : 1);
+          } else {
+            // Empty Space: no app on this Space to activate (never risk Space switch).
+            expect(mocks.activateApp).not.toHaveBeenCalled();
+            expect(mocks.releaseFocusSinkKey).not.toHaveBeenCalled();
+          }
         }
       ),
       { numRuns: 40 }
@@ -431,7 +451,8 @@ describe("recording/burst startup never drags macOS back to an off-Space PwrSnap
         await run;
         await vi.advanceTimersByTimeAsync(1100);
 
-        expect(mocks.activateApp).not.toHaveBeenCalled();
+        expect(mocks.activateApp).not.toHaveBeenCalledWith(process.pid);
+        expect(mocks.activateApp).toHaveBeenCalledWith(frontOther.pid);
         expect(library.focus).not.toHaveBeenCalled();
         expect(library.moveTop).not.toHaveBeenCalled();
       }),
@@ -596,8 +617,77 @@ describe("recording/burst startup never drags macOS back to an off-Space PwrSnap
     await take2;
     await vi.advanceTimersByTimeAsync(1100);
 
-    expect(mocks.activateApp).not.toHaveBeenCalled();
+    expect(mocks.activateApp).not.toHaveBeenCalledWith(process.pid);
+    expect(mocks.activateApp).toHaveBeenCalledWith(dormerInfo.pid);
     expect(library.focus).not.toHaveBeenCalled();
     expect(library.moveTop).not.toHaveBeenCalled();
+  });
+
+  test("tray-triggered burst on full-screen Dormer (previousAppPid === null) still restores focus to Dormer", async () => {
+    const { startRecordingFromSelection } = await import("../record-from-selection");
+
+    const library = makeFakeWindow({
+      id: 1,
+      cgWindowId: 101,
+      bounds: { x: 0, y: 0, width: 1512, height: 982 },
+      title: "PwrSnap"
+    });
+    mocks.libraryWindow = library;
+    mocks.allWindows.push(library);
+
+    const rect = { x: 0, y: 0, w: 1512, h: 982 };
+    const dormerInfo = makeWindowInfo({
+      windowId: 500,
+      pid: 9001,
+      bounds: { x: 0, y: 0, width: 1512, height: 982 },
+      appName: "Dormer",
+      layer: 25
+    });
+
+    const run = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 12,
+        rect,
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-tray-burst",
+        windowListSnapshot: [dormerInfo],
+        // Clicking the tray icon activated PwrSnap, so decidePreviousAppPid returned null.
+        previousAppPid: null
+      },
+      { includeSystemAudio: false, includeMicrophone: false, videoCaptureCursor: true },
+      "burst"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await run;
+
+    expect(mocks.activateApp).not.toHaveBeenCalledWith(process.pid);
+    expect(mocks.activateApp).toHaveBeenCalledWith(dormerInfo.pid);
+    expect(mocks.activateApp).toHaveBeenCalledTimes(2);
+    expect(mocks.releaseFocusSinkKey).toHaveBeenCalledTimes(2);
+    expect(library.focus).not.toHaveBeenCalled();
+  });
+
+  test("empty Space with an off-Space previousAppPid never activates the off-Space app", async () => {
+    const { startRecordingFromSelection } = await import("../record-from-selection");
+
+    const run = startRecordingFromSelection(
+      {
+        ok: true,
+        selectorInvocationId: 13,
+        rect: { x: 100, y: 100, w: 400, h: 300 },
+        displayId: DISPLAY.id,
+        screenSnapshotId: "snap-empty-prev",
+        windowListSnapshot: [],
+        previousAppPid: 9001
+      },
+      { includeSystemAudio: false, includeMicrophone: false, videoCaptureCursor: true },
+      "burst"
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await run;
+
+    expect(mocks.activateApp).not.toHaveBeenCalled();
+    expect(mocks.releaseFocusSinkKey).not.toHaveBeenCalled();
   });
 });

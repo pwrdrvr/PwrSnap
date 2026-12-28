@@ -4,6 +4,7 @@ import type { WindowInfo } from "../../capture/window-list";
 const mocks = vi.hoisted(() => ({
   currentWindowList: [] as WindowInfo[],
   overlapping: vi.fn(),
+  setLeadInRaisedWindows: vi.fn(),
   activateApp: vi.fn(),
   attachIdentity: vi.fn(),
   dispatch: vi.fn(),
@@ -21,7 +22,15 @@ vi.mock("../../capture/window-list", () => ({
   activateApp: mocks.activateApp,
   findWindowAt: () => null
 }));
-vi.mock("../../capture/rect-overlap", () => ({ appWindowsOverlappingGlobalRect: mocks.overlapping }));
+vi.mock("../../capture/rect-overlap", () => ({
+  appWindowsMatchingSnapshot: (_rect: unknown, snapshotWindows: readonly unknown[]) =>
+    snapshotWindows.length > 0 ? mocks.overlapping() : [],
+  appWindowsOverlappingGlobalRect: mocks.overlapping,
+  rectIntersectsBounds: () => true
+}));
+vi.mock("../recording-controller", () => ({
+  setLeadInRaisedWindows: mocks.setLeadInRaisedWindows
+}));
 vi.mock("../../capture/screen-snapshot", () => ({ releaseSnapshot: mocks.releaseSnapshot }));
 vi.mock("../../command-bus", () => ({ bus: { dispatch: mocks.dispatch } }));
 vi.mock("../../float-over", () => ({ setFloatOverState: () => undefined, releaseFloatOverDock: () => undefined }));
@@ -74,6 +83,7 @@ test.each(["cleared", "replaced"])("committed recording retains focus policy, at
   await vi.advanceTimersByTimeAsync(50);
   await started;
   expect(mocks.overlapping).not.toHaveBeenCalled();
+  expect(mocks.setLeadInRaisedWindows).toHaveBeenCalledWith([]);
   expect(library.focus).not.toHaveBeenCalled();
   expect(mocks.activateApp).not.toHaveBeenCalled();
   expect(mocks.dispatch).toHaveBeenCalledWith("recording:start", expect.objectContaining({

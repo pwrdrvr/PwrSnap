@@ -57,7 +57,16 @@ let focusedWindow: unknown = null;
 /** Case one (snap to one of OUR windows) unless a test says otherwise. */
 let shouldRaise = true;
 
+const setLeadInRaisedWindows = vi.fn();
+
 vi.mock("../../capture/rect-overlap", () => ({
+  appWindowsMatchingSnapshot: (
+    rect: { x: number; y: number; w: number; h: number },
+    snapshotWindows: readonly unknown[]
+  ) => {
+    globalCalls.push(rect);
+    return snapshotWindows.length > 0 ? overlapping : [];
+  },
   appWindowsOverlappingGlobalRect: (rect: { x: number; y: number; w: number; h: number }) => {
     globalCalls.push(rect);
     return overlapping;
@@ -66,6 +75,10 @@ vi.mock("../../capture/rect-overlap", () => ({
     displayLocalCalls.push(args);
     return [];
   }
+}));
+
+vi.mock("../recording-controller", () => ({
+  setLeadInRaisedWindows
 }));
 
 const showMessageBox = vi.fn(async () => ({ response: 1 }));
@@ -101,9 +114,22 @@ vi.mock("../../capture/screen-snapshot", () => ({ releaseSnapshot }));
 vi.mock("../../capture/source-app", () => ({
   findWindowById: (_windows: unknown, id: number) => id === 42 ? { windowId: 42, pid: 123 } : null,
   resolveSelectionSourceApp: () => null,
-  // True for every free-hand drag — the common path, and the one the
-  // defect sat on.
-  shouldConsiderRaisingOurWindows: () => shouldRaise
+  selectOurWindowsToRaise: () =>
+    shouldRaise
+      ? [
+          {
+            windowId: 10,
+            pid: process.pid,
+            bundleId: "com.pwrdrvr.pwrsnap",
+            appName: "PwrSnap",
+            title: "PwrSnap",
+            bounds: { x: 0, y: 0, width: 1200, height: 800 },
+            layer: 0,
+            alpha: 1,
+            isFrontmostInApp: true
+          }
+        ]
+      : []
 }));
 const activateApp = vi.fn(async (_pid: number) => undefined);
 vi.mock("../../capture/window-list", () => ({
@@ -129,6 +155,7 @@ beforeEach(() => {
   releaseSnapshot.mockClear();
   attachIdentity.mockClear();
   activateApp.mockClear();
+  setLeadInRaisedWindows.mockClear();
   overlapping.length = 0;
   focusedWindow = null;
   shouldRaise = true;
@@ -490,6 +517,7 @@ describe("startRecordingFromSelection — holding z-order through the lead-in", 
 
     await commitAndSettle();
     expect(activateApp).not.toHaveBeenCalled();
+    expect(setLeadInRaisedWindows).toHaveBeenCalledWith([]);
 
     await vi.advanceTimersByTimeAsync(RERAISE_WINDOW_MS);
 

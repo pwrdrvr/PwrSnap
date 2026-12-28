@@ -19,7 +19,7 @@ import type { RecordingOutput, RecordingState, RecordingSubject, Settings } from
 import { bus } from "../command-bus";
 import { releaseFloatOverDock, setFloatOverState } from "../float-over";
 import { getMainLogger } from "../log";
-import { appWindowsOverlappingGlobalRect } from "../capture/rect-overlap";
+import { appWindowsMatchingSnapshot } from "../capture/rect-overlap";
 import {
   hideSelector,
   type SelectorResult,
@@ -28,7 +28,7 @@ import { releaseSnapshot } from "../capture/screen-snapshot";
 import {
   findWindowById,
   resolveSelectionSourceApp,
-  shouldConsiderRaisingOurWindows,
+  selectOurWindowsToRaise,
 } from "../capture/source-app";
 import { activateApp, selfPidSet } from "../capture/window-list";
 import {
@@ -36,6 +36,7 @@ import {
   reclaimDockIconIfLibraryAlive,
   scheduleDockReclaim,
 } from "../window";
+import { setLeadInRaisedWindows } from "./recording-controller";
 import { getRecordingState } from "./recording-state";
 import { attachTrustedRecordingWindowIdentity } from "./recording-service";
 
@@ -67,55 +68,26 @@ export type RecordingDefaults = Pick<
 export const FALLBACK_RECORDING_DEFAULTS: RecordingDefaults = RECORDING_MEDIA_DEFAULTS;
 
 /**
- * Choose which of the overlapping PwrSnap windows to give keyboard
- * focus when we raise them for a recording. Prefer the Library (the
- * primary user-facing window in this app); fall back to the first
- * entry in the overlap set. `BrowserWindow.getAllWindows()` ordering
- * isn't documented as z-order, so a stable tie-breaker beats letting
- * implementation order decide.
- *
- * Caller invariant: `overlapping` is the result of
- * `appWindowsOverlappingGlobalRect` BEFORE the recording HUD has been
- * created. The HUD is only constructed when the state machine enters
- * preflight, which happens *after* this call (inside the awaited
- * `bus.dispatch("recording:start", ...)`), so the HUD can't appear
- * here and we don't need to filter it out. If a future caller invokes
- * this from a code path where the HUD is live, pass `excludeWindow`
- * to `appWindowsOverlappingGlobalRect` first.
- *
- * `scheduleLeadInReraise` DOES run while the HUD is live, and stays
- * inside this invariant only because it reuses the commit-time array
- * instead of recomputing the overlap. Keep it that way: a fresh overlap
- * set would contain the HUD, which `fillRect`s itself to the recorded
- * rect and so matches by construction.
- */
-function pickFocusTargetForRecording(
-  overlapping: BrowserWindow[],
-): BrowserWindow {
-  const library = findMainLibraryWindow();
-  if (library !== null && overlapping.includes(library)) {
-    return library;
-  }
-  return overlapping[0]!;
-}
-
-/**
- * Order the given PwrSnap windows to the front and focus one of them.
+ * Order the given PwrSnap windows (front-to-back z-order) to the front
+ * and focus the frontmost one.
  *
  * Shared by the commit-time raise and the lead-in re-raise so the two
  * cannot drift. Skips windows destroyed since the caller collected
  * them: the commit path awaits a native helper between computing the
  * overlap and getting here, and the lead-in path runs from a timer.
+ * Raising back-to-front preserves relative z-order so the frontmost
+ * window (`live[0]`) stays on top and receives focus.
  */
 function orderFrontAndFocus(windows: BrowserWindow[]): void {
   const live = windows.filter((win) => !win.isDestroyed());
   if (live.length === 0) return;
-  for (const win of live) {
+  for (let i = live.length - 1; i >= 0; i -= 1) {
+    const win = live[i]!;
     if (win.isMinimized()) win.restore();
     if (!win.isVisible()) win.show();
     win.moveTop();
   }
-  pickFocusTargetForRecording(live).focus();
+  live[0]!.focus();
 }
 
 /**
@@ -319,19 +291,20 @@ export async function startRecordingFromSelection(
     // is also outside the selector's lifecycle.
     tearDown();
 
-    // Focus / z-order policy. Three cases:
+    // Focus / z-order policy. Only raise PwrSnap windows that were
+    // ACTUALLY on-screen on the active Space in `cachedSnapshot` and
+    // unoccluded in the selection:
     //
-    //   • Snap to one of OUR windows, OR free-region drag whose rect
-    //     overlaps one of ours → raise our window(s). The user clearly
-    //     wants PwrSnap visible in the recording.
-    //   • Snap to ANOTHER app's window → leave our windows alone and run
-    //     activateApp(previousAppPid). Raising the Library here would
-    //     obscure the very window the user picked (e.g. Library sitting
-    //     partially behind Claude on screen — overlap detection would
-    //     match, but the recording subject is Claude, not us).
-    //   • Snap to one of ours but the rect doesn't actually intersect
-    //     any visible BrowserWindow (e.g. that window just closed) →
-    //     fall through to the previous-app activation; nothing to raise.
+    //   • Snap to one of OUR on-screen windows → raise ONLY that window.
+    //   • Free-region / whole-display selection where our on-screen
+    //     window(s) sit ahead of any other app intersecting `rect` →
+    //     raise ONLY those on-screen windows.
+    //   • Snap to ANOTHER app's window, free-region over another app's
+    //     window, empty Space, or full-screen Space of another app (e.g.
+    //     Dormer) → leave our windows alone. Matching `BrowserWindow`s
+    //     without proving active-Space membership via `cachedSnapshot`
+    //     would pick up Library/Review windows living on Desktop 1 and
+    //     force macOS to Space-switch back to Desktop 1 at capture start.
     const cachedSnapshot = selection.windowListSnapshot;
     const selectedWindow = selection.snappedWindowId === undefined
       ? null
@@ -339,7 +312,8 @@ export async function startRecordingFromSelection(
     const trustedWindowIdentity = selectedWindow === null
       ? null
       : { windowId: selectedWindow.windowId, pid: selectedWindow.pid };
-    const shouldRaise = shouldConsiderRaisingOurWindows(
+    const qualifyingOurWindows = selectOurWindowsToRaise(
+      selection.rect,
       selection.snappedWindowId,
       cachedSnapshot,
       selfPidSet(),
@@ -349,16 +323,18 @@ export async function startRecordingFromSelection(
     // origin a second time and match nothing off the primary display.
     // That double-add shipped here once; see the coordinate-space
     // note at the head of capture/rect-overlap.ts.
-    const overlapping = shouldRaise
-      ? appWindowsOverlappingGlobalRect(selection.rect)
-      : [];
+    const overlapping = appWindowsMatchingSnapshot(
+      selection.rect,
+      qualifyingOurWindows,
+    );
+    setLeadInRaisedWindows(overlapping);
     // Debug-only — useful when triaging "Library hid / dove under"
     // reports. Turn on with `electron-log` debug; default level keeps
     // this out of the dev terminal on every video recording.
     log.debug("video-record post-commit focus policy", {
       snappedWindowId: selection.snappedWindowId ?? null,
       previousAppPid,
-      shouldRaise,
+      shouldRaise: qualifyingOurWindows.length > 0,
       overlappingCount: overlapping.length,
       overlappingTitles: overlapping.map((w) => w.getTitle()),
       dockVisibleBefore: app.dock?.isVisible() ?? null,

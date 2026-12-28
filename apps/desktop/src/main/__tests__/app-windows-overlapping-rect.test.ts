@@ -26,6 +26,7 @@ type BrowserWindowSpy = {
   isDestroyed: () => boolean;
   isVisible: () => boolean;
   getBounds: () => { x: number; y: number; width: number; height: number };
+  getMediaSourceId?: () => string;
 };
 
 /**
@@ -390,6 +391,102 @@ describe("rect coordinate-space converters", () => {
     // long-standing behavior: the recorder and HUD need some rect to
     // proceed with a capture already in flight.
     expect(globalRectToDisplayLocal(rect, /* unknown */ 999)).toEqual(rect);
+  });
+});
+
+describe("appWindowsMatchingSnapshot", () => {
+  const originalPlatform = process.platform;
+
+  function makeInfo(
+    windowId: number,
+    bounds: { x: number; y: number; width: number; height: number }
+  ) {
+    return {
+      windowId,
+      pid: process.pid,
+      bundleId: "com.pwrdrvr.pwrsnap",
+      appName: "PwrSnap",
+      title: "PwrSnap",
+      bounds,
+      layer: 0,
+      alpha: 1,
+      isFrontmostInApp: true
+    };
+  }
+
+  test("matches strictly by native window ID on darwin even when another window shares identical bounds", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    try {
+      const sharedBounds = { x: 100, y: 100, width: 1200, height: 800 };
+      const offSpaceLibrary = makeWindow(sharedBounds, {
+        getMediaSourceId: () => "window:101:0"
+      });
+      const activeSpaceReview = makeWindow(sharedBounds, {
+        getMediaSourceId: () => "window:202:0"
+      });
+      visibleWindows.push(offSpaceLibrary, activeSpaceReview);
+
+      const { appWindowsMatchingSnapshot } = await import("../capture/rect-overlap");
+      expect(
+        appWindowsMatchingSnapshot(
+          { x: 200, y: 200, w: 400, h: 300 },
+          [makeInfo(202, sharedBounds)]
+        )
+      ).toEqual([activeSpaceReview]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
+  });
+
+  test("preserves front-to-back snapshot z-order instead of BrowserWindow.getAllWindows() order", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    try {
+      const bounds = { x: 0, y: 0, width: 1200, height: 800 };
+      const library = makeWindow(bounds, { getMediaSourceId: () => "window:101:0" });
+      const review = makeWindow(bounds, { getMediaSourceId: () => "window:202:0" });
+      visibleWindows.push(library, review);
+
+      const { appWindowsMatchingSnapshot } = await import("../capture/rect-overlap");
+      expect(
+        appWindowsMatchingSnapshot(
+          { x: 100, y: 100, w: 400, h: 300 },
+          [makeInfo(202, bounds), makeInfo(101, bounds)]
+        )
+      ).toEqual([review, library]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
+  });
+
+  test("returns empty when snapshotWindows is empty, even if visible windows intersect the rect", async () => {
+    visibleWindows.push(
+      makeWindow({ x: 0, y: 0, width: 1920, height: 1080 }, {
+        getMediaSourceId: () => "window:101:0"
+      })
+    );
+    const { appWindowsMatchingSnapshot } = await import("../capture/rect-overlap");
+    expect(appWindowsMatchingSnapshot({ x: 100, y: 100, w: 400, h: 300 }, [])).toEqual([]);
+  });
+
+  test("falls back to bounds matching on Linux where getMediaSourceId is not matched strictly", async () => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    try {
+      const libraryBounds = { x: 100, y: 100, width: 900, height: 700 };
+      const settingsBounds = { x: 1100, y: 100, width: 500, height: 500 };
+      const library = makeWindow(libraryBounds, { getMediaSourceId: () => "window:999:0" });
+      const settings = makeWindow(settingsBounds, { getMediaSourceId: () => "window:888:0" });
+      visibleWindows.push(library, settings);
+
+      const { appWindowsMatchingSnapshot } = await import("../capture/rect-overlap");
+      expect(
+        appWindowsMatchingSnapshot(
+          { x: 150, y: 150, w: 400, h: 300 },
+          [makeInfo(42, libraryBounds)]
+        )
+      ).toEqual([library]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
   });
 });
 

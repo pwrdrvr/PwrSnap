@@ -11,6 +11,7 @@
 // alongside the resolver so both decisions stay aligned.
 
 import type { Rect } from "@pwrsnap/shared";
+import { rectIntersectsBounds } from "./rect-overlap";
 import { findWindowAt, type WindowInfo } from "./window-list";
 
 // A Separate capture looks up many picks in the same two stacks. Keep
@@ -104,36 +105,52 @@ export function resolveSelectedWindowTitle(
 }
 
 /**
- * Decide whether the video-recording flow should consider raising our
- * own windows after the user commits a selection. The actual raise
- * looks up live `BrowserWindow` instances by intersecting the rect
- * with their bounds — this helper just gates whether that step should
- * run at all.
+ * Select the subset of PwrSnap's own on-screen windows from `snapshot`
+ * that should be raised when a video or burst recording starts, in
+ * front-to-back z-order.
+ *
+ * Why a `WindowInfo[]` selection instead of a bare boolean gate:
+ *   - On macOS, `BrowserWindow.isVisible()` is `true` for windows on
+ *     INACTIVE Spaces (e.g. Library + Burst Review sitting on Desktop 1
+ *     while the user is on a 3-finger-swipe full-screen Space like
+ *     Dormer). `snapshot` comes from `CGWindowListCopyWindowInfo`
+ *     `.optionOnScreenOnly`, which lists ONLY windows on the active
+ *     Space. Requiring every raised window to come from `snapshot`
+ *     prevents activating or focusing an off-Space window and dragging
+ *     macOS back to Desktop 1 when capture starts.
+ *   - On the SAME Space, `snapshot` is in front-to-back z-order. If
+ *     another app's window sits above ours and intersects `rect`, a
+ *     free-region or whole-display selection must not yank PwrSnap on
+ *     top of that app or steal its keyboard focus.
  *
  * Rules:
- *   - User snapped to one of OUR windows → consider raising. The user
- *     explicitly pointed at PwrSnap; we want it on top.
- *   - User snapped to ANOTHER app's window → leave focus alone. They
- *     picked Claude / Finder / etc.; raising the Library would obscure
- *     the very window they wanted to record (e.g. when the Library is
- *     sitting partially behind Claude on screen).
- *   - No snap (free-region drag) → consider raising. If the rect
- *     happens to overlap our window, the user clearly meant to include
- *     it in the recording, so it should be visible during capture.
- *
- * `ourPids` is the result of `selfPidSet()`. Pid-matching for the
- * snapped window is sufficient for the user-facing snap target case
- * (Library / Settings / Sizzle / edit). DevTools windows share our
- * pid but the user explicitly opened them and is unlikely to mind
- * either branch's behavior — pragmatic over perfect.
+ *   - **Snapped to a window (`snappedWindowId !== undefined`)**:
+ *     - Found in `snapshot` and owned by `ourPids` → `[snapped]`.
+ *     - Found in `snapshot` and owned by another app → `[]`.
+ *     - Absent from `snapshot` (vanished or empty snapshot) → `[]`.
+ *   - **Free region / whole display (`snappedWindowId === undefined`)**:
+ *     - Walk `snapshot` front-to-back across windows intersecting `rect`.
+ *     - Collect our windows ahead of any other app's window intersecting
+ *       `rect`, and stop at the first non-PwrSnap window intersecting
+ *       `rect`. On a full-screen Space of another app or an empty Space,
+ *       none of our windows appear in `snapshot`, so this returns `[]`.
  */
-export function shouldConsiderRaisingOurWindows(
+export function selectOurWindowsToRaise(
+  rect: Rect,
   snappedWindowId: number | undefined,
   snapshot: readonly WindowInfo[],
   ourPids: ReadonlySet<number>
-): boolean {
-  if (snappedWindowId === undefined) return true;
-  const snapped = findWindowById(snapshot, snappedWindowId);
-  if (snapped === null) return true; // unknown snap target → fall back to overlap check
-  return ourPids.has(snapped.pid);
+): WindowInfo[] {
+  if (snappedWindowId !== undefined) {
+    const snapped = findWindowById(snapshot, snappedWindowId);
+    if (snapped === null || !ourPids.has(snapped.pid)) return [];
+    return [snapped];
+  }
+  const eligible: WindowInfo[] = [];
+  for (const win of snapshot) {
+    if (!rectIntersectsBounds(rect, win.bounds)) continue;
+    if (!ourPids.has(win.pid)) break;
+    eligible.push(win);
+  }
+  return eligible;
 }
